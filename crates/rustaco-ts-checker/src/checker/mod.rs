@@ -55,6 +55,7 @@ mod type_nodes;
 mod union_members;
 mod location;
 mod doc_comments;
+pub mod definition;
 pub mod quick_info;
 mod suggestions;
 mod unused;

@@ -212,6 +212,7 @@ fn name_positions(tree: &Tree, text: &[u16], node: u32, out: &mut Vec<usize>) {
         k::IDENTIFIER | k::PRIVATE_IDENTIFIER | k::THIS_KEYWORD | k::SUPER_KEYWORD | k::STRING_LITERAL | k::THIS_TYPE => {
             out.push(start)
         }
+        k::RETURN_STATEMENT | k::AWAIT_EXPRESSION | k::YIELD_EXPRESSION | k::CASE_CLAUSE | k::DEFAULT_CLAUSE => out.push(start),
         k::CONSTRUCTOR => {
             let word: Vec<u16> = "constructor".encode_utf16().collect();
             out.push(start + text[start..].windows(word.len()).position(|w| w == word.as_slice()).unwrap_or(0));
@@ -281,6 +282,40 @@ fn quick_info(program: &Program, roots: &[String]) -> String {
     out
 }
 
+fn definition(program: &Program, roots: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        if let Some(file) = program.file_index(root) {
+            let source = &program.files[file];
+            let mut positions = Vec::new();
+            name_positions(&source.tree, &source.text, source.tree.root, &mut positions);
+            let mut checker = Checker::new(program);
+            for (j, &position) in positions.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let found: Vec<String> = checker
+                    .definition_at(file, position)
+                    .into_iter()
+                    .map(|d| {
+                        let name = d.file_name.rsplit('/').next().unwrap_or_default();
+                        format!("{name}@{}+{}", d.start, d.length)
+                    })
+                    .collect();
+                let line = format!("{position}:{}", found.join(" "));
+                json_string(&line.encode_utf16().collect::<Vec<_>>(), &mut out);
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -304,6 +339,7 @@ fn main() {
             "suggestions" => diagnostics(&program, &root_names, true),
             "locations" => locations(&program, &root_names),
             "quickinfo" => quick_info(&program, &root_names),
+            "definition" => definition(&program, &root_names),
             other => panic!("unknown feature {other}"),
         };
         writeln!(out, "{result}").expect("write");

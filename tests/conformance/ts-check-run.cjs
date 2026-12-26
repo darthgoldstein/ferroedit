@@ -66,6 +66,23 @@ function diagnostic(ts, d) {
     d.reportsUnnecessary ? 1 : 0, d.reportsDeprecated ? 1 : 0];
 }
 
+// The starts of the names of a file and of the keywords that lead somewhere.
+function namePositions(ts, file) {
+  const source = file.text;
+  const kinds = new Set([ts.SyntaxKind.Identifier, ts.SyntaxKind.PrivateIdentifier, ts.SyntaxKind.ThisKeyword,
+    ts.SyntaxKind.SuperKeyword, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.ThisType]);
+  const keywords = new Set([ts.SyntaxKind.ReturnStatement, ts.SyntaxKind.AwaitExpression, ts.SyntaxKind.YieldExpression,
+    ts.SyntaxKind.CaseClause, ts.SyntaxKind.DefaultClause]);
+  const positions = [];
+  const visit = (node) => {
+    if (kinds.has(node.kind) || keywords.has(node.kind)) positions.push(node.getStart(file));
+    if (node.kind === ts.SyntaxKind.Constructor) positions.push(source.indexOf('constructor', node.getStart(file)));
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return positions;
+}
+
 const FEATURES = {
   diagnostics: {
     cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')()],
@@ -125,20 +142,28 @@ const FEATURES = {
         if (!file) return [];
         // The editor has asked for diagnostics by the time anyone hovers.
         s.getSemanticDiagnostics(name);
-        const kinds = new Set([ts.SyntaxKind.Identifier, ts.SyntaxKind.PrivateIdentifier, ts.SyntaxKind.ThisKeyword,
-          ts.SyntaxKind.SuperKeyword, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.ThisType]);
-        const positions = [];
-        const visit = (node) => {
-          if (kinds.has(node.kind)) positions.push(node.getStart(file));
-          if (node.kind === ts.SyntaxKind.Constructor) positions.push(source.indexOf('constructor', node.getStart(file)));
-          ts.forEachChild(node, visit);
-        };
-        visit(file);
-        return positions.map((pos) => {
+        return namePositions(ts, file).map((pos) => {
           const info = s.getQuickInfoAtPosition(name, pos);
           if (!info) return `${pos}:none`;
           const tags = (info.tags ?? []).map((t) => t.name + (t.text ? `<${t.text.map((p) => p.text).join('¦')}>` : '')).join(';');
           return `${pos}:${info.textSpan.start}+${info.textSpan.length}:${info.kind}:${info.kindModifiers}|${join(info.displayParts)}|${join(info.documentation)}|${tags}`;
+        });
+      }));
+    },
+  },
+  // Go to definition at every name and at the keywords that have one.
+  definition: {
+    cases: () => FEATURES.quickinfo.cases(),
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      return JSON.stringify(c.files.map(([name]) => {
+        const file = program.getSourceFile(name);
+        if (!file) return [];
+        s.getSemanticDiagnostics(name);
+        return namePositions(ts, file).map((pos) => {
+          const found = s.getDefinitionAtPosition(name, pos) ?? [];
+          return `${pos}:${found.map((d) => `${d.fileName.split('/').pop()}@${d.textSpan.start}+${d.textSpan.length}`).join(' ')}`;
         });
       }));
     },
@@ -250,7 +275,7 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if ((name === 'locations' || name === 'quickinfo') && g.startsWith('[')) {
+        if (['locations', 'quickinfo', 'definition'].includes(name) && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
           const [a, b] = [JSON.parse(e).flat(), JSON.parse(g).flat()];
           let shown = 0;

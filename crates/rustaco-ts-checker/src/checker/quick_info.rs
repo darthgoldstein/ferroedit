@@ -40,6 +40,14 @@ mod meaning {
     pub const ALL: u32 = 7;
 }
 
+/// The name or keyword at a position: the node itself, or for a keyword the node it is part of.
+pub(crate) struct Touched {
+    pub node: Node,
+    pub keyword: Option<u16>,
+    pub start: u32,
+    pub end: u32,
+}
+
 /// The display being built and what was learned on the way.
 #[derive(Default)]
 struct Display {
@@ -58,46 +66,49 @@ impl Display {
 }
 
 impl<'p> Checker<'p> {
-    pub fn quick_info_at(&mut self, file: usize, position: usize) -> Option<QuickInfo> {
-        self.semantic_diagnostics(file);
+    /// `getTouchingPropertyName`: the name or keyword at a position.
+    pub(crate) fn touched_name(&mut self, file: usize, position: usize) -> Option<Touched> {
         let source = &self.program.files[file];
         let mut tree = source.tree.clone();
+        let written = source.tree.nodes.len();
+        let mut cst = Cst::new(&mut tree, &source.text);
+        let mut id = cst.touching_property_name(position);
+        if id == cst.root() {
+            return None;
+        }
+        let (start, end) = (cst.start(id) as u32, cst.end(id) as u32);
+        // A keyword made for the lookup stands for the node around it.
         let mut keyword = None;
-        let id = {
-            let mut cst = Cst::new(&mut tree, &source.text);
-            let id = cst.touching_property_name(position);
-            if id == cst.root() {
-                return None;
+        if id as usize >= written {
+            keyword = Some(cst.kind(id));
+            while id as usize >= written {
+                id = cst.parent(id);
             }
+        }
+        Some(Touched { node: Node { file: file as u32, id }, keyword, start, end })
+    }
+
+    pub fn quick_info_at(&mut self, file: usize, position: usize) -> Option<QuickInfo> {
+        self.semantic_diagnostics(file);
+        let Touched { node, keyword, start, end } = self.touched_name(file, position)?;
+        let mut constructor = None;
+        match keyword {
+            None => {}
+            Some(k::CONSTRUCTOR_KEYWORD) => constructor = Some((start, end - start)),
             // `this` written as a type.
-            if cst.kind(id) == k::THIS_KEYWORD && id as usize >= source.tree.nodes.len() {
-                let parent = cst.parent(id);
-                if cst.kind(parent) == k::THIS_TYPE {
-                    let node = Node { file: file as u32, id: parent };
-                    let (start, length) = (cst.start(id) as u32, (cst.end(id) - cst.start(id)) as u32);
-                    let symbol = self.get_symbol_at_location(node);
-                    if symbol == 0 {
-                        return None;
-                    }
-                    let kind_modifiers = self.symbol_modifiers(symbol);
-                    let display = utf16("this");
-                    return Some(QuickInfo { kind: "primitive type", kind_modifiers, start, length, display, ..Default::default() });
+            Some(k::THIS_KEYWORD) if self.kind(node) == k::THIS_TYPE => {
+                let symbol = self.get_symbol_at_location(node);
+                if symbol == 0 {
+                    return None;
                 }
+                let kind_modifiers = self.symbol_modifiers(symbol);
+                let display = utf16("this");
+                let length = end - start;
+                return Some(QuickInfo { kind: "primitive type", kind_modifiers, start, length, display, ..Default::default() });
             }
-            // A keyword made for the lookup stands for the node around it.
-            let mut id = id;
-            while id as usize >= source.tree.nodes.len() {
-                if cst.kind(id) == k::CONSTRUCTOR_KEYWORD {
-                    keyword = Some((cst.start(id) as u32, (cst.end(id) - cst.start(id)) as u32));
-                    id = cst.parent(id);
-                    break;
-                }
-                return None;
-            }
-            id
-        };
-        let node = Node { file: file as u32, id };
-        self.quick_info(node, keyword)
+            Some(_) => return None,
+        }
+        self.quick_info(node, constructor)
     }
 
     fn quick_info(&mut self, node: Node, keyword: Option<(u32, u32)>) -> Option<QuickInfo> {
@@ -222,7 +233,7 @@ impl<'p> Checker<'p> {
         self.get_symbol_at_location(node)
     }
 
-    fn containing_object_literal_element(&self, node: Node) -> Node {
+    pub(crate) fn containing_object_literal_element(&self, node: Node) -> Node {
         let parent = self.parent(node);
         let element = |c: &Self, n: Node| {
             matches!(
@@ -255,7 +266,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn property_symbols_from_contextual_type(&mut self, element: Node, contextual: TypeId) -> Vec<SymbolId> {
+    pub(crate) fn property_symbols_from_contextual_type(&mut self, element: Node, contextual: TypeId) -> Vec<SymbolId> {
         let name = self.name(element);
         let Some(name) = self.get_property_name_for_property_name_node(name) else { return Vec::new() };
         if self.ty(contextual).flags & tf::UNION == 0 {
@@ -435,7 +446,7 @@ impl<'p> Checker<'p> {
         (self.kind(node) == k::THIS_KEYWORD && u::is_in_expression_context(self.tree(node), node.id)) || self.is_this_in_type_query(node)
     }
 
-    fn root_symbols(&mut self, symbol: SymbolId) -> Vec<SymbolId> {
+    pub(crate) fn root_symbols(&mut self, symbol: SymbolId) -> Vec<SymbolId> {
         let data = self.symbol(symbol);
         let roots: Option<Vec<SymbolId>> = if data.check_flags & cf::SYNTHETIC != 0 {
             let name = data.name;
@@ -685,10 +696,6 @@ impl<'p> Checker<'p> {
         let target = if self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION && self.name(parent) == location { parent } else { location };
         let outer = self.parent(target);
         matches!(self.kind(outer), k::CALL_EXPRESSION | k::NEW_EXPRESSION) && self.expression(outer) == target
-    }
-
-    fn is_import_meta_like(&self, _node: Node) -> bool {
-        false
     }
 
     #[allow(clippy::too_many_arguments)]

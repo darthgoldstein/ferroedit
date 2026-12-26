@@ -8,7 +8,7 @@ use rustaco_ts_syntax::utilities as u;
 
 use super::data::*;
 use super::Checker;
-use crate::generated::flags::{symbol_flags as sf, type_flags as tf};
+use crate::generated::flags::{check_flags as cf, symbol_flags as sf, type_flags as tf};
 
 const VALUE_TYPE_NAMESPACE: u32 = sf::VALUE | sf::TYPE | sf::NAMESPACE;
 
@@ -298,7 +298,10 @@ impl<'p> Checker<'p> {
                     return self.ty(t).symbol;
                 }
                 if keyword == k::IMPORT_KEYWORD && String::from_utf16_lossy(text) == "meta" {
-                    self.unported("symbol of import.meta");
+                    let t = self.global_import_meta_expression_type();
+                    let members = self.symbol(self.ty(t).symbol).members;
+                    let meta = self.atom("meta");
+                    return self.table_get(members, meta);
                 }
                 return 0;
             }
@@ -620,5 +623,26 @@ impl<'p> Checker<'p> {
         for child in children {
             self.describe_location_tree(child, out);
         }
+    }
+
+    /// The type of `import.meta` as an expression: an object with a `meta` of `ImportMeta`.
+    fn global_import_meta_expression_type(&mut self) -> TypeId {
+        if let Some(&t) = self.deferred_globals.get("ImportMetaExpression") {
+            return t;
+        }
+        let name = self.atom("ImportMetaExpression");
+        let symbol = self.create_symbol(0, name);
+        let import_meta = self.get_global_type("ImportMeta", 0, true);
+        let meta_name = self.atom("meta");
+        let meta = self.create_symbol_with(sf::PROPERTY, meta_name, cf::READONLY);
+        self.sym(meta).parent = symbol;
+        self.links_mut(meta).type_ = Some(import_meta);
+        let members = self.create_symbol_table();
+        self.table_set(members, meta_name, meta);
+        self.sym(symbol).members = members;
+        let none = super::data::empty_list;
+        let t = self.create_anonymous_type(symbol, members, none(), none(), none());
+        self.deferred_globals.insert("ImportMetaExpression", t);
+        t
     }
 }

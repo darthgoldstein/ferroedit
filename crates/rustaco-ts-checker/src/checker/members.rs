@@ -421,10 +421,10 @@ impl<'p> Checker<'p> {
         if parent != 0 {
             let mut name = self.get_fully_qualified_name(parent);
             name.push('.' as u16);
-            name.extend(self.symbol_to_string(symbol));
+            name.extend(self.symbol_name_as_written(symbol));
             name
         } else {
-            self.symbol_to_string(symbol)
+            self.symbol_name_as_written(symbol)
         }
     }
 

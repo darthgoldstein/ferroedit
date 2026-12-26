@@ -85,7 +85,7 @@ impl<'p> Checker<'p> {
 
     /// `getFlowTypeOfDestructuring`: the declared type, unless the value the pattern takes apart could be
     /// narrowed where it is written.
-    fn get_flow_type_of_destructuring(&mut self, node: Node, declared: TypeId) -> TypeId {
+    pub(crate) fn get_flow_type_of_destructuring(&mut self, node: Node, declared: TypeId) -> TypeId {
         if self.flags(declared) & (tf::UNION | tf::UNKNOWN | tf::INSTANTIABLE) == 0 {
             return declared;
         }

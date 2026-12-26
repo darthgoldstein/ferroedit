@@ -33,7 +33,7 @@ pub struct Tag {
     pub text: Option<Vec<Vec<u16>>>,
 }
 
-mod meaning {
+pub(crate) mod meaning {
     pub const VALUE: u32 = 1;
     pub const TYPE: u32 = 2;
     pub const NAMESPACE: u32 = 4;
@@ -172,7 +172,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getContainerNode`
-    fn container_node(&self, mut node: Node) -> Node {
+    pub(crate) fn container_node(&self, mut node: Node) -> Node {
         loop {
             node = self.parent(node);
             if node.is_none() {
@@ -270,6 +270,11 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn property_symbols_from_contextual_type(&mut self, element: Node, contextual: TypeId) -> Vec<SymbolId> {
+        self.property_symbols_from_contextual_type_ex(element, contextual, false)
+    }
+
+    /// With `union_symbol`, a property every member of a union has is the union's own.
+    pub(crate) fn property_symbols_from_contextual_type_ex(&mut self, element: Node, contextual: TypeId, union_symbol: bool) -> Vec<SymbolId> {
         let name = self.name(element);
         let Some(name) = self.get_property_name_for_property_name_node(name) else { return Vec::new() };
         if self.ty(contextual).flags & tf::UNION == 0 {
@@ -286,10 +291,20 @@ impl<'p> Checker<'p> {
             }
         }
         let mut found: Vec<SymbolId> = Vec::new();
+        let mut members_with_it = 0;
         for &t in &kept {
             let property = self.get_property_of_type(t, name);
-            if property != 0 && !found.contains(&property) {
-                found.push(property);
+            if property != 0 {
+                members_with_it += 1;
+                if !found.contains(&property) {
+                    found.push(property);
+                }
+            }
+        }
+        if union_symbol && (members_with_it == 0 || members_with_it == types.len()) {
+            let property = self.get_property_of_type(contextual, name);
+            if property != 0 {
+                return vec![property];
             }
         }
         if kept.is_empty() && found.is_empty() {
@@ -319,7 +334,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getMeaningFromLocation`
-    fn meaning_from_location(&mut self, node: Node) -> u32 {
+    pub(crate) fn meaning_from_location(&mut self, node: Node) -> u32 {
         let parent = self.parent(node);
         if matches!(self.kind(node), k::SOURCE_FILE) {
             return meaning::VALUE;
@@ -354,6 +369,18 @@ impl<'p> Checker<'p> {
         }
         if self.is_declaration_name_node(node) {
             return self.meaning_from_declaration(parent);
+        }
+        let in_js_doc_reference = matches!(self.kind(node), k::IDENTIFIER | k::QUALIFIED_NAME)
+            && self
+                .find_ancestor(node, |c, n| {
+                    matches!(
+                        c.kind(n),
+                        k::JS_DOC_LINK | k::JS_DOC_LINK_CODE | k::JS_DOC_LINK_PLAIN | k::JS_DOC_NAME_REFERENCE | k::JS_DOC_MEMBER_NAME
+                    )
+                })
+                .is_some();
+        if in_js_doc_reference {
+            return meaning::ALL;
         }
         let right_side = (parent_kind == k::QUALIFIED_NAME && self.child(parent, F::Right) == node)
             || (parent_kind == k::PROPERTY_ACCESS_EXPRESSION && self.name(parent) == node);
@@ -406,7 +433,7 @@ impl<'p> Checker<'p> {
         meaning::VALUE
     }
 
-    fn meaning_from_declaration(&mut self, node: Node) -> u32 {
+    pub(crate) fn meaning_from_declaration(&mut self, node: Node) -> u32 {
         match self.kind(node) {
             k::VARIABLE_DECLARATION
             | k::PARAMETER

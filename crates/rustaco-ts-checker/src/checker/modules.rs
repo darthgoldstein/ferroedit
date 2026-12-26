@@ -612,7 +612,7 @@ impl<'p> Checker<'p> {
         result
     }
 
-    fn get_external_module_member(&mut self, node: Node, specifier: Node, dont_resolve_alias: bool) -> SymbolId {
+    pub(crate) fn get_external_module_member(&mut self, node: Node, specifier: Node, dont_resolve_alias: bool) -> SymbolId {
         let module_specifier = self.child(node, F::ModuleSpecifier);
         let module = self.resolve_external_module_name(node, module_specifier, false);
         let property = self.child(specifier, F::PropertyName);
@@ -962,7 +962,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn is_external_module_augmentation(&self, node: Node) -> bool {
+    pub(crate) fn is_external_module_augmentation(&self, node: Node) -> bool {
         let parent = self.parent(node);
         match self.kind(parent) {
             k::SOURCE_FILE => self.is_external_module(parent.file),

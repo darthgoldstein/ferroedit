@@ -141,6 +141,49 @@ function signaturePositions(text) {
   return [...positions.values()];
 }
 
+// The starts of every identifier, literal and keyword of a file.
+function tokenPositions(ts, file) {
+  const positions = new Set();
+  const visit = (node) => {
+    const children = node.getChildren(file);
+    if (!children.length) {
+      if (node.kind >= ts.SyntaxKind.NumericLiteral && node.kind <= ts.SyntaxKind.TemplateTail || node.kind >= ts.SyntaxKind.Identifier && node.kind <= ts.SyntaxKind.LastKeyword) {
+        positions.add(node.getStart(file));
+      }
+      return;
+    }
+    children.filter((child) => child.kind < ts.SyntaxKind.FirstJSDocNode || child.kind > ts.SyntaxKind.LastJSDocNode).forEach(visit);
+  };
+  visit(file);
+  return [...positions].sort((a, b) => a - b);
+}
+
+const span = (r) => `${r.fileName.split('/').pop()}@${r.textSpan.start}+${r.textSpan.length}${r.isWriteAccess ? 'w' : ''}`;
+
+// One line for every token of every file.
+function atPositions(ts, c, answer) {
+  const s = service(ts, c);
+  const program = s.getProgram();
+  c.positions = undefined;
+  return JSON.stringify(c.files.map(([name]) => {
+    const file = program.getSourceFile(name);
+    if (!file) {
+      (c.positions ??= []).push('');
+      return [];
+    }
+    s.getSemanticDiagnostics(name);
+    const positions = tokenPositions(ts, file);
+    (c.positions ??= []).push(positions.join(','));
+    return positions.map((pos) => {
+      try {
+        return `${pos}:${answer(s, name, pos)}`;
+      } catch (e) {
+        return `${pos}:throws`;
+      }
+    });
+  }));
+}
+
 const FEATURES = {
   diagnostics: {
     cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')()],
@@ -225,6 +268,29 @@ const FEATURES = {
         });
       }));
     },
+  },
+  // Find references at every name and keyword.
+  references: {
+    cases: () => [...FEATURES.quickinfo.cases(), ...require('./ts-check-references.cjs')()],
+    expected: (ts, c) => atPositions(ts, c, (s, name, pos) => (s.getReferencesAtPosition(name, pos) ?? []).map(span).join(' ')),
+  },
+  // What renaming at every name and keyword would change.
+  rename: {
+    cases: () => FEATURES.references.cases(),
+    expected: (ts, c) => atPositions(ts, c, (s, name, pos) => {
+      const info = s.getRenameInfo(name, pos, { allowRenameOfImportPath: false });
+      if (!info.canRename) return info.localizedErrorMessage;
+      const locations = (s.findRenameLocations(name, pos, false, false, false) ?? []).map(span).join(' ');
+      return `${info.triggerSpan.start}+${info.triggerSpan.length}:${info.kind}:${info.kindModifiers}|${info.displayName}|${info.fullDisplayName}|${locations}`;
+    }),
+  },
+  // The highlights in the shown file at every name and keyword.
+  highlights: {
+    cases: () => FEATURES.references.cases(),
+    expected: (ts, c) => atPositions(ts, c, (s, name, pos) => (s.getDocumentHighlights(name, pos, [name]) ?? [])
+      .flatMap((d) => d.highlightSpans)
+      .map((h) => `${h.textSpan.start}+${h.textSpan.length}${h.kind === 'reference' ? '' : h.kind === 'writtenReference' ? 'w' : 'n'}`)
+      .join(' ')),
   },
   // Signature help at and around every bracket and comma, asked for and set off by typing.
   signaturehelp: {
@@ -392,15 +458,19 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions'].includes(name) && g.startsWith('[')) {
+        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions', 'references', 'rename', 'highlights'].includes(name) && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
-          const [a, b] = [JSON.parse(e).flat(), JSON.parse(g).flat()];
+          const [left, right] = [JSON.parse(e), JSON.parse(g)];
           let shown = 0;
-          for (let n = 0; n < Math.max(a.length, b.length) && shown < 6; n++) {
-            if (a[n] === b[n]) continue;
-            const pos = parseInt(a[n] ?? b[n], 10);
-            console.log(`at ${pos} ${JSON.stringify(c.files[0][1].slice(pos, pos + 40))}\n  ts   ${a[n]}\n  rust ${b[n]}`);
-            shown++;
+          for (let f = 0; f < left.length; f++) {
+            const [a, b] = [left[f], right[f] ?? []];
+            for (let n = 0; n < Math.max(a.length, b.length) && shown < 6; n++) {
+              if (a[n] === b[n]) continue;
+              const pos = parseInt(a[n] ?? b[n], 10);
+              const [fileName, text] = c.files[f];
+              console.log(`${fileName.slice(8)} at ${pos} ${JSON.stringify(text.slice(Math.max(0, pos - 20), pos))} ▸ ${JSON.stringify(text.slice(pos, pos + 30))}\n  ts   ${a[n]}\n  rust ${b[n]}`);
+              shown++;
+            }
           }
           continue;
         }

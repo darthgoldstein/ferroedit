@@ -11,6 +11,8 @@ mod calls;
 mod completion_queries;
 pub mod completions;
 mod string_completions;
+pub mod highlights;
+pub mod references;
 mod check;
 mod check_decls;
 mod classes;

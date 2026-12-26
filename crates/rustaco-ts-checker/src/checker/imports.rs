@@ -258,7 +258,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The class member or object literal method that `super` refers from.
-    fn super_container(&self, mut node: Node, stop_on_functions: bool) -> Node {
+    pub(crate) fn super_container(&self, mut node: Node, stop_on_functions: bool) -> Node {
         loop {
             node = self.parent(node);
             if node.is_none() {

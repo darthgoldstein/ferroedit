@@ -140,15 +140,26 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        if matches!(self.kind(parent), k::JS_DOC_PARAMETER_TAG | k::JS_DOC_TEMPLATE_TAG) {
-            self.unported("symbol of a name in a JSDoc tag");
+        if self.kind(parent) == k::JS_DOC_PARAMETER_TAG {
+            return self.parameter_symbol_from_js_doc(parent);
+        }
+        if self.kind(parent) == k::TYPE_PARAMETER && self.kind(self.parent(parent)) == k::JS_DOC_TEMPLATE_TAG {
+            return self.type_parameter_symbol_from_js_doc(parent);
         }
         if u::is_expression_node(self.tree(name), name.id) {
             if self.node_is_missing(name) {
                 return 0;
             }
-            if self.node_flags(name) & node_flags::JSDOC != 0 {
-                self.unported("symbol of a name in a JSDoc expression");
+            let in_reference = self
+                .find_ancestor(name, |c, n| {
+                    matches!(
+                        c.kind(n),
+                        k::JS_DOC_LINK | k::JS_DOC_LINK_CODE | k::JS_DOC_LINK_PLAIN | k::JS_DOC_NAME_REFERENCE | k::JS_DOC_MEMBER_NAME
+                    )
+                })
+                .is_some();
+            if in_reference && self.kind(name) != k::IDENTIFIER {
+                self.unported("symbol of a qualified name in a JSDoc link");
             }
             match self.kind(name) {
                 k::IDENTIFIER => {
@@ -156,7 +167,31 @@ impl<'p> Checker<'p> {
                         let symbol = self.intrinsic_tag_symbol(parent);
                         return if symbol == self.unknown_symbol { 0 } else { symbol };
                     }
-                    return self.resolve_entity_name(name, sf::VALUE, true, true, Node::NONE);
+                    let meaning = if in_reference { sf::TYPE | sf::NAMESPACE | sf::VALUE } else { sf::VALUE };
+                    let host = if self.node_flags(name) & node_flags::JSDOC != 0 {
+                        let signature = u::host_signature_from_js_doc(self.tree(name), name.id);
+                        if signature != 0 { self.at(name, signature) } else { Node::NONE }
+                    } else {
+                        Node::NONE
+                    };
+                    let found = self.resolve_entity_name(name, meaning, true, true, host);
+                    if found == 0 && in_reference {
+                        let container = self.find_ancestor(name, |c, n| {
+                            u::is_class_like(c.tree(n), n.id) || c.kind(n) == k::INTERFACE_DECLARATION
+                        });
+                        if container.is_some() {
+                            let class = self.get_symbol_of_declaration(container);
+                            let exports = self.get_exports_of_symbol(class);
+                            let text = self.text(name);
+                            let member = self.get_symbol(exports, text, meaning);
+                            if member != 0 {
+                                return self.get_merged_symbol(member);
+                            }
+                            let t = self.get_declared_type_of_symbol(class);
+                            return self.get_property_of_type(t, text);
+                        }
+                    }
+                    return found;
                 }
                 k::PRIVATE_IDENTIFIER => return self.symbol_for_private_identifier(name),
                 k::PROPERTY_ACCESS_EXPRESSION | k::QUALIFIED_NAME => {
@@ -193,6 +228,45 @@ impl<'p> Checker<'p> {
         }
         if self.kind(parent) == k::TYPE_PREDICATE {
             return self.resolve_entity_name(name, sf::FUNCTION_SCOPED_VARIABLE, true, false, Node::NONE);
+        }
+        0
+    }
+
+    fn parameter_symbol_from_js_doc(&mut self, tag: Node) -> SymbolId {
+        let own = self.node_symbol(tag);
+        if own != 0 {
+            return own;
+        }
+        let name = self.name(tag);
+        if name.is_none() || self.kind(name) != k::IDENTIFIER {
+            return 0;
+        }
+        let signature = u::host_signature_from_js_doc(self.tree(tag), tag.id);
+        if signature == 0 {
+            return 0;
+        }
+        let signature = self.at(tag, signature);
+        let text = self.text(name);
+        for parameter in self.elements(signature, F::Parameters) {
+            let written = self.name(parameter);
+            if self.kind(written) == k::IDENTIFIER && self.text(written) == text {
+                return self.node_symbol(parameter);
+            }
+        }
+        0
+    }
+
+    fn type_parameter_symbol_from_js_doc(&mut self, parameter: Node) -> SymbolId {
+        let name = self.name(parameter);
+        let text = self.text(name);
+        let host = self.parent(self.parent(self.parent(parameter)));
+        if host.is_none() {
+            return 0;
+        }
+        for other in self.elements(host, F::TypeParameters) {
+            if self.text(self.name(other)) == text {
+                return self.node_symbol(other);
+            }
         }
         0
     }

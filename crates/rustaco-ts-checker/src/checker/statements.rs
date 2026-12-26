@@ -127,7 +127,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn children_of(&self, node: Node) -> Vec<Node> {
+    pub(crate) fn children_of(&self, node: Node) -> Vec<Node> {
         let mut children = Vec::new();
         self.tree(node).for_each_child(node.id, &mut |child| {
             children.push(self.at(node, child));

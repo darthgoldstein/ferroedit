@@ -8,6 +8,7 @@ use std::io::{BufRead, Write};
 use rustaco_ts_syntax::ast::Tree;
 use rustaco_ts_syntax::kind as k;
 
+use rustaco_ts_checker::checker::references::ReferenceSpan;
 use rustaco_ts_checker::checker::signature_help::Trigger;
 use rustaco_ts_checker::checker::Checker;
 use rustaco_ts_checker::diagnostics::{flatten, Diagnostic};
@@ -493,6 +494,84 @@ fn detail_sample(entries: &[rustaco_ts_checker::checker::completions::Entry]) ->
     chosen
 }
 
+/// One line for every position the runner lists, of every file, asked of one checker as the
+/// language service does.
+fn at_positions(feature: &str, program: &Program, roots: &[String], positions: &str) -> String {
+    let mut groups = positions.split('/');
+    let mut checker = Checker::new(program);
+    let mut out = String::from("[");
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        let group = groups.next().unwrap_or("");
+        if let Some(file) = program.file_index(root) {
+            checker.semantic_diagnostics(file);
+            for (j, position) in group.split(',').filter_map(|p| p.parse::<usize>().ok()).enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let line = match feature {
+                    "references" => spans(&checker.references_at(file, position).unwrap_or_default()).encode_utf16().collect(),
+                    "rename" => {
+                        let info = checker.rename_info(file, position);
+                        if info.can_rename {
+                            let mut line: Vec<u16> =
+                                format!("{}+{}:{}:{}|", info.trigger_start, info.trigger_length, info.kind, info.kind_modifiers)
+                                    .encode_utf16()
+                                    .collect();
+                            line.extend(info.display_name);
+                            line.push(u16::from(b'|'));
+                            line.extend(info.full_display_name);
+                            line.push(u16::from(b'|'));
+                            // Rename locations don't say whether they write.
+                            let mut locations = checker.rename_locations(file, position).unwrap_or_default();
+                            locations.iter_mut().for_each(|l| l.write = false);
+                            line.extend(spans(&locations).encode_utf16());
+                            line
+                        } else {
+                            info.error.encode_utf16().collect::<Vec<u16>>()
+                        }
+                    }
+                    _ => checker
+                        .highlights_at(file, position)
+                        .into_iter()
+                        .map(|h| {
+                            let mark = match h.kind {
+                                "reference" => "",
+                                "writtenReference" => "w",
+                                _ => "n",
+                            };
+                            format!("{}+{}{mark}", h.start, h.length)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .encode_utf16()
+                        .collect(),
+                };
+                let mut full: Vec<u16> = format!("{position}:").encode_utf16().collect();
+                full.extend::<Vec<u16>>(line);
+                json_string(&full, &mut out);
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
+fn spans(found: &[ReferenceSpan]) -> String {
+    found
+        .iter()
+        .map(|r| {
+            let name = r.file_name.rsplit('/').next().unwrap_or_default();
+            format!("{name}@{}+{}{}", r.start, r.length, if r.write { "w" } else { "" })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -520,6 +599,7 @@ fn main() {
             "definition" => definition(&program, &root_names),
             "signaturehelp" => signature_help(&program, &root_names),
             "completions" => completions(&program, &root_names, positions),
+            "references" | "rename" | "highlights" => at_positions(feature, &program, &root_names, positions),
             other => panic!("unknown feature {other}"),
         };
         writeln!(out, "{result}").expect("write");

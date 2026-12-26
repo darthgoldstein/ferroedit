@@ -217,7 +217,7 @@ impl<'p> Checker<'p> {
         self.symbol_definitions(symbol, node)
     }
 
-    fn string_of(&self, node: Node) -> String {
+    pub(crate) fn string_of(&self, node: Node) -> String {
         String::from_utf16_lossy(self.atoms.get(self.text(node)))
     }
 

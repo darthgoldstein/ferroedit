@@ -225,7 +225,7 @@ fn is_template_literal_kind(kind: u16) -> bool {
     matches!(kind, k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TEMPLATE_HEAD | k::TEMPLATE_MIDDLE | k::TEMPLATE_TAIL)
 }
 
-fn is_type_node_kind(kind: u16) -> bool {
+pub(crate) fn is_type_node_kind(kind: u16) -> bool {
     (k::TYPE_PREDICATE..=k::IMPORT_TYPE).contains(&kind)
         || matches!(
             kind,

@@ -136,7 +136,7 @@ fn is_contextual_keyword(kind: u16) -> bool {
     (k::ABSTRACT_KEYWORD..=k::DEFER_KEYWORD).contains(&kind)
 }
 
-fn is_type_keyword(kind: u16) -> bool {
+pub(crate) fn is_type_keyword(kind: u16) -> bool {
     matches!(
         kind,
         k::ANY_KEYWORD
@@ -2477,8 +2477,16 @@ impl<'p> Checker<'p> {
         Outcome::Found
     }
 
-    fn all_super_type_nodes(&mut self, declaration: Node) -> Vec<Node> {
+    pub(crate) fn all_super_type_nodes(&mut self, declaration: Node) -> Vec<Node> {
         let mut nodes = Vec::new();
+        if self.kind(declaration) == k::INTERFACE_DECLARATION {
+            for clause in self.elements(declaration, F::HeritageClauses) {
+                if self.tree(clause).node(clause.id).aux == u32::from(k::EXTENDS_KEYWORD) {
+                    nodes.extend(self.elements(clause, F::Types));
+                }
+            }
+            return nodes;
+        }
         let base = self.get_effective_base_type_node(declaration);
         if base.is_some() {
             nodes.push(base);

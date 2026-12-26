@@ -1,5 +1,6 @@
 //! Type argument inference: inference contexts, their mappers and `inferTypes`.
 
+use rustaco_ts_syntax::ast::Atom;
 use std::collections::HashMap;
 
 use super::data::*;
@@ -55,6 +56,8 @@ pub(crate) struct InferenceContext {
     pub return_mapper: MapperId,
     pub outer_return_mapper: MapperId,
     pub intra_expression_sites: Vec<(Node, TypeId)>,
+    /// Type parameters an argument's generic function passes on to the result.
+    pub inferred_type_parameters: Vec<TypeId>,
 }
 
 impl InferenceContext {
@@ -69,6 +72,7 @@ impl InferenceContext {
             return_mapper: 0,
             outer_return_mapper: 0,
             intra_expression_sites: Vec::new(),
+            inferred_type_parameters: Vec::new(),
         }
     }
 }
@@ -125,6 +129,7 @@ impl<'p> Checker<'p> {
             return_mapper: 0,
             outer_return_mapper: 0,
             intra_expression_sites: Vec::new(),
+            inferred_type_parameters: Vec::new(),
         });
         id
     }
@@ -253,6 +258,102 @@ impl<'p> Checker<'p> {
         self.create_type_mapper(forward.into(), Some(targets.into()))
     }
 
+    /// Takes the type parameters of a generic function argument as the result's own, where they
+    /// stand apart from what is already inferred. `instantiateContextualGenericFunction`'s case
+    /// of a result that is itself a function.
+    pub(crate) fn propagate_type_parameters(
+        &mut self,
+        signature: SignatureId,
+        contextual: SignatureId,
+        context: u32,
+    ) -> Option<SignatureId> {
+        let own = self.signatures[signature as usize].type_parameters.clone()?;
+        let unique = self.unique_type_parameters(context, &own);
+        let instantiated = self.signature_instantiation_of(signature, unique.clone());
+        let mut inferences: Vec<InferenceInfo> = self.inference_contexts[context as usize]
+            .inferences
+            .iter()
+            .map(|i| InferenceInfo::new(i.type_parameter))
+            .collect();
+        // A context of its own to infer into.
+        let scratch = self.create_inference_context(&[], 0, 0, Relation::Assignable);
+        std::mem::swap(&mut self.inference_contexts[scratch as usize].inferences, &mut inferences);
+        for (source, target) in self.parameter_type_pairs(instantiated, contextual) {
+            self.infer_types(scratch, source, target, ip::NONE, true);
+        }
+        if !self.inference_contexts[scratch as usize].inferences.iter().any(InferenceInfo::has_candidates) {
+            return None;
+        }
+        if let Some((source, target)) = self.return_type_pair(instantiated, contextual) {
+            self.infer_types(scratch, source, target, ip::NONE, false);
+        }
+        let found = std::mem::take(&mut self.inference_contexts[scratch as usize].inferences);
+        let target = &mut self.inference_contexts[context as usize];
+        if target.inferences.iter().zip(&found).any(|(a, b)| a.has_candidates() && b.has_candidates()) {
+            return None;
+        }
+        for (into, from) in target.inferences.iter_mut().zip(found) {
+            if !into.has_candidates() && from.has_candidates() {
+                *into = from;
+            }
+        }
+        target.inferred_type_parameters.extend(unique);
+        Some(instantiated)
+    }
+
+    fn unique_type_parameters(&mut self, context: u32, parameters: &[TypeId]) -> Vec<TypeId> {
+        let inferred = self.inference_contexts[context as usize].inferred_type_parameters.clone();
+        let mut result: Vec<TypeId> = Vec::new();
+        let mut old: Vec<TypeId> = Vec::new();
+        let mut new: Vec<TypeId> = Vec::new();
+        for &parameter in parameters {
+            let symbol = self.ty(parameter).symbol;
+            let name = self.symbol(symbol).name;
+            if self.has_type_parameter_named(&inferred, name) || self.has_type_parameter_named(&result, name) {
+                let mut taken = inferred.clone();
+                taken.extend(result.iter().copied());
+                let fresh_name = self.unique_type_parameter_name(&taken, name);
+                let symbol = self.create_symbol(sf::TYPE_PARAMETER, fresh_name);
+                let fresh = self.create_type_parameter(symbol);
+                self.type_parameter_mut(fresh).target = parameter;
+                old.push(parameter);
+                new.push(fresh);
+                result.push(fresh);
+            } else {
+                result.push(parameter);
+            }
+        }
+        if !new.is_empty() {
+            let mapper = self.create_type_mapper(old.into(), Some(new.clone().into()));
+            for parameter in new {
+                self.type_parameter_mut(parameter).mapper = mapper;
+            }
+        }
+        result
+    }
+
+    fn has_type_parameter_named(&self, parameters: &[TypeId], name: Atom) -> bool {
+        parameters.iter().any(|&p| self.symbol(self.ty(p).symbol).name == name)
+    }
+
+    fn unique_type_parameter_name(&mut self, parameters: &[TypeId], base: Atom) -> Atom {
+        let text = self.atoms.get(base).to_vec();
+        let mut length = text.len();
+        while length > 1 && (u16::from(b'0')..=u16::from(b'9')).contains(&text[length - 1]) {
+            length -= 1;
+        }
+        let mut index = 1;
+        loop {
+            let mut name = text[..length].to_vec();
+            name.extend(index.to_string().encode_utf16());
+            let atom = self.atoms.intern(&name);
+            if !self.has_type_parameter_named(parameters, atom) {
+                return atom;
+            }
+            index += 1;
+        }
+    }
+
     pub(crate) fn instantiate_signature_in_context_of(
         &mut self,
         signature: SignatureId,
@@ -306,7 +407,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The pairs `applyToParameterTypes` calls back with.
-    fn parameter_type_pairs(&mut self, source: SignatureId, target: SignatureId) -> Vec<(TypeId, TypeId)> {
+    pub(crate) fn parameter_type_pairs(&mut self, source: SignatureId, target: SignatureId) -> Vec<(TypeId, TypeId)> {
         let mut pairs = Vec::new();
         let source_count = self.get_parameter_count(source);
         let target_count = self.get_parameter_count(target);
@@ -334,7 +435,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The pair `applyToReturnTypes` calls back with.
-    fn return_type_pair(&mut self, source: SignatureId, target: SignatureId) -> Option<(TypeId, TypeId)> {
+    pub(crate) fn return_type_pair(&mut self, source: SignatureId, target: SignatureId) -> Option<(TypeId, TypeId)> {
         if let Some(target_predicate) = self.get_type_predicate_of_signature(target) {
             if let Some(source_predicate) = self.get_type_predicate_of_signature(source) {
                 if source_predicate.kind == target_predicate.kind

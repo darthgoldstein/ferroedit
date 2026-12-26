@@ -1902,16 +1902,36 @@ impl<'p> Checker<'p> {
                     self.check_type_related_to(t, parameter_type, super::relations::Relation::Assignable, type_node, None, Some(&chain), None);
                 }
             } else if parameter_name.is_some() {
+                let text = self.atoms.get(predicate.parameter_name).to_vec();
                 for parameter in self.parameters_of(parent) {
                     let name = self.name(parameter);
-                    if u::is_binding_pattern(self.tree(name), name.id) {
-                        self.unported("type predicates over binding patterns");
+                    if u::is_binding_pattern(self.tree(name), name.id)
+                        && self.report_predicate_in_binding_pattern(name, parameter_name, predicate.parameter_name)
+                    {
+                        return;
                     }
                 }
-                let text = self.atoms.get(predicate.parameter_name).to_vec();
                 self.error(parameter_name, d::Cannot_find_parameter_0, &[&text]);
             }
         }
+    }
+
+    fn report_predicate_in_binding_pattern(&mut self, pattern: Node, at: Node, name: rustaco_ts_syntax::ast::Atom) -> bool {
+        for element in self.elements(pattern, F::Elements) {
+            if self.kind(element) == k::OMITTED_EXPRESSION {
+                continue;
+            }
+            let written = self.name(element);
+            if self.kind(written) == k::IDENTIFIER && self.text(written) == name {
+                let text = self.atoms.get(name).to_vec();
+                self.error(at, d::A_type_predicate_cannot_reference_element_0_in_a_binding_pattern, &[&text]);
+                return true;
+            }
+            if u::is_binding_pattern(self.tree(written), written.id) && self.report_predicate_in_binding_pattern(written, at, name) {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn check_infer_type(&mut self, node: Node) {

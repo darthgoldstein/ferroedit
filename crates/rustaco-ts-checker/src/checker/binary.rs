@@ -552,24 +552,15 @@ impl<'p> Checker<'p> {
         false
     }
 
-    /// `getAwaitedTypeNoAlias` for what has no `then`; the rest is not ported.
-    fn awaited_type_for_operator(&mut self, t: TypeId) -> TypeId {
-        let parts = if self.flags(t) & tf::UNION != 0 { self.types_of(t) } else { vec![t] };
-        let then = self.atom("then");
-        for part in parts {
-            if self.flags(part) & (tf::OBJECT | tf::INSTANTIABLE) != 0 && self.get_property_of_type(part, then) != 0 {
-                self.unported("awaited types of thenables");
-            }
-        }
-        t
-    }
-
     fn report_operator_error(&mut self, left: TypeId, right: TypeId, token: Node, node: Node, related: Option<Related<'p>>) {
         let mut would_work_with_await = false;
         if let Some(related) = related {
-            let awaited_left = self.awaited_type_for_operator(left);
-            let awaited_right = self.awaited_type_for_operator(right);
-            would_work_with_await = !(awaited_left == left && awaited_right == right) && related(self, awaited_left, awaited_right);
+            let awaited_left = self.awaited_type_no_alias(left, None);
+            let awaited_right = self.awaited_type_no_alias(right, None);
+            would_work_with_await = !(awaited_left == left && awaited_right == right)
+                && awaited_left != 0
+                && awaited_right != 0
+                && related(self, awaited_left, awaited_right);
         }
         let (mut effective_left, mut effective_right) = (left, right);
         if let (false, Some(related)) = (would_work_with_await, related) {
@@ -642,10 +633,10 @@ impl<'p> Checker<'p> {
             self.error(left, d::The_left_hand_side_of_an_instanceof_expression_must_be_of_type_any_an_object_type_or_a_type_parameter, &[]);
         }
         let parent = self.parent(left);
-        if mode != 0 {
-            self.unported("instanceof under inference");
+        let signature = self.get_resolved_signature_ex(parent, mode);
+        if signature == self.resolving_signature {
+            return silent_never;
         }
-        let signature = self.get_resolved_signature(parent);
         let returned = self.get_return_type_of_signature(signature);
         let boolean = self.intrinsics.boolean;
         self.check_type_assignable_to(

@@ -293,7 +293,7 @@ impl<'p> Checker<'p> {
         result.unwrap_or_default()
     }
 
-    fn create_union_signature(&mut self, signature: SignatureId, union: &[SignatureId]) -> SignatureId {
+    pub(crate) fn create_union_signature(&mut self, signature: SignatureId, union: &[SignatureId]) -> SignatureId {
         let result = self.clone_signature(signature);
         let s = &mut self.signatures[result as usize];
         s.composite_signatures = Some(union.to_vec().into());
@@ -323,7 +323,7 @@ impl<'p> Checker<'p> {
         true
     }
 
-    fn combine_union_parameters(&mut self, left: SignatureId, right: SignatureId, mapper: MapperId) -> Vec<SymbolId> {
+    fn combine_parameters(&mut self, left: SignatureId, right: SignatureId, mapper: MapperId, of_union: bool) -> Vec<SymbolId> {
         let left_count = self.get_parameter_count(left);
         let right_count = self.get_parameter_count(right);
         let longest = if left_count >= right_count { left } else { right };
@@ -343,7 +343,12 @@ impl<'p> Checker<'p> {
             if shorter == right {
                 shorter_type = self.instantiate_type(shorter_type, mapper);
             }
-            let union_type = self.get_intersection_type(&[longest_type, shorter_type]);
+            // A union's signatures take what all take; an intersection's take what any takes.
+            let union_type = if of_union {
+                self.get_intersection_type(&[longest_type, shorter_type])
+            } else {
+                self.get_union_type(&[longest_type, shorter_type])
+            };
             let is_rest = either_rest && !extra_rest && i + 1 == longest_count;
             let is_optional = i >= self.get_min_argument_count(longest, 0)
                 && i >= self.get_min_argument_count(shorter, 0);
@@ -395,7 +400,7 @@ impl<'p> Checker<'p> {
             param_mapper = self.create_type_mapper(rp.clone(), Some(lp.clone()));
         }
         let mut flags = (l.flags | r.flags) & (sg::PROPAGATING_FLAGS & !sg::HAS_REST_PARAMETER);
-        let params = self.combine_union_parameters(left, right, param_mapper);
+        let params = self.combine_parameters(left, right, param_mapper, true);
         if params.last().is_some_and(|&p| self.get_check_flags(p) & cf::REST_PARAMETER != 0) {
             flags |= sg::HAS_REST_PARAMETER;
         }
@@ -436,6 +441,78 @@ impl<'p> Checker<'p> {
         };
         let s = &mut self.signatures[result as usize];
         s.composite_is_union = true;
+        s.composite_signatures = Some(composite.into());
+        s.mapper = mapper;
+        result
+    }
+
+    /// `getIntersectedSignatures`: the one signature that stands for several of an intersection.
+    pub(crate) fn intersected_signatures(&mut self, signatures: &[SignatureId]) -> Option<SignatureId> {
+        let (&first, rest) = signatures.split_first()?;
+        let mut left = first;
+        for &right in rest {
+            if left == right {
+                continue;
+            }
+            let lp = self.signatures[left as usize].type_parameters.clone();
+            let rp = self.signatures[right as usize].type_parameters.clone();
+            let lp = lp.map_or_else(Vec::new, |l| l.to_vec());
+            let rp = rp.map_or_else(Vec::new, |l| l.to_vec());
+            if !self.compare_type_parameters_identical(&lp, &rp) {
+                return None;
+            }
+            left = self.combine_signatures_of_intersection_members(left, right);
+        }
+        Some(left)
+    }
+
+    fn combine_signatures_of_intersection_members(&mut self, left: SignatureId, right: SignatureId) -> SignatureId {
+        let l = self.signatures[left as usize].clone();
+        let r = self.signatures[right as usize].clone();
+        let type_parameters = l.type_parameters.clone().or(r.type_parameters.clone());
+        let mut param_mapper = 0;
+        if let (Some(lp), Some(rp)) = (&l.type_parameters, &r.type_parameters) {
+            param_mapper = self.create_type_mapper(rp.clone(), Some(lp.clone()));
+        }
+        let mut flags = (l.flags | r.flags) & (sg::PROPAGATING_FLAGS & !sg::HAS_REST_PARAMETER);
+        let params = self.combine_parameters(left, right, param_mapper, false);
+        if params.last().is_some_and(|&p| self.get_check_flags(p) & cf::REST_PARAMETER != 0) {
+            flags |= sg::HAS_REST_PARAMETER;
+        }
+        let this_parameter = match (l.this_parameter, r.this_parameter) {
+            (0, b) => b,
+            (a, 0) => a,
+            (a, b) => {
+                let first = self.get_type_of_symbol(a);
+                let second = self.get_type_of_symbol(b);
+                let second = self.instantiate_type(second, param_mapper);
+                let t = self.get_union_type(&[first, second]);
+                self.create_symbol_with_type(a, t)
+            }
+        };
+        let result = self.create_signature(Signature {
+            flags,
+            declaration: l.declaration,
+            type_parameters,
+            parameters: params.into(),
+            this_parameter,
+            min_argument_count: l.min_argument_count.max(r.min_argument_count),
+            ..Default::default()
+        });
+        let from_intersection = l.composite_signatures.clone().filter(|_| !l.composite_is_union);
+        let mut composite = from_intersection.as_ref().map_or_else(|| vec![left], |c| c.to_vec());
+        composite.push(right);
+        let mapper = if param_mapper != 0 {
+            if from_intersection.is_some() && l.mapper != 0 {
+                self.combine_type_mappers(l.mapper, param_mapper)
+            } else {
+                param_mapper
+            }
+        } else {
+            0
+        };
+        let s = &mut self.signatures[result as usize];
+        s.composite_is_union = false;
         s.composite_signatures = Some(composite.into());
         s.mapper = mapper;
         result

@@ -507,7 +507,9 @@ impl<'p> Checker<'p> {
                     .iter()
                     .all(|i| i.candidates.is_some() || i.contra_candidates.is_some())
             {
-                self.unported("higher order function type inference");
+                if let Some(instantiated) = self.propagate_type_parameters(signature, contextual_signature, context) {
+                    return self.get_or_create_type_from_signature(instantiated);
+                }
             }
         }
         let instantiated = self.instantiate_signature_in_context_of_ex(

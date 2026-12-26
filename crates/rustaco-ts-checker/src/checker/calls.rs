@@ -144,7 +144,7 @@ impl<'p> Checker<'p> {
         self.get_resolved_signature_ex(node, mode)
     }
 
-    fn get_resolved_signature_ex(&mut self, node: Node, mode: u32) -> SignatureId {
+    pub(crate) fn get_resolved_signature_ex(&mut self, node: Node, mode: u32) -> SignatureId {
         let cached = self.node_links(node).resolved_signature;
         if let Some(cached) = cached {
             if cached != self.resolving_signature && self.candidates_wanted != node {
@@ -857,7 +857,10 @@ impl<'p> Checker<'p> {
                     let single = self.get_single_call_signature(instantiated);
                     let source = match single {
                         Some(s) if self.signatures[s as usize].type_parameters.is_some() => {
-                            self.unported("generic contextual return signatures")
+                            // The signature with its own type parameters left in place.
+                            let parameters = self.signatures[s as usize].type_parameters.clone().unwrap_or_else(empty_list);
+                            let instantiation = self.signature_instantiation_of(s, parameters.to_vec());
+                            self.get_or_create_type_from_signature(instantiation)
                         }
                         _ => instantiated,
                     };
@@ -1741,7 +1744,7 @@ impl<'p> Checker<'p> {
                 };
                 let declaration = self.signatures[candidate as usize].declaration;
                 let js = declaration.is_some() && self.is_in_js_file(declaration);
-                let instantiated = self.get_signature_instantiation(candidate, arguments, js);
+                let instantiated = self.inferred_signature_instantiation(candidate, arguments, js, context);
                 if self.get_non_array_rest_type(candidate).is_some() && !self.has_correct_arity(call, instantiated) {
                     rejected.arity_error = Some(instantiated);
                     continue;
@@ -1764,7 +1767,7 @@ impl<'p> Checker<'p> {
                     let arguments = self.infer_type_arguments(call, candidate, 0, context);
                     let declaration = self.signatures[candidate as usize].declaration;
                     let js = declaration.is_some() && self.is_in_js_file(declaration);
-                    checked = self.get_signature_instantiation(candidate, arguments, js);
+                    checked = self.inferred_signature_instantiation(candidate, arguments, js, context);
                     if self.get_non_array_rest_type(candidate).is_some() && !self.has_correct_arity(call, checked) {
                         rejected.arity_error = Some(checked);
                         continue;

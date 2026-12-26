@@ -451,10 +451,10 @@ impl<'p> Checker<'p> {
                     if c.is_tuple_like_type(t) {
                         return true;
                     }
-                    if c.is_generic_mapped_type(t) {
-                        c.unported("array literals in mapped type contexts");
+                    c.is_generic_mapped_type(t) && c.get_name_type_from_mapped_type(t).is_none() && {
+                        let target = c.object(t).target;
+                        c.get_homomorphic_type_variable(if target != 0 { target } else { t }).is_some()
                     }
-                    false
                 })
             });
         let mut has_omitted = false;

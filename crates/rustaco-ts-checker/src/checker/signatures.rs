@@ -488,6 +488,59 @@ impl<'p> Checker<'p> {
         instantiation
     }
 
+    /// `getSignatureInstantiationWithoutFillingInTypeArguments`
+    pub(crate) fn signature_instantiation_of(&mut self, s: SignatureId, type_arguments: Vec<TypeId>) -> SignatureId {
+        let id = Self::type_list_id(&type_arguments);
+        if let Some(&existing) = self.signatures[s as usize].instantiations.as_ref().and_then(|m| m.get(&id)) {
+            return existing;
+        }
+        let parameters = self.signatures[s as usize].type_parameters.clone().unwrap_or_else(empty_list);
+        let sources: Vec<TypeId> = parameters
+            .iter()
+            .map(|&p| {
+                let mapper = self.type_parameter(p).mapper;
+                if mapper != 0 {
+                    self.instantiate_type(p, mapper)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        let mapper = self.create_type_mapper(sources.into(), Some(type_arguments.into()));
+        let instantiation = self.instantiate_signature(s, mapper, true);
+        self.signatures[s as usize].instantiations.get_or_insert_with(Default::default).insert(id, instantiation);
+        instantiation
+    }
+
+    /// The instantiation of a chosen overload, whose result takes on the type parameters that
+    /// its generic function arguments passed on.
+    pub(crate) fn inferred_signature_instantiation(
+        &mut self,
+        s: SignatureId,
+        type_arguments: Vec<TypeId>,
+        is_javascript: bool,
+        context: u32,
+    ) -> SignatureId {
+        let instantiated = self.get_signature_instantiation(s, type_arguments, is_javascript);
+        let inferred = self.inference_contexts[context as usize].inferred_type_parameters.clone();
+        if context == 0 || inferred.is_empty() {
+            return instantiated;
+        }
+        let returned = self.get_return_type_of_signature(instantiated);
+        let Some(return_signature) = self
+            .get_single_signature(returned, false, false)
+            .or_else(|| self.get_single_signature(returned, true, false))
+        else {
+            return instantiated;
+        };
+        let new_return = self.clone_signature(return_signature);
+        self.signatures[new_return as usize].type_parameters = Some(inferred.into());
+        let result = self.clone_signature(instantiated);
+        let t = self.get_or_create_type_from_signature(new_return);
+        self.signatures[result as usize].resolved_return_type = Some(t);
+        result
+    }
+
     pub(crate) fn get_single_signature(&mut self, t: TypeId, construct: bool, allow_members: bool) -> Option<SignatureId> {
         if self.flags(t) & tf::OBJECT != 0 {
             let resolved = self.resolve_structured_type_members(t);

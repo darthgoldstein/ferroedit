@@ -98,7 +98,13 @@ impl<'p> Checker<'p> {
             || tested_symbol != 0 && body.is_some() && self.is_symbol_used_in_condition_body(condition, body, tested_node, tested_symbol);
         if !used {
             if is_promise {
-                self.unported("errorAndMaybeSuggestAwait");
+                let name = self.get_type_name_for_error_display(t);
+                self.error_and_maybe_suggest_await(
+                    location,
+                    true,
+                    d::This_condition_will_always_return_true_since_this_0_is_always_defined,
+                    &[&name],
+                );
             } else {
                 self.error(location, d::This_condition_will_always_return_true_since_this_function_is_always_defined_Did_you_mean_to_call_it_instead, &[]);
             }

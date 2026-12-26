@@ -28,7 +28,7 @@ impl<'p> Checker<'p> {
         (conditional.check_type, conditional.extends_type)
     }
 
-    fn conditional(&self, t: TypeId) -> &ConditionalType {
+    pub(crate) fn conditional(&self, t: TypeId) -> &ConditionalType {
         match &self.ty(t).data {
             TypeData::Conditional(c) => c,
             _ => unreachable!("a conditional type"),

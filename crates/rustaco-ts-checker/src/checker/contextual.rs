@@ -609,8 +609,11 @@ impl<'p> Checker<'p> {
                         if c.flags(constituent) & tf::OBJECT == 0 {
                             continue;
                         }
-                        if c.is_generic_mapped_type(constituent) {
-                            c.unported("contextual types of mapped type members");
+                        if c.is_generic_mapped_type(constituent) && c.get_mapped_type_name_type_kind(constituent) != 2 {
+                            if let Some(found) = c.substituted_mapped_type_of_contextual_type(constituent, name, name_type) {
+                                types.push(c.any_as_unknown(found));
+                            }
+                            continue;
                         }
                         let Some(property) = c.get_type_of_concrete_property_of_contextual_type(constituent, name) else {
                             if !ignore_index_infos {
@@ -636,8 +639,8 @@ impl<'p> Checker<'p> {
                 if c.flags(t) & tf::OBJECT == 0 {
                     return 0;
                 }
-                if c.is_generic_mapped_type(t) {
-                    c.unported("contextual types of mapped type members");
+                if c.is_generic_mapped_type(t) && c.get_mapped_type_name_type_kind(t) != 2 {
+                    return c.substituted_mapped_type_of_contextual_type(t, name, name_type).unwrap_or(0);
                 }
                 match c.get_type_of_concrete_property_of_contextual_type(t, name) {
                     Some(found) => found,
@@ -647,6 +650,56 @@ impl<'p> Checker<'p> {
             true,
         );
         (mapped != 0).then_some(mapped)
+    }
+
+    fn substituted_mapped_type_of_contextual_type(&mut self, t: TypeId, name: Atom, name_type: Option<TypeId>) -> Option<TypeId> {
+        let property = match name_type {
+            Some(name_type) => name_type,
+            None => {
+                let text = self.atoms.get(name);
+                let atom = if text.starts_with(&[95, 95, 95]) {
+                    let written = text[1..].to_vec();
+                    self.atoms.intern(&written)
+                } else {
+                    name
+                };
+                self.get_string_literal_type(atom)
+            }
+        };
+        let constraint = self.get_constraint_type_from_mapped_type(t);
+        if let Some(named) = self.get_name_type_from_mapped_type(t) {
+            if self.is_excluded_mapped_property_name(named, property) {
+                return None;
+            }
+        }
+        if self.is_excluded_mapped_property_name(constraint, property) {
+            return None;
+        }
+        let base = self.get_base_constraint_of_type(constraint);
+        let base = if base != 0 { base } else { constraint };
+        if !self.is_type_assignable_to(property, base) {
+            return None;
+        }
+        Some(self.substitute_indexed_mapped_type(t, property))
+    }
+
+    fn is_excluded_mapped_property_name(&mut self, constraint: TypeId, property: TypeId) -> bool {
+        if self.flags(constraint) & tf::CONDITIONAL != 0 {
+            let when_true = self.get_true_type_from_conditional_type(constraint);
+            let reduced = self.get_reduced_type(when_true);
+            if self.flags(reduced) & tf::NEVER == 0 {
+                return false;
+            }
+            let when_false = self.get_false_type_from_conditional_type(constraint);
+            let check = self.conditional(constraint).check_type;
+            let extends = self.conditional(constraint).extends_type;
+            return self.get_actual_type_variable(when_false) == self.get_actual_type_variable(check)
+                && self.is_type_assignable_to(property, extends);
+        }
+        if self.flags(constraint) & tf::INTERSECTION != 0 {
+            return self.types_of(constraint).into_iter().any(|c| self.is_excluded_mapped_property_name(c, property));
+        }
+        false
     }
 
     fn any_as_unknown(&self, t: TypeId) -> TypeId {
@@ -920,7 +973,7 @@ impl<'p> Checker<'p> {
         match list.len() {
             0 => None,
             1 => Some(list[0]),
-            _ => self.unported("union signatures for contextual typing"),
+            _ => Some(self.create_union_signature(list[0], &list)),
         }
     }
 
@@ -932,9 +985,10 @@ impl<'p> Checker<'p> {
             1 => Some(applicable[0]),
             _ => {
                 if self.program.options.no_implicit_any() {
-                    self.unported("intersected contextual signatures");
+                    self.intersected_signatures(&applicable)
+                } else {
+                    None
                 }
-                None
             }
         }
     }

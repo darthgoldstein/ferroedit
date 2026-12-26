@@ -117,6 +117,8 @@ struct Builder {
     multiline: bool,
     /// Write an instantiated signature with its type arguments, not its type parameters.
     signature_type_arguments: bool,
+    /// The properties of reverse mapped types being written, innermost last.
+    reverse_mapped: Vec<SymbolId>,
 }
 
 fn join(parts: Vec<Vec<u16>>, separator: &str) -> Vec<u16> {
@@ -217,6 +219,7 @@ impl<'p> Checker<'p> {
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
+            reverse_mapped: Vec::new(),
         };
         let mut text = self.print_type(t, &mut builder).text;
         let limit = 2 * if no_truncation { NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH } else { MAXIMUM_TRUNCATION_LENGTH };
@@ -264,6 +267,7 @@ impl<'p> Checker<'p> {
             limit: self.display_limit,
             multiline: true,
             signature_type_arguments: false,
+            reverse_mapped: Vec::new(),
         }
     }
 
@@ -443,6 +447,7 @@ impl<'p> Checker<'p> {
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
+            reverse_mapped: Vec::new(),
         };
         let shape = if construct { SignatureShape::Construct } else { SignatureShape::Call };
         let mut text = self.print_signature(signature, shape, &mut builder).text;
@@ -1147,10 +1152,10 @@ impl<'p> Checker<'p> {
     }
 
     fn print_property(&mut self, property: SymbolId, builder: &mut Builder, members: &mut Vec<Vec<u16>>) {
-        if self.get_check_flags(property) & cf::REVERSE_MAPPED != 0 {
-            self.unported("printing reverse mapped properties");
-        }
-        let property_type = self.get_non_missing_type_of_symbol(property);
+        let reverse_mapped = self.get_check_flags(property) & cf::REVERSE_MAPPED != 0;
+        let placeholder = reverse_mapped && self.uses_placeholder(property, builder);
+        let property_type =
+            if placeholder { self.intrinsics.any } else { self.get_non_missing_type_of_symbol(property) };
         let name = self.print_property_name(property);
         builder.length += self.symbol_name(property).len() + 1;
         let flags_ = self.symbol(property).flags;
@@ -1222,8 +1227,18 @@ impl<'p> Checker<'p> {
             None
         };
         let type_text = match reused {
+            _ if placeholder => self.elided(builder).text,
             Some(reused) => reused.text,
-            None if property_type != 0 => self.print_type(property_type, builder).text,
+            None if property_type != 0 => {
+                if reverse_mapped {
+                    builder.reverse_mapped.push(property);
+                }
+                let text = self.print_type(property_type, builder).text;
+                if reverse_mapped {
+                    builder.reverse_mapped.pop();
+                }
+                text
+            }
             None => utf16("any"),
         };
         let readonly = self.is_readonly_symbol(property);
@@ -1232,6 +1247,30 @@ impl<'p> Checker<'p> {
         }
         let readonly = if readonly { "readonly " } else { "" };
         members.push(concat(&[&utf16(readonly), &name, &utf16(optional), &utf16(": "), &type_text, &utf16(";")]));
+    }
+
+    /// Whether a reverse mapped property is written as `...`, to end what would not end.
+    fn uses_placeholder(&mut self, property: SymbolId, builder: &Builder) -> bool {
+        const DEPTH: usize = 3;
+        let stack = builder.reverse_mapped.clone();
+        if stack.contains(&property) {
+            return true;
+        }
+        if let Some(&last) = stack.last() {
+            let t = self.links(last).property_type.unwrap_or(0);
+            if self.object_flags(t) & of::ANONYMOUS == 0 {
+                return true;
+            }
+        }
+        if stack.len() < DEPTH {
+            return false;
+        }
+        let own = self.links(property).mapped_type;
+        let own = self.ty(own).symbol;
+        stack[stack.len() - DEPTH..].iter().all(|&other| {
+            let mapped = self.links(other).mapped_type;
+            self.ty(mapped).symbol == own
+        })
     }
 
     fn print_property_name(&mut self, property: SymbolId) -> Vec<u16> {
@@ -1298,7 +1337,13 @@ impl<'p> Checker<'p> {
     // Signatures.
 
     fn print_signature(&mut self, signature: SignatureId, shape: SignatureShape, builder: &mut Builder) -> Printed {
-        let expanded = self.expanded_parameters(signature);
+        let mut expanded = self.expanded_parameters(signature);
+        // A spread before the end is written as the parameters are declared.
+        let spread_early = expanded.len() > 1
+            && expanded[..expanded.len() - 1].iter().any(|p| matches!(p, Parameter::Element { rest: true, .. }));
+        if spread_early {
+            expanded = self.signatures[signature as usize].parameters.iter().map(|&s| Parameter::Symbol(s)).collect();
+        }
         builder.length += 3;
         // Only the signature asked for, not those written inside it.
         let write_arguments = std::mem::take(&mut builder.signature_type_arguments);
@@ -1554,11 +1599,11 @@ impl<'p> Checker<'p> {
         let rest = *symbols.last().expect("a rest parameter");
         let rest_type = self.get_type_of_symbol(rest);
         if !self.is_tuple_type(rest_type) {
-            if self.flags(rest_type) & tf::UNION != 0 && self.types_of(rest_type).iter().all(|&t| self.is_tuple_type(t)) {
-                let mut tuples = self.types_of(rest_type).to_vec();
-                if first_only {
-                    tuples.truncate(1);
-                }
+            if !first_only
+                && self.flags(rest_type) & tf::UNION != 0
+                && self.types_of(rest_type).iter().all(|&t| self.is_tuple_type(t))
+            {
+                let tuples = self.types_of(rest_type).to_vec();
                 return tuples.into_iter().map(|t| self.expand_rest(signature, parameters.clone(), t)).collect();
             }
             return vec![parameters];

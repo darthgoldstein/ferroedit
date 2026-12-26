@@ -575,26 +575,36 @@ impl<'p> Checker<'p> {
     }
 
     /// A sibling of a destructured union may narrow it; that is not ported.
-    fn check_narrowing_of_destructured_symbol(&mut self, declaration: Node) {
-        let parent = self.parent(self.parent(declaration));
+    /// The type of a binding element of a union that the test of a sibling narrows.
+    fn narrowed_type_of_destructured_symbol(&mut self, declaration: Node, location: Node) -> Option<TypeId> {
+        let pattern = self.parent(declaration);
+        let parent = self.parent(pattern);
         let root = self.walk_up_binding_elements_and_patterns(parent);
         let constant = self.kind(root) == k::VARIABLE_DECLARATION && self.combined_node_flags(root) & 6 != 0;
         if !(constant || self.kind(root) == k::PARAMETER) {
-            return;
+            return None;
         }
         if self.node_links(parent).flags & ncf::IN_CHECK_IDENTIFIER != 0 {
-            return;
+            return None;
         }
         self.node_links_mut(parent).flags |= ncf::IN_CHECK_IDENTIFIER;
         let parent_type = self.get_type_for_binding_element_parent(parent, 0);
         let constraint = parent_type.map(|t| self.map_type(t, |c, t| c.get_base_constraint_or_type(t)));
         self.node_links_mut(parent).flags &= !ncf::IN_CHECK_IDENTIFIER;
-        if constraint.is_some_and(|t| self.flags(t) & tf::UNION != 0) {
-            self.unported("narrowing a destructured symbol");
+        let constraint = constraint.filter(|&t| self.flags(t) & tf::UNION != 0)?;
+        if self.kind(root) == k::PARAMETER && self.is_some_symbol_assigned(root) {
+            return None;
         }
+        let flow = self.flow_node_of(location);
+        let narrowed =
+            self.get_flow_type_of_reference_at(pattern, constraint, constraint, Node::NONE, location.file, flow);
+        if self.flags(narrowed) & tf::NEVER != 0 {
+            return Some(self.intrinsics.never);
+        }
+        Some(self.get_binding_element_type_from_parent_type(declaration, narrowed, true))
     }
 
-    fn get_narrowed_type_of_symbol(&mut self, symbol: SymbolId, _location: Node) -> TypeId {
+    fn get_narrowed_type_of_symbol(&mut self, symbol: SymbolId, location: Node) -> TypeId {
         let t = self.get_type_of_symbol(symbol);
         let declaration = self.symbol(symbol).value_declaration;
         if declaration.is_some() {
@@ -603,7 +613,9 @@ impl<'p> Checker<'p> {
                 && self.child(declaration, F::DotDotDotToken).is_none()
                 && self.elements(self.parent(declaration), F::Elements).len() >= 2
             {
-                self.check_narrowing_of_destructured_symbol(declaration);
+                if let Some(narrowed) = self.narrowed_type_of_destructured_symbol(declaration, location) {
+                    return narrowed;
+                }
             }
             if self.kind(declaration) == k::PARAMETER
                 && self.type_node(declaration).is_none()
@@ -611,11 +623,16 @@ impl<'p> Checker<'p> {
                 && self.child(declaration, F::DotDotDotToken).is_none()
             {
                 let function = self.parent(declaration);
-                if self.parameters_of(function).len() >= 2
-                    && self.is_context_sensitive_function_or_object_literal_method(function)
-                    && self.has_contextual_rest_tuple_union(function)
-                {
-                    self.unported("narrowing parameters of a contextual rest tuple");
+                if self.parameters_of(function).len() >= 2 && self.is_context_sensitive_function_or_object_literal_method(function) {
+                    if let Some(rest) = self.contextual_rest_tuple_union(function) {
+                        let flow = self.flow_node_of(location);
+                        let narrowed = self.get_flow_type_of_reference_at(function, rest, rest, Node::NONE, location.file, flow);
+                        let parameters = self.parameters_of(function);
+                        let this = parameters.first().is_some_and(|&p| self.is_this_parameter(p));
+                        let index = parameters.iter().position(|&p| p == declaration).unwrap_or(0) - usize::from(this);
+                        let index = self.get_number_literal_type(index as f64);
+                        return self.get_indexed_access_type(narrowed, index);
+                    }
                 }
             }
         }
@@ -623,12 +640,12 @@ impl<'p> Checker<'p> {
     }
 
     /// Whether the parameters are the elements of one rest parameter typed as a union of tuples,
-    /// which narrows them together.
-    fn has_contextual_rest_tuple_union(&mut self, function: Node) -> bool {
-        let Some(contextual) = self.get_contextual_signature(function) else { return false };
+    /// which narrows them together: that union.
+    fn contextual_rest_tuple_union(&mut self, function: Node) -> Option<TypeId> {
+        let contextual = self.get_contextual_signature(function)?;
         let parameters = self.signatures[contextual as usize].parameters.clone();
         if parameters.len() != 1 || !self.has_rest_parameter_flag(contextual) {
-            return false;
+            return None;
         }
         let rest = self.get_type_of_symbol(parameters[0]);
         let context = self.get_inference_context(function);
@@ -639,7 +656,12 @@ impl<'p> Checker<'p> {
             rest
         };
         let rest = self.get_reduced_apparent_type(rest);
-        self.flags(rest) & tf::UNION != 0 && self.every_type(rest, |c, t| c.is_tuple_type(t))
+        let tuples = self.flags(rest) & tf::UNION != 0 && self.every_type(rest, |c, t| c.is_tuple_type(t));
+        (tuples && !self.is_some_symbol_assigned_in_parameters(function)).then_some(rest)
+    }
+
+    fn is_some_symbol_assigned_in_parameters(&mut self, function: Node) -> bool {
+        self.parameters_of(function).into_iter().any(|p| self.is_some_symbol_assigned(p))
     }
 
     fn check_identifier_calculate_node_check_flags(&mut self, node: Node, symbol: SymbolId) {

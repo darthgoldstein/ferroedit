@@ -83,6 +83,21 @@ function namePositions(ts, file) {
   return positions;
 }
 
+// The positions after each bracket, comma and backquote, and before each closing one; after a
+// trigger character also as typed.
+function signaturePositions(text) {
+  const positions = new Map();
+  const add = (pos, typed) => positions.set(`${pos}${typed}`, [pos, typed]);
+  for (let i = 0; i < text.length && positions.size < 400; i++) {
+    const c = text[i];
+    if ('(,<`{'.includes(c)) add(i + 1, '');
+    if (')>`}'.includes(c)) add(i, '');
+    if (c === '(' || c === ',') add(i + 1, c);
+  }
+  add(text.length, '');
+  return [...positions.values()];
+}
+
 const FEATURES = {
   diagnostics: {
     cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')()],
@@ -165,6 +180,32 @@ const FEATURES = {
           const found = s.getDefinitionAtPosition(name, pos) ?? [];
           return `${pos}:${found.map((d) => `${d.fileName.split('/').pop()}@${d.textSpan.start}+${d.textSpan.length}`).join(' ')}`;
         });
+      }));
+    },
+  },
+  // Signature help at and around every bracket and comma, asked for and set off by typing.
+  signaturehelp: {
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')()],
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      const join = (parts) => (parts ?? []).map((p) => p.text).join('');
+      return JSON.stringify(c.files.map(([name]) => {
+        const file = program.getSourceFile(name);
+        if (!file) return [];
+        s.getSemanticDiagnostics(name);
+        const out = [];
+        for (const [pos, typed] of signaturePositions(file.text)) {
+          const triggerReason = typed ? { kind: 'characterTyped', triggerCharacter: typed } : { kind: 'invoked' };
+          const help = s.getSignatureHelpItems(name, pos, { triggerReason });
+          if (!help) {
+            out.push(`${pos}${typed}:none`);
+            continue;
+          }
+          const items = help.items.map((item) => `${join(item.prefixDisplayParts)}¦${item.parameters.map((p) => `${join(p.displayParts)}⟨${join(p.documentation)}⟩`).join('¦')}¦${join(item.suffixDisplayParts)}⟨${join(item.documentation)}⟩`);
+          out.push(`${pos}${typed}:${help.selectedItemIndex}/${help.argumentIndex} ${items.join(' ‖ ')}`);
+        }
+        return out;
       }));
     },
   },
@@ -275,7 +316,7 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if (['locations', 'quickinfo', 'definition'].includes(name) && g.startsWith('[')) {
+        if (['locations', 'quickinfo', 'definition', 'signaturehelp'].includes(name) && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
           const [a, b] = [JSON.parse(e).flat(), JSON.parse(g).flat()];
           let shown = 0;

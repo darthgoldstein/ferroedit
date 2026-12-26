@@ -231,6 +231,11 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_parameter_name_at_position(&mut self, s: SignatureId, position: usize) -> Atom {
+        self.get_parameter_name_at_position_of(s, position, 0)
+    }
+
+    /// The same, reading the rest parameter as `override_rest` where that is not zero.
+    pub(crate) fn get_parameter_name_at_position_of(&mut self, s: SignatureId, position: usize, override_rest: TypeId) -> Atom {
         let parameters = self.signatures[s as usize].parameters.clone();
         let rest = self.has_rest_parameter_flag(s);
         let count = parameters.len() - usize::from(rest);
@@ -238,7 +243,7 @@ impl<'p> Checker<'p> {
             return self.symbol(parameters[position]).name;
         }
         let symbol = parameters.get(count).copied().unwrap_or(self.unknown_symbol);
-        let rest_type = self.get_type_of_symbol(symbol);
+        let rest_type = if override_rest != 0 { override_rest } else { self.get_type_of_symbol(symbol) };
         if self.is_tuple_type(rest_type) {
             let index = position - count;
             let target = self.object(rest_type).target;

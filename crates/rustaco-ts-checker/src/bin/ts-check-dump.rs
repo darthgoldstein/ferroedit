@@ -8,6 +8,7 @@ use std::io::{BufRead, Write};
 use rustaco_ts_syntax::ast::Tree;
 use rustaco_ts_syntax::kind as k;
 
+use rustaco_ts_checker::checker::signature_help::Trigger;
 use rustaco_ts_checker::checker::Checker;
 use rustaco_ts_checker::diagnostics::{flatten, Diagnostic};
 use rustaco_ts_checker::options::CompilerOptions;
@@ -316,6 +317,87 @@ fn definition(program: &Program, roots: &[String]) -> String {
     out
 }
 
+/// The positions the runner asks for signature help at, in its order.
+fn signature_positions(text: &[u16]) -> Vec<(usize, Option<char>)> {
+    let mut positions: Vec<(usize, Option<char>)> = Vec::new();
+    let add = |position: usize, typed: Option<char>, positions: &mut Vec<(usize, Option<char>)>| {
+        if !positions.contains(&(position, typed)) {
+            positions.push((position, typed));
+        }
+    };
+    for (i, &unit) in text.iter().enumerate() {
+        if positions.len() >= 400 {
+            break;
+        }
+        let c = char::from_u32(u32::from(unit)).unwrap_or(' ');
+        if "(,<`{".contains(c) {
+            add(i + 1, None, &mut positions);
+        }
+        if ")>`}".contains(c) {
+            add(i, None, &mut positions);
+        }
+        if c == '(' || c == ',' {
+            add(i + 1, Some(c), &mut positions);
+        }
+    }
+    add(text.len(), None, &mut positions);
+    positions
+}
+
+fn signature_help(program: &Program, roots: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        if let Some(file) = program.file_index(root) {
+            let mut checker = Checker::new(program);
+            checker.semantic_diagnostics(file);
+            for (j, (position, typed)) in signature_positions(&program.files[file].text).into_iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let trigger = if typed.is_some() { Trigger::CharacterTyped } else { Trigger::Invoked };
+                let typed = typed.map(String::from).unwrap_or_default();
+                let mut line: Vec<u16> = format!("{position}{typed}:").encode_utf16().collect();
+                let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+                match checker.signature_help_at(file, position, trigger) {
+                    None => line.extend(units("none")),
+                    Some(help) => {
+                        line.extend(units(&format!("{}/{} ", help.selected, help.argument_index)));
+                        for (n, item) in help.items.into_iter().enumerate() {
+                            if n > 0 {
+                                line.extend(units(" ‖ "));
+                            }
+                            line.extend(item.prefix);
+                            line.extend(units("¦"));
+                            for (p, parameter) in item.parameters.into_iter().enumerate() {
+                                if p > 0 {
+                                    line.extend(units("¦"));
+                                }
+                                line.extend(parameter.label);
+                                line.extend(units("⟨"));
+                                line.extend(parameter.documentation);
+                                line.extend(units("⟩"));
+                            }
+                            line.extend(units("¦"));
+                            line.extend(item.suffix);
+                            line.extend(units("⟨"));
+                            line.extend(item.documentation);
+                            line.extend(units("⟩"));
+                        }
+                    }
+                }
+                json_string(&line, &mut out);
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -340,6 +422,7 @@ fn main() {
             "locations" => locations(&program, &root_names),
             "quickinfo" => quick_info(&program, &root_names),
             "definition" => definition(&program, &root_names),
+            "signaturehelp" => signature_help(&program, &root_names),
             other => panic!("unknown feature {other}"),
         };
         writeln!(out, "{result}").expect("write");

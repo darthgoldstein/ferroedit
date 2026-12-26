@@ -91,7 +91,7 @@ impl<'p> Checker<'p> {
         self.add_deprecated(&[declaration], diagnostic);
     }
 
-    fn invoked_expression(&self, node: Node) -> Node {
+    pub(crate) fn invoked_expression(&self, node: Node) -> Node {
         match self.kind(node) {
             k::TAGGED_TEMPLATE_EXPRESSION => self.child(node, F::Tag),
             k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT => self.child(node, F::TagName),

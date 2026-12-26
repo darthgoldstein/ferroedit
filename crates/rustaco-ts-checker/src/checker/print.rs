@@ -285,6 +285,68 @@ impl<'p> Checker<'p> {
         self.print_type_parameter(parameter, &mut builder)
     }
 
+    /// The builder of a node made for signature help: on one line, and cut off like an error.
+    fn help_builder(&self, enclosing: Node) -> Builder {
+        let mut builder = self.display_builder(enclosing);
+        builder.multiline = false;
+        builder.limit = MAXIMUM_TRUNCATION_LENGTH;
+        builder
+    }
+
+    /// A type parameter as signature help writes it.
+    pub(crate) fn help_type_parameter(&mut self, parameter: TypeId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.help_builder(enclosing);
+        self.print_type_parameter(parameter, &mut builder)
+    }
+
+    /// The parameters of a signature as signature help writes them, one list for each way a rest
+    /// parameter of a union of tuples spreads out.
+    pub(crate) fn help_parameter_lists(&mut self, signature: SignatureId, enclosing: Node) -> Vec<Vec<ShownParameter>> {
+        let lists = self.expanded_parameter_lists(signature, false);
+        lists
+            .into_iter()
+            .map(|list| list.into_iter().map(|parameter| self.shown_parameter(parameter, enclosing)).collect())
+            .collect()
+    }
+
+    /// The `this` parameter of a signature, as signature help writes it.
+    pub(crate) fn help_this_parameter(&mut self, signature: SignatureId, enclosing: Node) -> Option<ShownParameter> {
+        let this_parameter = self.signatures[signature as usize].this_parameter;
+        (this_parameter != 0).then(|| self.shown_parameter(Parameter::Symbol(this_parameter), enclosing))
+    }
+
+    fn shown_parameter(&mut self, parameter: Parameter, enclosing: Node) -> ShownParameter {
+        let (symbol, rest) = match &parameter {
+            Parameter::Symbol(symbol) => (*symbol, self.get_check_flags(*symbol) & cf::REST_PARAMETER != 0),
+            Parameter::Element { rest, .. } => (0, *rest),
+        };
+        let mut builder = self.help_builder(enclosing);
+        let label = self.print_parameter(parameter, &mut builder);
+        ShownParameter { label, symbol, rest }
+    }
+
+    /// What follows the parameters of a signature: its return type or type predicate.
+    pub(crate) fn help_return_type(&mut self, signature: SignatureId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.help_builder(enclosing);
+        let text = match self.get_type_predicate_of_signature(signature) {
+            Some(predicate) => {
+                let asserts = if matches!(predicate.kind, 2 | 3) { "asserts " } else { "" };
+                let subject = if matches!(predicate.kind, 1 | 3) { self.atoms.get(predicate.parameter_name).to_vec() } else { utf16("this") };
+                let mut text = concat(&[&utf16(asserts), &subject]);
+                if let Some(t) = predicate.type_ {
+                    text.extend(utf16(" is "));
+                    text.extend(self.print_type(t, &mut builder).text);
+                }
+                text
+            }
+            None => {
+                let returned = self.get_return_type_of_signature(signature);
+                self.print_type(returned, &mut builder).text
+            }
+        };
+        concat(&[&utf16(": "), &text])
+    }
+
     /// `symbolToDisplayParts`, as text.
     pub(crate) fn symbol_to_display(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
         self.external_aliases_only = true;
@@ -1455,34 +1517,41 @@ impl<'p> Checker<'p> {
 
     /// The parameters of a signature, with a rest parameter of a tuple type spread out.
     fn expanded_parameters(&mut self, signature: SignatureId) -> Vec<Parameter> {
+        self.expanded_parameter_lists(signature, true).swap_remove(0)
+    }
+
+    /// `getExpandedParameters`: one list, or one for each tuple of a union that a rest parameter
+    /// takes.
+    fn expanded_parameter_lists(&mut self, signature: SignatureId, first_only: bool) -> Vec<Vec<Parameter>> {
         let symbols: Vec<SymbolId> = self.signatures[signature as usize].parameters.to_vec();
         let mut parameters: Vec<Parameter> = symbols.iter().map(|&s| Parameter::Symbol(s)).collect();
         if self.signatures[signature as usize].flags & 1 == 0 {
-            return parameters;
+            return vec![parameters];
         }
         let rest = *symbols.last().expect("a rest parameter");
         let rest_type = self.get_type_of_symbol(rest);
         if !self.is_tuple_type(rest_type) {
             if self.flags(rest_type) & tf::UNION != 0 && self.types_of(rest_type).iter().all(|&t| self.is_tuple_type(t)) {
-                // The first of the expansions.
-                let first = self.types_of(rest_type)[0];
-                return self.expand_rest(signature, parameters, first, rest);
+                let mut tuples = self.types_of(rest_type).to_vec();
+                if first_only {
+                    tuples.truncate(1);
+                }
+                return tuples.into_iter().map(|t| self.expand_rest(signature, parameters.clone(), t)).collect();
             }
-            return parameters;
+            return vec![parameters];
         }
-        parameters = self.expand_rest(signature, parameters, rest_type, rest);
-        parameters
+        parameters = self.expand_rest(signature, parameters, rest_type);
+        vec![parameters]
     }
 
-    fn expand_rest(&mut self, signature: SignatureId, mut parameters: Vec<Parameter>, tuple: TypeId, rest: SymbolId) -> Vec<Parameter> {
-        let _ = rest;
+    fn expand_rest(&mut self, signature: SignatureId, mut parameters: Vec<Parameter>, tuple: TypeId) -> Vec<Parameter> {
         parameters.pop();
         let rest_index = parameters.len();
         let elements = self.get_type_arguments(tuple).to_vec();
         let element_flags = self.tuple_element_flags(tuple);
         let mut names: Vec<Vec<u16>> = Vec::new();
         for i in 0..elements.len() {
-            let atom = self.get_parameter_name_at_position(signature, rest_index + i);
+            let atom = self.get_parameter_name_at_position_of(signature, rest_index + i, tuple);
             let mut name = self.atoms.get(atom).to_vec();
             let mut counter = 1;
             while names.contains(&name) {
@@ -1810,7 +1879,16 @@ enum SignatureShape {
     Set(Vec<u16>),
 }
 
+#[derive(Clone)]
 enum Parameter {
     Symbol(SymbolId),
     Element { name: Vec<u16>, t: TypeId, rest: bool, optional: bool },
+}
+
+/// A parameter as written for signature help.
+pub(crate) struct ShownParameter {
+    pub label: Vec<u16>,
+    /// The parameter, or zero for an element of a tuple.
+    pub symbol: SymbolId,
+    pub rest: bool,
 }

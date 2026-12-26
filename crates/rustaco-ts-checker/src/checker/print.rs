@@ -227,6 +227,29 @@ impl<'p> Checker<'p> {
         text
     }
 
+    /// `typeToTypeNode` printed on one line: cut off as a node, not as a string.
+    pub(crate) fn type_to_node_string(&mut self, t: TypeId, format: u32) -> Vec<u16> {
+        if t == self.intrinsics.unresolved {
+            return utf16("/*unresolved*/ any");
+        }
+        let mut builder = self.help_builder(Node::NONE);
+        builder.flags = format;
+        self.print_type(t, &mut builder).text
+    }
+
+    /// `typePredicateToTypePredicateNode` printed on one line.
+    pub(crate) fn type_predicate_to_node_string(&mut self, predicate: &TypePredicate) -> Vec<u16> {
+        let asserts = if matches!(predicate.kind, 2 | 3) { "asserts " } else { "" };
+        let subject = if matches!(predicate.kind, 1 | 3) { self.atoms.get(predicate.parameter_name).to_vec() } else { utf16("this") };
+        let mut text = concat(&[&utf16(asserts), &subject]);
+        if let Some(t) = predicate.type_ {
+            let format = tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE | tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE;
+            text.extend(utf16(" is "));
+            text.extend(self.type_to_node_string(t, format));
+        }
+        text
+    }
+
     /// The builder behind a hover: written at `enclosing`, with object types on several lines.
     fn display_builder(&self, enclosing: Node) -> Builder {
         Builder {

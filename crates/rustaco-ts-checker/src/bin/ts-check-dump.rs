@@ -8,6 +8,7 @@ use std::io::{BufRead, Write};
 use rustaco_ts_syntax::ast::Tree;
 use rustaco_ts_syntax::kind as k;
 
+use rustaco_ts_checker::checker::inlay_hints::InlayHintOptions;
 use rustaco_ts_checker::checker::references::ReferenceSpan;
 use rustaco_ts_checker::checker::signature_help::Trigger;
 use rustaco_ts_checker::checker::Checker;
@@ -572,6 +573,64 @@ fn spans(found: &[ReferenceSpan]) -> String {
         .join(" ")
 }
 
+/// The preference mixes of the runner, in its order.
+fn inlay_preferences() -> [InlayHintOptions; 4] {
+    let all = InlayHintOptions {
+        parameter_names_of_all: true,
+        parameter_names_when_argument_matches: true,
+        function_parameter_types: true,
+        variable_types: true,
+        property_declaration_types: true,
+        function_return_types: true,
+        enum_member_values: true,
+        ..Default::default()
+    };
+    let literals = InlayHintOptions {
+        parameter_names_of_all: false,
+        parameter_names_of_literals: true,
+        parameter_names_when_argument_matches: false,
+        hide_variable_types_matching_name: true,
+        ..all
+    };
+    [all, literals, InlayHintOptions { interactive: true, ..all }, InlayHintOptions::default()]
+}
+
+fn inlay_hints(program: &Program, roots: &[String]) -> String {
+    let mut out = String::from("[");
+    let mut checker = Checker::new(program);
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        if let Some(file) = program.file_index(root) {
+            checker.semantic_diagnostics(file);
+            let length = program.files[file].text.len();
+            let mut first = true;
+            for (p, preferences) in inlay_preferences().into_iter().enumerate() {
+                for (n, (start, span)) in [(0, length), (length >> 2, length >> 1)].into_iter().enumerate() {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    let mut line: Vec<u16> = format!("{p}.{n}:").encode_utf16().collect();
+                    for (h, hint) in checker.inlay_hints(file, start, span, preferences).into_iter().enumerate() {
+                        if h > 0 {
+                            line.extend("¦".encode_utf16());
+                        }
+                        line.extend(format!("{}{}", hint.position, &hint.kind[..1]).encode_utf16());
+                        line.extend(hint.text);
+                    }
+                    json_string(&line, &mut out);
+                }
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -599,6 +658,7 @@ fn main() {
             "definition" => definition(&program, &root_names),
             "signaturehelp" => signature_help(&program, &root_names),
             "completions" => completions(&program, &root_names, positions),
+            "inlayhints" => inlay_hints(&program, &root_names),
             "references" | "rename" | "highlights" => at_positions(feature, &program, &root_names, positions),
             other => panic!("unknown feature {other}"),
         };

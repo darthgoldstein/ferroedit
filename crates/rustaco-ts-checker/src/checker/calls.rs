@@ -1271,7 +1271,7 @@ impl<'p> Checker<'p> {
                             at: argument,
                             type_,
                             spread: flags[i] & ef::VARIABLE != 0,
-                            name: names.as_ref().map_or(Node::NONE, |n| n[i]),
+                            name: names.as_ref().and_then(|n| n.get(i).copied()).unwrap_or(Node::NONE),
                         });
                     }
                 }

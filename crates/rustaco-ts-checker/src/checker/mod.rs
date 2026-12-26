@@ -12,6 +12,7 @@ mod completion_queries;
 pub mod completions;
 mod string_completions;
 pub mod highlights;
+pub mod inlay_hints;
 pub mod references;
 mod check;
 mod check_decls;

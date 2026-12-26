@@ -85,6 +85,23 @@ function namePositions(ts, file) {
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+const INLAY_ALL = {
+  includeInlayParameterNameHints: 'all',
+  includeInlayParameterNameHintsWhenArgumentMatchesName: true,
+  includeInlayFunctionParameterTypeHints: true,
+  includeInlayVariableTypeHints: true,
+  includeInlayPropertyDeclarationTypeHints: true,
+  includeInlayFunctionLikeReturnTypeHints: true,
+  includeInlayEnumMemberValueHints: true,
+};
+// The same mixes, in the same order, as ts-check-dump.rs has.
+const INLAY_PREFERENCES = [
+  INLAY_ALL,
+  { ...INLAY_ALL, includeInlayParameterNameHints: 'literals', includeInlayParameterNameHintsWhenArgumentMatchesName: false, includeInlayVariableTypeHintsWhenTypeMatchesName: false },
+  { ...INLAY_ALL, interactiveInlayHints: true },
+  { includeInlayParameterNameHints: 'none' },
+];
+
 // A short stand-in for a long list: FNV-1a over its UTF-16 units.
 function fnv(text) {
   let hash = 0x811c9dc5;
@@ -292,6 +309,23 @@ const FEATURES = {
       .map((h) => `${h.textSpan.start}+${h.textSpan.length}${h.kind === 'reference' ? '' : h.kind === 'writtenReference' ? 'w' : 'n'}`)
       .join(' ')),
   },
+  // Inlay hints over the whole file and over its middle, with the preferences in a few mixes.
+  inlayhints: {
+    cases: () => [...FEATURES.quickinfo.cases(), ...require('./ts-check-inlay.cjs')()],
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      return JSON.stringify(c.files.map(([name, source]) => {
+        if (!program.getSourceFile(name)) return [];
+        s.getSemanticDiagnostics(name);
+        const spans = [[0, source.length], [source.length >> 2, source.length >> 1]];
+        return INLAY_PREFERENCES.flatMap((preferences, p) => spans.map(([start, length], n) => {
+          const hints = s.provideInlayHints(name, { start, length }, preferences);
+          return `${p}.${n}:${hints.map((h) => `${h.position}${h.kind[0]}${h.text}`).join('¦')}`;
+        }));
+      }));
+    },
+  },
   // Signature help at and around every bracket and comma, asked for and set off by typing.
   signaturehelp: {
     cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')()],
@@ -458,7 +492,7 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions', 'references', 'rename', 'highlights'].includes(name) && g.startsWith('[')) {
+        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions', 'references', 'rename', 'highlights', 'inlayhints'].includes(name) && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
           const [left, right] = [JSON.parse(e), JSON.parse(g)];
           let shown = 0;

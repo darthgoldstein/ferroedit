@@ -1693,7 +1693,7 @@ impl<'p> Checker<'p> {
         self.fill_missing_type_arguments(Some(written), parameters, min, js)[index]
     }
 
-    fn get_type_parameters_for_type_reference(&mut self, node: Node, t: TypeId) -> Option<List<TypeId>> {
+    pub(crate) fn get_type_parameters_for_type_reference(&mut self, node: Node, t: TypeId) -> Option<List<TypeId>> {
         let symbol = self.node_links(node).resolved_symbol?;
         if self.symbol(symbol).flags & sf::TYPE_ALIAS != 0 {
             if let Some(parameters) = self.links(symbol).type_parameters.clone() {
@@ -2213,8 +2213,13 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// The name of a symbol without the underscore that keeps names starting with two of them apart.
+    /// `symbolName`: a private member's name as written, any other without the underscore that
+    /// keeps names starting with two of them apart.
     pub(crate) fn symbol_name(&self, s: SymbolId) -> Vec<u16> {
+        let value = self.symbol(s).value_declaration;
+        if value.is_some() && self.is_private_identifier_class_element_declaration(value) {
+            return self.text_u16(self.name(value)).to_vec();
+        }
         let name = self.atoms.get(self.symbol(s).name);
         if name.starts_with(&[95, 95, 95]) {
             name[1..].to_vec()

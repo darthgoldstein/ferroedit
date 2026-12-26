@@ -354,6 +354,21 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// `tryGetQualifiedNameAsValue`: what `A.B.C` names when read as a property access.
+    fn qualified_name_as_value(&mut self, node: Node) -> SymbolId {
+        let mut left = self.get_first_identifier(node);
+        let text = self.text(left);
+        let mut symbol = self.resolve_name(left, text, sf::VALUE, None, true, false);
+        while symbol != 0 && self.kind(self.parent(left)) == k::QUALIFIED_NAME {
+            let t = self.get_type_of_symbol(symbol);
+            let right = self.child(self.parent(left), F::Right);
+            let name = self.text(right);
+            symbol = self.get_property_of_type(t, name);
+            left = self.parent(left);
+        }
+        symbol
+    }
+
     fn report_missing_member_of_namespace(&mut self, name: Node, namespace: &mut SymbolId, right: Node, meaning: u32) {
         let namespace = *namespace;
         let namespace_name = self.get_fully_qualified_name(namespace);
@@ -375,13 +390,10 @@ impl<'p> Checker<'p> {
                 containing = self.parent(containing);
             }
             if self.kind(self.parent(containing)) != k::TYPE_QUERY {
-                let mut left = containing;
-                while self.kind(left) == k::QUALIFIED_NAME {
-                    left = self.child(left, F::Left);
-                }
-                let text = self.text(left);
-                if self.resolve_name(containing, text, sf::VALUE, None, false, false) != 0 {
-                    self.unported("suggest typeof for a qualified name");
+                if self.qualified_name_as_value(containing) != 0 {
+                    let written = self.entity_name_to_string(containing);
+                    self.error(containing, d::_0_refers_to_a_value_but_is_being_used_as_a_type_here_Did_you_mean_typeof_0, &[&written]);
+                    return;
                 }
             }
         }

@@ -625,6 +625,29 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// `checkMetaPropertyKeyword`: the type of `new` or `import` before a meta property's dot, an
+    /// object with the one property that can follow.
+    pub(crate) fn check_meta_property_keyword(&mut self, node: Node) -> TypeId {
+        if self.tree(node).node(node.id).aux as u16 == k::IMPORT_KEYWORD {
+            return self.global_import_meta_expression_type();
+        }
+        let target = self.check_meta_property(node);
+        if self.is_error_type(target) {
+            return self.intrinsics.error;
+        }
+        let name = self.atom("NewTargetExpression");
+        let symbol = self.create_symbol(0, name);
+        let target_name = self.atom("target");
+        let property = self.create_symbol_with(sf::PROPERTY, target_name, cf::READONLY);
+        self.sym(property).parent = symbol;
+        self.links_mut(property).type_ = Some(target);
+        let members = self.create_symbol_table();
+        self.table_set(members, target_name, property);
+        self.sym(symbol).members = members;
+        let none = super::data::empty_list;
+        self.create_anonymous_type(symbol, members, none(), none(), none())
+    }
+
     /// The type of `import.meta` as an expression: an object with a `meta` of `ImportMeta`.
     fn global_import_meta_expression_type(&mut self) -> TypeId {
         if let Some(&t) = self.deferred_globals.get("ImportMetaExpression") {

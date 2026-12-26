@@ -45,43 +45,43 @@ pub struct ParameterHelp {
     pub documentation: Vec<u16>,
 }
 
-enum Invocation {
+pub(crate) enum Invocation {
     Call(Node),
     TypeArguments(Node),
     Contextual { signature: SignatureId, enclosing: Node, symbol: SymbolId },
 }
 
-struct ArgumentInfo {
-    invocation: Invocation,
-    type_parameter_list: bool,
-    argument_index: usize,
-    argument_count: usize,
+pub(crate) struct ArgumentInfo {
+    pub(crate) invocation: Invocation,
+    pub(crate) type_parameter_list: bool,
+    pub(crate) argument_index: usize,
+    pub(crate) argument_count: usize,
 }
 
 /// The file's tokens, and which of them are nodes of the tree.
-struct Finder<'c> {
-    cst: Cst<'c>,
-    file: u32,
-    written: usize,
-    text: &'c [u16],
+pub(crate) struct Finder<'c> {
+    pub(crate) cst: Cst<'c>,
+    pub(crate) file: u32,
+    pub(crate) written: usize,
+    pub(crate) text: &'c [u16],
     /// The file's tree as parsed.
-    tree: &'c Tree,
+    pub(crate) tree: &'c Tree,
 }
 
 impl Finder<'_> {
-    fn node(&self, id: NodeId) -> Node {
+    pub(crate) fn node(&self, id: NodeId) -> Node {
         Node { file: self.file, id }
     }
 
     /// The node itself, or for a token made for the lookup the node around it.
-    fn written_node(&self, mut id: NodeId) -> Node {
+    pub(crate) fn written_node(&self, mut id: NodeId) -> Node {
         while id as usize >= self.written {
             id = self.cst.parent(id);
         }
         self.node(id)
     }
 
-    fn unterminated(&self, id: NodeId) -> bool {
+    pub(crate) fn unterminated(&self, id: NodeId) -> bool {
         (id as usize) < self.written && self.tree.node(id).bits & bits::UNTERMINATED != 0
     }
 
@@ -90,7 +90,7 @@ impl Finder<'_> {
             || self.unterminated(id) && position == self.cst.end(id)
     }
 
-    fn is_in_string(&self, position: usize, token: NodeId) -> bool {
+    pub(crate) fn is_in_string(&self, position: usize, token: NodeId) -> bool {
         let kind = self.cst.kind(token);
         if kind != k::STRING_LITERAL && !is_template_literal_kind(kind) {
             return false;
@@ -99,7 +99,7 @@ impl Finder<'_> {
         start < position && position < end || position == end && self.unterminated(token)
     }
 
-    fn is_in_comment(&mut self, position: usize) -> bool {
+    pub(crate) fn is_in_comment(&mut self, position: usize) -> bool {
         let mut token = self.cst.token_at(position);
         let mut current = token;
         while current != 0 {
@@ -127,12 +127,12 @@ impl Finder<'_> {
     }
 
     /// `findPrecedingToken` of where a token's trivia begins.
-    fn before(&mut self, token: NodeId) -> Option<NodeId> {
+    pub(crate) fn before(&mut self, token: NodeId) -> Option<NodeId> {
         let position = self.cst.pos(token);
         self.cst.preceding_token(position, None, false)
     }
 
-    fn contains_preceding_token(&mut self, start: NodeId, container: NodeId) -> bool {
+    pub(crate) fn contains_preceding_token(&mut self, start: NodeId, container: NodeId) -> bool {
         let position = self.cst.pos(start);
         let mut current = self.cst.parent(start);
         while current != 0 || self.cst.kind(current) == k::SOURCE_FILE {
@@ -167,7 +167,7 @@ impl Finder<'_> {
 
     /// `getPossibleTypeArgumentsInfo`: the name before a `<` the token could be inside of, and the
     /// number of commas passed.
-    fn possible_type_arguments(&mut self, token: NodeId) -> Option<(NodeId, usize)> {
+    pub(crate) fn possible_type_arguments(&mut self, token: NodeId) -> Option<(NodeId, usize)> {
         let limit = self.cst.pos(token);
         if !self.text.iter().take(limit + 1).any(|&c| c == u16::from(b'<')) {
             return None;
@@ -435,7 +435,7 @@ impl<'p> Checker<'p> {
         Some(SignatureHelp { selected: 0, argument_index: info.argument_index as isize, items: vec![item] })
     }
 
-    fn possible_generic_signatures(&mut self, called: Node, count: usize) -> Vec<SignatureId> {
+    pub(crate) fn possible_generic_signatures(&mut self, called: Node, count: usize) -> Vec<SignatureId> {
         let mut t = self.get_type_of_node(called);
         let parent = self.parent(called);
         if u::is_optional_chain(self.tree(parent), parent.id) {
@@ -532,7 +532,7 @@ impl<'p> Checker<'p> {
         flags.iter().position(|&f| f & ef::REQUIRED == 0).unwrap_or(fixed)
     }
 
-    fn immediate_argument_info(&mut self, finder: &mut Finder, node: NodeId, position: usize) -> Option<ArgumentInfo> {
+    pub(crate) fn immediate_argument_info(&mut self, finder: &mut Finder, node: NodeId, position: usize) -> Option<ArgumentInfo> {
         let parent = finder.cst.parent(node);
         let parent_kind = finder.cst.kind(parent);
         let kind = finder.cst.kind(node);

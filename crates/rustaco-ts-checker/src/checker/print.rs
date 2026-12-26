@@ -27,10 +27,10 @@ mod flags {
     pub const USE_FULLY_QUALIFIED_TYPE: u32 = 64;
 }
 
-const MAXIMUM_TRUNCATION_LENGTH: usize = 160;
+pub(crate) const MAXIMUM_TRUNCATION_LENGTH: usize = 160;
 const NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH: usize = 1_000_000;
 /// `defaultHoverMaximumTruncationLength`
-const HOVER_TRUNCATION_LENGTH: usize = 500;
+pub(crate) const HOVER_TRUNCATION_LENGTH: usize = 500;
 
 /// What a printed type node is, for the parentheses around it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -238,7 +238,7 @@ impl<'p> Checker<'p> {
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing,
-            limit: HOVER_TRUNCATION_LENGTH,
+            limit: self.display_limit,
             multiline: true,
             signature_type_arguments: false,
         }

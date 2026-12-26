@@ -147,6 +147,62 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// `getContextualType` of a punctuation or keyword token written directly under `parent`. The
+    /// tree has no node for it, so only the cases that don't ask which child it is can give a type.
+    pub(crate) fn contextual_type_of_token(&mut self, parent: Node, flags: u32) -> Option<TypeId> {
+        if flags & 4 != 0 {
+            self.with_inference_blocked(parent, |c| c.contextual_type_of_token_worker(parent, flags))
+        } else {
+            self.contextual_type_of_token_worker(parent, flags)
+        }
+    }
+
+    fn contextual_type_of_token_worker(&mut self, parent: Node, flags: u32) -> Option<TypeId> {
+        if self.node_flags(parent) & node_flags::IN_WITH_STATEMENT != 0 {
+            return None;
+        }
+        match self.kind(parent) {
+            k::PROPERTY_ASSIGNMENT | k::SHORTHAND_PROPERTY_ASSIGNMENT => {
+                self.get_contextual_type_for_object_literal_element(parent, flags)
+            }
+            k::RETURN_STATEMENT => self.get_contextual_type_for_return_expression(parent, flags),
+            k::ARROW_FUNCTION => {
+                let body = self.child(parent, F::Body);
+                self.get_contextual_type_for_return_expression(body, flags)
+            }
+            k::YIELD_EXPRESSION => self.get_contextual_type_for_yield_operand(parent, flags),
+            k::TYPE_ASSERTION_EXPRESSION | k::AS_EXPRESSION => {
+                let type_node = self.type_node(parent);
+                if self.is_const_type_reference(type_node) {
+                    self.get_contextual_type(parent, flags)
+                } else {
+                    Some(self.get_type_from_type_node(type_node))
+                }
+            }
+            k::BINARY_EXPRESSION => {
+                let operator = self.child(parent, F::OperatorToken);
+                match self.kind(operator) {
+                    k::BAR_BAR_TOKEN | k::QUESTION_QUESTION_TOKEN => self.get_contextual_type(parent, flags),
+                    _ => None,
+                }
+            }
+            k::SPREAD_ASSIGNMENT => {
+                let object = self.parent(parent);
+                self.get_contextual_type(object, flags)
+            }
+            k::PARENTHESIZED_EXPRESSION | k::NON_NULL_EXPRESSION => self.get_contextual_type(parent, flags),
+            k::SATISFIES_EXPRESSION => {
+                let type_node = self.type_node(parent);
+                Some(self.get_type_from_type_node(type_node))
+            }
+            k::EXPORT_ASSIGNMENT => self.try_get_type_from_effective_type_node(parent),
+            k::JSX_EXPRESSION => self.contextual_type_for_jsx_expression(parent, flags),
+            k::JSX_ATTRIBUTE | k::JSX_SPREAD_ATTRIBUTE => self.contextual_type_for_jsx_attribute(parent, flags),
+            k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT => self.contextual_jsx_attributes_type(parent, flags),
+            _ => None,
+        }
+    }
+
     fn get_contextual_type_for_initializer_expression(&mut self, node: Node, flags: u32) -> Option<TypeId> {
         let declaration = self.parent(node);
         if self.initializer(declaration) == node {

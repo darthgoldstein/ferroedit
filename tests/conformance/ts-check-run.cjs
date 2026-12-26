@@ -83,6 +83,49 @@ function namePositions(ts, file) {
   return positions;
 }
 
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// A short stand-in for a long list: FNV-1a over its UTF-16 units.
+function fnv(text) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return hash.toString(16);
+}
+
+// Where tokens end, inside and after names, inside strings and comments: at most 120 a file, spread
+// over the whole of it.
+function completionPositions(ts, file) {
+  const positions = new Set();
+  const visit = (node) => {
+    const children = node.getChildren(file);
+    if (!children.length) {
+      const start = node.getStart(file);
+      const end = node.getEnd();
+      positions.add(end);
+      if (end - start > 1) positions.add(start + 1);
+      if (file.text[end] === ' ' || file.text[end] === '\n') positions.add(end + 1);
+      return;
+    }
+    children.forEach(visit);
+  };
+  visit(file);
+  const comment = /\/\*\*?|\/\/|@\w*/g;
+  for (let m; (m = comment.exec(file.text)); ) positions.add(m.index + m[0].length);
+  const all = [...positions].filter((p) => p <= file.text.length).sort((a, b) => a - b);
+  const step = Math.max(1, all.length / 120);
+  const chosen = [];
+  for (let i = 0; i < all.length; i += step) chosen.push(all[Math.floor(i)]);
+  return chosen;
+}
+
+// The entries whose details are asked for: a few that are not globals, and one global.
+function detailSample(entries) {
+  const near = entries.map((e, i) => [e, i]).filter(([e]) => e.sortText !== '15');
+  const chosen = near.filter((_, i) => i % Math.max(1, Math.floor(near.length / 4)) === 0).slice(0, 4).map(([, i]) => i);
+  if (entries.length) chosen.push((entries.length * 7) % entries.length === 0 ? Math.floor(entries.length / 2) : 0);
+  return chosen;
+}
+
 // The positions after each bracket, comma and backquote, and before each closing one; after a
 // trigger character also as typed.
 function signaturePositions(text) {
@@ -209,6 +252,39 @@ const FEATURES = {
       }));
     },
   },
+  // The completion list at and around every token, and the details of some of its entries.
+  completions: {
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')(), ...require('./ts-check-completion.cjs')()],
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      const join = (parts) => (parts ?? []).map((p) => p.text).join('');
+      c.positions = undefined;
+      return JSON.stringify(c.files.map(([name]) => {
+        const file = program.getSourceFile(name);
+        if (!file) {
+          (c.positions ??= []).push('');
+          return [];
+        }
+        s.getSemanticDiagnostics(name);
+        const out = [];
+        const positions = completionPositions(ts, file);
+        (c.positions ??= []).push(positions.join(','));
+        for (const pos of positions) {
+          const info = s.getCompletionsAtPosition(name, pos, undefined);
+          const entries = [...(info?.entries ?? [])].sort((a, b) => compare(a.sortText, b.sortText) || compare(a.name, b.name));
+          const lines = entries.map((e) => `${e.name}|${e.kind}|${e.kindModifiers ?? ''}|${e.sortText}|${e.replacementSpan ? `${e.replacementSpan.start}+${e.replacementSpan.length}` : ''}`);
+          out.push(`${pos}:${entries.length}:${process.env.FULL ? lines.join(' ') : fnv(lines.join('\n'))}`);
+          for (const i of detailSample(entries)) {
+            const d = s.getCompletionEntryDetails(name, pos, entries[i].name, undefined, undefined, undefined, undefined);
+            const tags = (d?.tags ?? []).map((t) => t.name + (t.text ? `<${t.text.map((p) => p.text).join('¦')}>` : '')).join(';');
+            out.push(d ? `${pos}?${d.name}|${d.kind}|${d.kindModifiers}|${join(d.displayParts)}|${join(d.documentation)}|${tags}` : `${pos}?none`);
+          }
+        }
+        return out;
+      }));
+    },
+  },
   files: {
     expected: (ts, c) => service(ts, c).getProgram().getSourceFiles().map((f) => f.fileName).join(' '),
   },
@@ -249,7 +325,7 @@ function manifest(dir, libDir, feature, c, i) {
     return `${name}=${file}`;
   });
   const options = Object.entries(c.options ?? {}).map(([k, v]) => `${k}=${v}`).join('&');
-  return `${feature}\t${options}\t${roots.join('&')}\t${libDir}\n`;
+  return `${feature}\t${options}\t${roots.join('&')}\t${libDir}${c.positions ? `\t${c.positions.join('/')}` : ''}\n`;
 }
 
 /** Runs the port over the cases, restarting it past a case that crashes it. */
@@ -316,7 +392,7 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if (['locations', 'quickinfo', 'definition', 'signaturehelp'].includes(name) && g.startsWith('[')) {
+        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions'].includes(name) && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
           const [a, b] = [JSON.parse(e).flat(), JSON.parse(g).flat()];
           let shown = 0;

@@ -1466,7 +1466,7 @@ pub fn js_doc_tags(tree: &Tree, host: NodeId) -> Vec<NodeId> {
     out
 }
 
-fn js_doc_parameter_tags(tree: &Tree, param: NodeId) -> Vec<NodeId> {
+pub fn js_doc_parameter_tags(tree: &Tree, param: NodeId) -> Vec<NodeId> {
     let name = tree.child(param, F::Name);
     if name == 0 {
         return Vec::new();

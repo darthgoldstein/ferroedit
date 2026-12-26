@@ -666,7 +666,7 @@ impl<'p> Checker<'p> {
         self.diagnostics[index].related.push(related);
     }
 
-    fn is_valid_type_only_alias_use_site(&mut self, location: Node) -> bool {
+    pub(crate) fn is_valid_type_only_alias_use_site(&mut self, location: Node) -> bool {
         let flags = self.node_flags(location);
         flags & (node_flags::AMBIENT | node_flags::JSDOC) != 0
             || self.is_part_of_type_query(location)

@@ -398,13 +398,109 @@ fn signature_help(program: &Program, roots: &[String]) -> String {
     out
 }
 
+fn units_fnv(units: &[u16]) -> u32 {
+    units.iter().fold(0x811c_9dc5u32, |hash, &u| (hash ^ u32::from(u)).wrapping_mul(0x0100_0193))
+}
+
+/// The positions the runner asks for completions at: given by it, since it takes them from
+/// TypeScript's tokens.
+fn completions(program: &Program, roots: &[String], positions: &str) -> String {
+    let full = std::env::var_os("FULL").is_some();
+    let mut groups = positions.split('/');
+    let mut out = String::from("[");
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        let group = groups.next().unwrap_or("");
+        if let Some(file) = program.file_index(root) {
+            let mut checker = Checker::new(program);
+            checker.semantic_diagnostics(file);
+            let mut first = true;
+            let mut push = |line: Vec<u16>, out: &mut String| {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                json_string(&line, out);
+            };
+            let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            for position in group.split(',').filter_map(|p| p.parse::<usize>().ok()) {
+                let entries = checker.completions_at(file, position, &|a, b| a.cmp(b)).unwrap_or_default();
+                let mut lines: Vec<u16> = Vec::new();
+                for (n, e) in entries.iter().enumerate() {
+                    if n > 0 {
+                        lines.push(if full { 32 } else { 10 });
+                    }
+                    lines.extend_from_slice(&e.name);
+                    let span = e.replacement.map(|(start, length)| format!("{start}+{length}")).unwrap_or_default();
+                    lines.extend(units(&format!("|{}|{}|{}|{span}", e.kind, e.kind_modifiers, e.sort_text)));
+                }
+                let mut line = units(&format!("{position}:{}:", entries.len()));
+                if full {
+                    line.extend(lines);
+                } else {
+                    line.extend(units(&format!("{:x}", units_fnv(&lines))));
+                }
+                push(line, &mut out);
+                for index in detail_sample(&entries) {
+                    let mut line = units(&format!("{position}?"));
+                    match checker.completion_details_at(file, position, &entries[index].name) {
+                        None => line.extend(units("none")),
+                        Some(d) => {
+                            line.extend(d.name);
+                            line.extend(units(&format!("|{}|{}|", d.kind, d.kind_modifiers)));
+                            line.extend(d.display);
+                            line.push(u16::from(b'|'));
+                            line.extend(d.documentation);
+                            line.push(u16::from(b'|'));
+                            for (t, tag) in d.tags.into_iter().enumerate() {
+                                if t > 0 {
+                                    line.push(u16::from(b';'));
+                                }
+                                line.extend(tag.name);
+                                if let Some(parts) = tag.text {
+                                    line.push(u16::from(b'<'));
+                                    for (p, part) in parts.into_iter().enumerate() {
+                                        if p > 0 {
+                                            line.extend(units("¦"));
+                                        }
+                                        line.extend(part);
+                                    }
+                                    line.push(u16::from(b'>'));
+                                }
+                            }
+                        }
+                    }
+                    push(line, &mut out);
+                }
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
+fn detail_sample(entries: &[rustaco_ts_checker::checker::completions::Entry]) -> Vec<usize> {
+    let near: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].sort_text != "15").collect();
+    let step = (near.len() / 4).max(1);
+    let mut chosen: Vec<usize> = near.iter().copied().step_by(step).take(4).collect();
+    if !entries.is_empty() {
+        chosen.push(if (entries.len() * 7) % entries.len() == 0 { entries.len() / 2 } else { 0 });
+    }
+    chosen
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let line = line.expect("a manifest line");
         let parts: Vec<&str> = line.split('\t').collect();
-        let [feature, option_list, roots, lib_directory] = parts[..] else { panic!("bad manifest line {line}") };
+        let [feature, option_list, roots, lib_directory, ref rest @ ..] = parts[..] else { panic!("bad manifest line {line}") };
+        let positions = rest.first().copied().unwrap_or("");
         let mut files = HashMap::new();
         let mut root_names = Vec::new();
         for root in roots.split('&').filter(|r| !r.is_empty()) {
@@ -423,6 +519,7 @@ fn main() {
             "quickinfo" => quick_info(&program, &root_names),
             "definition" => definition(&program, &root_names),
             "signaturehelp" => signature_help(&program, &root_names),
+            "completions" => completions(&program, &root_names, positions),
             other => panic!("unknown feature {other}"),
         };
         writeln!(out, "{result}").expect("write");

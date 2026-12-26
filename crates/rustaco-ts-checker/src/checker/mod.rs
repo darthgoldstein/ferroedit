@@ -8,6 +8,9 @@ mod accessibility;
 mod awaited;
 mod binary;
 mod calls;
+mod completion_queries;
+pub mod completions;
+mod string_completions;
 mod check;
 mod check_decls;
 mod classes;
@@ -149,8 +152,15 @@ pub struct Checker<'p> {
     pub global_this_symbol: SymbolId,
     /// Set while a symbol's own name is written for a hover.
     pub(crate) external_aliases_only: bool,
-    /// The call signature help is asking about, and the candidates it was resolved from.
-    pub(crate) signature_help: Option<(Node, Vec<SignatureId>)>,
+    /// The call whose candidates are asked for, and the candidates found for it.
+    pub(crate) candidates_wanted: Node,
+    /// The approximate length a symbol's display is cut off at.
+    pub(crate) display_limit: usize,
+    /// Whether the constructor being described stands for its `constructor` keyword.
+    pub(crate) at_constructor_keyword: bool,
+    /// Whether kinds are being asked for at a `this` that is a type, which has no node of its own.
+    pub(crate) at_this_token: bool,
+    pub(crate) candidates_found: Vec<SignatureId>,
     /// The number of arguments signature help says that call has.
     pub(crate) apparent_argument_count: Option<usize>,
     pub arguments_symbol: SymbolId,
@@ -325,7 +335,11 @@ impl<'p> Checker<'p> {
             undefined_symbol: 0,
             global_this_symbol: 0,
             external_aliases_only: false,
-            signature_help: None,
+            candidates_wanted: Node::NONE,
+            display_limit: print::HOVER_TRUNCATION_LENGTH,
+            at_constructor_keyword: false,
+            at_this_token: false,
+            candidates_found: Vec::new(),
             apparent_argument_count: None,
             arguments_symbol: 0,
             require_symbol: 0,

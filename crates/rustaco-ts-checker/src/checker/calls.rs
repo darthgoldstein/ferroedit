@@ -128,61 +128,26 @@ impl<'p> Checker<'p> {
     /// `getResolvedSignatureForSignatureHelp`: the signature a call of `argument_count` arguments
     /// picks and the candidates it picked from, worked out afresh and then forgotten.
     pub(crate) fn get_resolved_signature_for_signature_help(&mut self, node: Node, argument_count: usize) -> (SignatureId, Vec<SignatureId>) {
-        let mut signatures = Vec::new();
-        let mut types = Vec::new();
-        let mut current = self.call_like_or_function_like(node);
-        while current.is_some() {
-            signatures.push((current, self.node_links(current).resolved_signature));
-            self.node_links_mut(current).resolved_signature = None;
-            if matches!(self.kind(current), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION) {
-                let symbol = self.get_symbol_of_declaration(current);
-                types.push((symbol, self.links(symbol).type_));
-                self.links_mut(symbol).type_ = None;
-            }
-            let parent = self.parent(current);
-            current = self.call_like_or_function_like(parent);
-        }
-        self.apparent_argument_count = Some(argument_count);
-        self.signature_help = Some((node, Vec::new()));
-        let resolved = self.get_resolved_signature_ex(node, check_mode::IS_FOR_SIGNATURE_HELP);
-        let candidates = self.signature_help.take().map(|(_, candidates)| candidates).unwrap_or_default();
-        self.apparent_argument_count = None;
-        for (node, signature) in signatures {
-            self.node_links_mut(node).resolved_signature = signature;
-        }
-        for (symbol, t) in types {
-            self.links_mut(symbol).type_ = t;
-        }
-        (resolved, candidates)
+        self.without_resolved_signature_caching(node, |c| {
+            c.apparent_argument_count = Some(argument_count);
+            c.candidates_wanted = node;
+            c.candidates_found.clear();
+            let resolved = c.resolve_signature_for_candidates(node, check_mode::IS_FOR_SIGNATURE_HELP);
+            c.candidates_wanted = Node::NONE;
+            c.apparent_argument_count = None;
+            (resolved, std::mem::take(&mut c.candidates_found))
+        })
     }
 
-    fn call_like_or_function_like(&self, mut node: Node) -> Node {
-        while node.is_some() {
-            let kind = self.kind(node);
-            let found = matches!(
-                kind,
-                k::CALL_EXPRESSION
-                    | k::NEW_EXPRESSION
-                    | k::TAGGED_TEMPLATE_EXPRESSION
-                    | k::DECORATOR
-                    | k::JSX_OPENING_ELEMENT
-                    | k::JSX_SELF_CLOSING_ELEMENT
-                    | k::JSX_OPENING_FRAGMENT
-                    | k::FUNCTION_EXPRESSION
-                    | k::ARROW_FUNCTION
-            ) || kind == k::BINARY_EXPRESSION && self.kind(self.child(node, F::OperatorToken)) == k::INSTANCE_OF_KEYWORD;
-            if found {
-                return node;
-            }
-            node = self.parent(node);
-        }
-        Node::NONE
+    /// Resolves a call whose candidates are asked for (`candidates_wanted`).
+    pub(crate) fn resolve_signature_for_candidates(&mut self, node: Node, mode: u32) -> SignatureId {
+        self.get_resolved_signature_ex(node, mode)
     }
 
     fn get_resolved_signature_ex(&mut self, node: Node, mode: u32) -> SignatureId {
         let cached = self.node_links(node).resolved_signature;
         if let Some(cached) = cached {
-            if cached != self.resolving_signature && mode & check_mode::IS_FOR_SIGNATURE_HELP == 0 {
+            if cached != self.resolving_signature && self.candidates_wanted != node {
                 return cached;
             }
         }
@@ -1251,9 +1216,6 @@ impl<'p> Checker<'p> {
 
     /// Where `argument` is among the effective arguments of a call.
     pub(crate) fn effective_argument_index(&mut self, call: Node, argument: Node) -> Option<usize> {
-        if !matches!(self.kind(call), k::CALL_EXPRESSION | k::NEW_EXPRESSION) {
-            self.unported("effective arguments of this call");
-        }
         let arguments = self.get_effective_call_arguments(call);
         arguments.iter().position(|&a| matches!(a, Arg::Node(n) if n == argument))
     }
@@ -1557,8 +1519,12 @@ impl<'p> Checker<'p> {
         {
             arg_check_mode = check_mode::SKIP_CONTEXT_SENSITIVE;
         }
-        let for_help = mode & check_mode::IS_FOR_SIGNATURE_HELP != 0;
-        let trailing_comma = for_help
+        // Only the call asked about hands its candidates out, not the same call met again inside.
+        let wanted = self.candidates_wanted == node;
+        if wanted {
+            self.candidates_wanted = Node::NONE;
+        }
+        let trailing_comma = mode & check_mode::IS_FOR_SIGNATURE_HELP != 0
             && self.kind(node) == k::CALL_EXPRESSION
             && self.list_info(node, F::Arguments).is_some_and(|(_, _, comma)| comma);
         let mut call = Call { node, args, type_arguments, arg_check_mode, trailing_comma };
@@ -1571,25 +1537,25 @@ impl<'p> Checker<'p> {
             result = self.choose_overload(&mut call, &mut candidates, Relation::Assignable, single_non_generic, &mut rejected);
         }
         let cached = self.node_links(node).resolved_signature;
-        if cached != Some(self.resolving_signature) && !for_help {
+        if cached != Some(self.resolving_signature) && !wanted {
             return cached.expect("a resolved signature");
         }
         if let Some(result) = result {
-            if for_help {
-                self.hand_out_candidates(node, candidates);
+            if wanted {
+                self.candidates_found = candidates;
             }
             return result;
         }
-        let result = if for_help {
+        let result = if wanted {
             self.check_node_deferred(node);
             self.pick_longest_candidate_signature(&mut call, &mut candidates)
         } else {
             self.candidate_for_overload_failure(&mut call, &mut candidates)
         };
         self.node_links_mut(node).resolved_signature = Some(result);
-        if for_help {
+        if wanted {
             // Nothing is reported for a call looked at for its candidates.
-            self.hand_out_candidates(node, candidates);
+            self.candidates_found = candidates;
             return result;
         }
         if head.is_none() && self.kind(node) == k::BINARY_EXPRESSION {
@@ -1615,14 +1581,6 @@ impl<'p> Checker<'p> {
             self.add_diagnostic(diagnostic);
         }
         result
-    }
-
-    fn hand_out_candidates(&mut self, node: Node, candidates: Vec<SignatureId>) {
-        if let Some((asked, out)) = &mut self.signature_help {
-            if *asked == node {
-                *out = candidates;
-            }
-        }
     }
 
     fn report_argument_errors(

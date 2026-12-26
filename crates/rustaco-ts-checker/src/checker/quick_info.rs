@@ -108,7 +108,10 @@ impl<'p> Checker<'p> {
             }
             Some(_) => return None,
         }
-        self.quick_info(node, constructor)
+        self.at_constructor_keyword = constructor.is_some();
+        let info = self.quick_info(node, constructor);
+        self.at_constructor_keyword = false;
+        info
     }
 
     fn quick_info(&mut self, node: Node, keyword: Option<(u32, u32)>) -> Option<QuickInfo> {
@@ -436,7 +439,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn combined_local_and_export_flags(&self, symbol: SymbolId) -> u32 {
+    pub(crate) fn combined_local_and_export_flags(&self, symbol: SymbolId) -> u32 {
         let data = self.symbol(symbol);
         let export = if data.export_symbol != 0 { self.symbol(data.export_symbol).flags } else { 0 };
         data.flags | export
@@ -537,7 +540,11 @@ impl<'p> Checker<'p> {
         if symbol == self.arguments_symbol {
             return "local var";
         }
-        if (self.kind(location) == k::THIS_KEYWORD && u::is_expression_node(self.tree(location), location.id)) || self.is_this_in_type_query(location) {
+        // The test goes by kind alone, so `this` written as a type counts too.
+        if self.kind(location) == k::THIS_KEYWORD && u::is_expression(self.tree(location), location.id)
+            || self.at_this_token
+            || self.is_this_in_type_query(location)
+        {
             return "parameter";
         }
         let flags = self.combined_local_and_export_flags(symbol);
@@ -592,7 +599,7 @@ impl<'p> Checker<'p> {
         ""
     }
 
-    fn symbol_kind(&mut self, symbol: SymbolId, location: Node) -> &'static str {
+    pub(crate) fn symbol_kind(&mut self, symbol: SymbolId, location: Node) -> &'static str {
         let result = self.kind_of_value_symbol(symbol, location);
         if !result.is_empty() {
             return result;
@@ -665,7 +672,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn symbol_modifiers(&mut self, symbol: SymbolId) -> String {
+    pub(crate) fn symbol_modifiers(&mut self, symbol: SymbolId) -> String {
         let mut words = Vec::new();
         self.declaration_modifier_words(symbol, &mut words);
         if self.symbol(symbol).flags & sf::ALIAS != 0 {
@@ -678,6 +685,16 @@ impl<'p> Checker<'p> {
             words.push("optional");
         }
         words.join(",")
+    }
+
+    /// The display, documentation, tags and kind of a symbol offered at `location`, as the details
+    /// of a completion show them.
+    pub(crate) fn completion_display(&mut self, symbol: SymbolId, enclosing: Node, location: Node) -> (Vec<u16>, Vec<u16>, Vec<Tag>, &'static str) {
+        // Completion details are cut off where errors are, not where hovers are.
+        let limit = std::mem::replace(&mut self.display_limit, super::print::MAXIMUM_TRUNCATION_LENGTH);
+        let mut display = self.symbol_display(symbol, enclosing, location, None, meaning::ALL, 0);
+        self.display_limit = limit;
+        (std::mem::take(&mut display.parts), display.documentation, display.tags, display.kind)
     }
 
     fn keyword_or_parenthesized_kind(&self, display: &mut Display, kind: &'static str) {
@@ -817,7 +834,8 @@ impl<'p> Checker<'p> {
                     multiple_signatures = all.len() > 1;
                 }
             } else if (self.is_name_of_function_like(location) && symbol_flags & sf::ACCESSOR == 0)
-                || (self.kind(location) == k::CONSTRUCTOR_KEYWORD || self.kind(location) == k::CONSTRUCTOR)
+                || self.kind(location) == k::CONSTRUCTOR_KEYWORD
+                || self.kind(location) == k::CONSTRUCTOR && self.at_constructor_keyword
             {
                 let declaration = if self.kind(location) == k::CONSTRUCTOR { location } else { self.parent(location) };
                 let wanted = if self.kind(location) == k::CONSTRUCTOR { self.parent(declaration) } else { declaration };
@@ -1114,7 +1132,8 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        if display.tags.is_empty() && !multiple_signatures {
+        let in_doc = self.tree(location).flags(location.id) & flags::JSDOC != 0;
+        if display.tags.is_empty() && !multiple_signatures && !in_doc {
             display.tags = self.contextual_tags(symbol, enclosing);
         }
         if display.documentation.is_empty() {

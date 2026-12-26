@@ -356,6 +356,16 @@ impl<'a> Cst<'a> {
     /// `getTouchingPropertyName`: the name or keyword the position is in or right after, else the
     /// root.
     pub fn touching_property_name(&mut self, position: usize) -> NodeId {
+        let node = self.touching_node(position);
+        if self.is_property_name_token(node) {
+            node
+        } else {
+            self.root()
+        }
+    }
+
+    /// The same, but where no name is touched, the innermost node around the position.
+    pub fn touching_node(&mut self, position: usize) -> NodeId {
         use std::cmp::Ordering::*;
         let mut current = self.root();
         loop {
@@ -400,11 +410,7 @@ impl<'a> Cst<'a> {
                 None => break,
             }
         }
-        if self.is_property_name_token(current) {
-            current
-        } else {
-            self.root()
-        }
+        current
     }
 
     fn is_property_name_token(&self, node: NodeId) -> bool {

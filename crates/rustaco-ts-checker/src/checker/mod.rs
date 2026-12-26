@@ -4,6 +4,7 @@
 
 pub mod data;
 mod access;
+mod accessibility;
 mod awaited;
 mod binary;
 mod calls;
@@ -53,6 +54,8 @@ mod tuples;
 mod type_nodes;
 mod union_members;
 mod location;
+mod doc_comments;
+pub mod quick_info;
 mod suggestions;
 mod unused;
 mod widening;
@@ -142,6 +145,8 @@ pub struct Checker<'p> {
     pub empty_symbols: TableId,
     pub undefined_symbol: SymbolId,
     pub global_this_symbol: SymbolId,
+    /// Set while a symbol's own name is written for a hover.
+    pub(crate) external_aliases_only: bool,
     pub arguments_symbol: SymbolId,
     pub require_symbol: SymbolId,
     pub unknown_symbol: SymbolId,
@@ -313,6 +318,7 @@ impl<'p> Checker<'p> {
             empty_symbols: 0,
             undefined_symbol: 0,
             global_this_symbol: 0,
+            external_aliases_only: false,
             arguments_symbol: 0,
             require_symbol: 0,
             unknown_symbol: 0,

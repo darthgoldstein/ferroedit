@@ -113,6 +113,36 @@ const FEATURES = {
       }));
     },
   },
+  // Hover at every name: kind, modifiers, span, text, documentation and tags.
+  quickinfo: {
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')()],
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      const join = (parts) => (parts ?? []).map((p) => p.text).join('');
+      return JSON.stringify(c.files.map(([name, source]) => {
+        const file = program.getSourceFile(name);
+        if (!file) return [];
+        // The editor has asked for diagnostics by the time anyone hovers.
+        s.getSemanticDiagnostics(name);
+        const kinds = new Set([ts.SyntaxKind.Identifier, ts.SyntaxKind.PrivateIdentifier, ts.SyntaxKind.ThisKeyword,
+          ts.SyntaxKind.SuperKeyword, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.ThisType]);
+        const positions = [];
+        const visit = (node) => {
+          if (kinds.has(node.kind)) positions.push(node.getStart(file));
+          if (node.kind === ts.SyntaxKind.Constructor) positions.push(source.indexOf('constructor', node.getStart(file)));
+          ts.forEachChild(node, visit);
+        };
+        visit(file);
+        return positions.map((pos) => {
+          const info = s.getQuickInfoAtPosition(name, pos);
+          if (!info) return `${pos}:none`;
+          const tags = (info.tags ?? []).map((t) => t.name + (t.text ? `<${t.text.map((p) => p.text).join('¦')}>` : '')).join(';');
+          return `${pos}:${info.textSpan.start}+${info.textSpan.length}:${info.kind}:${info.kindModifiers}|${join(info.displayParts)}|${join(info.documentation)}|${tags}`;
+        });
+      }));
+    },
+  },
   files: {
     expected: (ts, c) => service(ts, c).getProgram().getSourceFiles().map((f) => f.fileName).join(' '),
   },
@@ -216,7 +246,7 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if (name === 'locations' && g.startsWith('[')) {
+        if ((name === 'locations' || name === 'quickinfo') && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
           const [a, b] = [JSON.parse(e).flat(), JSON.parse(g).flat()];
           let shown = 0;

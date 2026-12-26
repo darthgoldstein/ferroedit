@@ -1323,7 +1323,7 @@ impl<'p> Checker<'p> {
         false
     }
 
-    fn has_effective_question_token(&mut self, node: Node) -> bool {
+    pub(crate) fn has_effective_question_token(&mut self, node: Node) -> bool {
         if self.has_question_token(node) {
             return true;
         }

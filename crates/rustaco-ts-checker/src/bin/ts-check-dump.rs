@@ -5,6 +5,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
+use rustaco_ts_syntax::ast::Tree;
+use rustaco_ts_syntax::kind as k;
+
 use rustaco_ts_checker::checker::Checker;
 use rustaco_ts_checker::diagnostics::{flatten, Diagnostic};
 use rustaco_ts_checker::options::CompilerOptions;
@@ -202,6 +205,82 @@ fn locations(program: &Program, roots: &[String]) -> String {
     out
 }
 
+/// The positions of the names of a file, as the runner lists them.
+fn name_positions(tree: &Tree, text: &[u16], node: u32, out: &mut Vec<usize>) {
+    let start = rustaco_ts_syntax::utilities::token_pos_of_node(tree, text, node);
+    match tree.kind(node) {
+        k::IDENTIFIER | k::PRIVATE_IDENTIFIER | k::THIS_KEYWORD | k::SUPER_KEYWORD | k::STRING_LITERAL | k::THIS_TYPE => {
+            out.push(start)
+        }
+        k::CONSTRUCTOR => {
+            let word: Vec<u16> = "constructor".encode_utf16().collect();
+            out.push(start + text[start..].windows(word.len()).position(|w| w == word.as_slice()).unwrap_or(0));
+        }
+        _ => {}
+    }
+    let mut children = Vec::new();
+    tree.for_each_child(node, &mut |id| {
+        children.push(id);
+        false
+    });
+    for child in children {
+        name_positions(tree, text, child, out);
+    }
+}
+
+fn quick_info(program: &Program, roots: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        if let Some(file) = program.file_index(root) {
+            let source = &program.files[file];
+            let mut positions = Vec::new();
+            name_positions(&source.tree, &source.text, source.tree.root, &mut positions);
+            let mut checker = Checker::new(program);
+            for (j, &position) in positions.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let mut line: Vec<u16> = format!("{position}:").encode_utf16().collect();
+                match checker.quick_info_at(file, position) {
+                    None => line.extend("none".encode_utf16()),
+                    Some(info) => {
+                        let head = format!("{}+{}:{}:{}|", info.start, info.length, info.kind, info.kind_modifiers);
+                        line.extend(head.encode_utf16());
+                        line.extend(info.display);
+                        line.push(u16::from(b'|'));
+                        line.extend(info.documentation);
+                        line.push(u16::from(b'|'));
+                        for (t, tag) in info.tags.into_iter().enumerate() {
+                            if t > 0 {
+                                line.push(u16::from(b';'));
+                            }
+                            line.extend(tag.name);
+                            if let Some(parts) = tag.text {
+                                line.push(u16::from(b'<'));
+                                for (p, part) in parts.into_iter().enumerate() {
+                                    if p > 0 {
+                                        line.extend("¦".encode_utf16());
+                                    }
+                                    line.extend(part);
+                                }
+                                line.push(u16::from(b'>'));
+                            }
+                        }
+                    }
+                }
+                json_string(&line, &mut out);
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -224,6 +303,7 @@ fn main() {
             "diagnostics" => diagnostics(&program, &root_names, false),
             "suggestions" => diagnostics(&program, &root_names, true),
             "locations" => locations(&program, &root_names),
+            "quickinfo" => quick_info(&program, &root_names),
             other => panic!("unknown feature {other}"),
         };
         writeln!(out, "{result}").expect("write");

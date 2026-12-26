@@ -235,13 +235,26 @@ impl<'p> Checker<'p> {
                             | k::GREATER_THAN_GREATER_THAN_GREATER_THAN_TOKEN
                             | k::GREATER_THAN_GREATER_THAN_GREATER_THAN_EQUALS_TOKEN
                     ) {
-                        // An oversized shift is an error only as an enum member's value.
-                        let mut outer = self.parent(self.parent(right));
-                        while self.kind(outer) == k::PARENTHESIZED_EXPRESSION {
-                            outer = self.parent(outer);
-                        }
-                        if self.kind(outer) == k::ENUM_MEMBER {
-                            self.unported("oversized shifts in enum members");
+                        // A shift by 32 or more is an error as an enum member's value.
+                        let evaluated = self.evaluate(right, Node::NONE).value;
+                        if let Some(LiteralValue::Number(amount)) = evaluated {
+                            if amount.abs() >= 32.0 {
+                                let mut outer = self.parent(self.parent(right));
+                                while self.kind(outer) == k::PARENTHESIZED_EXPRESSION {
+                                    outer = self.parent(outer);
+                                }
+                                let member = self.kind(outer) == k::ENUM_MEMBER;
+                                let text = self.text_of_node(left);
+                                let word = utf16(rustaco_ts_syntax::scanner::token_to_string(operator));
+                                let rest = rustaco_ts_syntax::scanner::number_to_string(amount % 32.0);
+                                let location = self.parent(right);
+                                self.error_or_suggestion(
+                                    member,
+                                    location,
+                                    d::This_operation_can_be_simplified_This_shift_is_identical_to_0_1_2,
+                                    &[&text, &word, &rest],
+                                );
+                            }
                         }
                     }
                 }

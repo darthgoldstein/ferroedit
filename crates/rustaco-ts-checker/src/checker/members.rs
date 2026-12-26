@@ -205,7 +205,7 @@ impl<'p> Checker<'p> {
         self.get_index_infos_of_index_symbol(index, &siblings).into()
     }
 
-    fn get_index_infos_of_index_symbol(&mut self, index_symbol: SymbolId, siblings: &[SymbolId]) -> Vec<IndexInfoId> {
+    pub(crate) fn get_index_infos_of_index_symbol(&mut self, index_symbol: SymbolId, siblings: &[SymbolId]) -> Vec<IndexInfoId> {
         let mut infos: Vec<IndexInfoId> = Vec::new();
         // Computed properties of string, number or symbol type, and whether all are read only.
         let mut computed: [Option<bool>; 3] = [None; 3];

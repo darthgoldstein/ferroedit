@@ -8,7 +8,7 @@ use rustaco_ts_syntax::utilities as u;
 use super::{concat, join, Builder, Printed, Shape, Checker};
 use crate::checker::data::*;
 use crate::checker::declared::utf16;
-use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf, type_flags as tf};
+use crate::generated::flags::{modifier_flags as mf, object_flags as of, symbol_flags as sf, type_facts as facts, type_flags as tf};
 
 impl<'p> Checker<'p> {
     /// The type a written node stands for, under the mapper of the signature being printed.
@@ -62,6 +62,69 @@ impl<'p> Checker<'p> {
             node = self.parent(node);
         }
         false
+    }
+
+    /// `canReuseTypeNodeAnnotation`: whether the written annotation of a declaration says what its
+    /// type is.
+    fn annotation_matches(&mut self, declaration: Node, existing: Node, t: TypeId, builder: &Builder) -> bool {
+        if builder.enclosing.is_none() {
+            return false;
+        }
+        let mut annotated = self.get_type_from_type_node(existing);
+        if annotated == self.intrinsics.error {
+            return true;
+        }
+        let kind = self.kind(declaration);
+        let optional_property = matches!(kind, k::PROPERTY_SIGNATURE | k::PROPERTY_DECLARATION)
+            && self.child(declaration, F::QuestionToken).is_some();
+        let optional_parameter = kind == k::PARAMETER && self.has_effective_question_token(declaration);
+        if annotated != t && (optional_property || optional_parameter) {
+            // `?` adds `undefined` to what is written.
+            let without = self.get_type_with_facts(t, facts::NE_UNDEFINED);
+            if without == annotated {
+                annotated = t;
+            }
+        }
+        if annotated != t {
+            return false;
+        }
+        if self.object_flags(t) & of::REFERENCE != 0 && self.kind(existing) == k::TYPE_REFERENCE {
+            let name = self.child(existing, F::TypeName);
+            let symbol = self.resolve_entity_name(name, sf::TYPE, true, false, Node::NONE);
+            let target = self.object(t).target;
+            if symbol != 0 && self.get_declared_type_of_symbol(symbol) == target {
+                let parameters = self.object(target).type_parameters.clone().unwrap_or_else(crate::checker::data::empty_list);
+                let needed = self.get_min_type_argument_count(&parameters);
+                return self.elements(existing, F::TypeArguments).len() >= needed;
+            }
+        }
+        true
+    }
+
+    /// The annotation of a declaration, reused if it can be, followed by `| undefined` if asked.
+    pub(super) fn reuse_annotation(
+        &mut self,
+        declaration: Node,
+        existing: Node,
+        t: TypeId,
+        add_undefined: bool,
+        builder: &mut Builder,
+    ) -> Option<Printed> {
+        if !self.annotation_matches(declaration, existing, t, builder) {
+            return None;
+        }
+        let printed = self.try_reuse_type_node(existing, builder)?;
+        if !add_undefined {
+            return Some(printed);
+        }
+        let written = self.get_type_from_type_node(existing);
+        let types = if self.ty(written).flags & tf::UNION != 0 { self.types_of(written) } else { vec![written] };
+        if types.into_iter().any(|t| self.ty(t).flags & tf::UNDEFINED != 0) {
+            return Some(printed);
+        }
+        let mut text = printed.union_member();
+        text.extend(utf16(" | undefined"));
+        Some(Printed::of(Shape::Union, text))
     }
 
     /// `tryReuseExistingTypeNode`: the written node, or nothing when it cannot stand here.
@@ -269,7 +332,7 @@ impl<'p> Checker<'p> {
                 if printed.is_empty() {
                     Printed::word("{}")
                 } else {
-                    Printed::atom(concat(&[&utf16("{ "), &join(printed, " "), &utf16(" }")]))
+                    Printed::atom(super::object_literal(printed, builder.multiline))
                 }
             }
             k::LITERAL_TYPE => {

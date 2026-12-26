@@ -10,6 +10,7 @@ use std::rc::Rc;
 use rustaco_ts_syntax::ast::{bits, flags, NodeId, Tree, LIST_BIT};
 use rustaco_ts_syntax::chars::{self, is_line_break};
 use rustaco_ts_syntax::kind as k;
+use rustaco_ts_syntax::scanner::is_keyword;
 use rustaco_ts_syntax::scanner::Scanner;
 use rustaco_ts_syntax::schema::{slots, F};
 use rustaco_ts_syntax::utilities::{self as u, node_is_missing, token_pos_of_node};
@@ -349,6 +350,80 @@ impl<'a> Cst<'a> {
                 Some(i) => current = children[i],
                 None => return current,
             }
+        }
+    }
+
+    /// `getTouchingPropertyName`: the name or keyword the position is in or right after, else the
+    /// root.
+    pub fn touching_property_name(&mut self, position: usize) -> NodeId {
+        use std::cmp::Ordering::*;
+        let mut current = self.root();
+        loop {
+            let children = self.children(current);
+            let (mut low, mut high) = (0isize, children.len() as isize - 1);
+            let mut next = None;
+            while low <= high {
+                let middle = (low + high) >> 1;
+                let child = children[middle as usize];
+                let order = if self.end(child) < position {
+                    Less
+                } else if self.start_with_js_doc(child) > position {
+                    Greater
+                } else {
+                    match self.contains_touching(child, position) {
+                        Ok(true) => {
+                            if middle > 0 {
+                                match self.contains_touching(children[middle as usize - 1], position) {
+                                    Ok(true) => Greater,
+                                    Ok(false) => Equal,
+                                    Err(token) => return token,
+                                }
+                            } else {
+                                Equal
+                            }
+                        }
+                        Ok(false) => Less,
+                        Err(token) => return token,
+                    }
+                };
+                match order {
+                    Less => low = middle + 1,
+                    Greater => high = middle - 1,
+                    Equal => {
+                        next = Some(child);
+                        break;
+                    }
+                }
+            }
+            match next {
+                Some(child) => current = child,
+                None => break,
+            }
+        }
+        if self.is_property_name_token(current) {
+            current
+        } else {
+            self.root()
+        }
+    }
+
+    fn is_property_name_token(&self, node: NodeId) -> bool {
+        let kind = self.kind(node);
+        u::is_property_name_literal(self.tree, node) || is_keyword(kind) || kind == k::PRIVATE_IDENTIFIER
+    }
+
+    /// Whether the position is in the node; a name that ends at it is the answer itself.
+    fn contains_touching(&mut self, node: NodeId, position: usize) -> Result<bool, NodeId> {
+        let end = self.end(node);
+        if end < position || self.start_with_js_doc(node) > position {
+            return Ok(false);
+        }
+        if position < end || self.kind(node) == k::END_OF_FILE_TOKEN {
+            return Ok(true);
+        }
+        match self.preceding_token(position, Some(node), false) {
+            Some(token) if self.is_property_name_token(token) => Err(token),
+            _ => Ok(false),
         }
     }
 

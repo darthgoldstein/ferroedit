@@ -133,6 +133,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "rustaco-ts-binder",
+ "rustaco-ts-services",
  "rustaco-ts-syntax",
 ]
 

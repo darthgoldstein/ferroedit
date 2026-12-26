@@ -29,6 +29,8 @@ mod flags {
 
 const MAXIMUM_TRUNCATION_LENGTH: usize = 160;
 const NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH: usize = 1_000_000;
+/// `defaultHoverMaximumTruncationLength`
+const HOVER_TRUNCATION_LENGTH: usize = 500;
 
 /// What a printed type node is, for the parentheses around it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,6 +111,12 @@ struct Builder {
     mapper: MapperId,
     /// Where the text is shown, when that is somewhere in a file.
     enclosing: Node,
+    /// The approximate length past which members are left out.
+    limit: usize,
+    /// Write object types with a member on each line.
+    multiline: bool,
+    /// Write an instantiated signature with its type arguments, not its type parameters.
+    signature_type_arguments: bool,
 }
 
 fn join(parts: Vec<Vec<u16>>, separator: &str) -> Vec<u16> {
@@ -131,8 +139,27 @@ fn concat(parts: &[&[u16]]) -> Vec<u16> {
     text
 }
 
+/// `{ a; b; }`, or with each member indented on its own line.
+fn object_literal(members: Vec<Vec<u16>>, multiline: bool) -> Vec<u16> {
+    if !multiline {
+        return concat(&[&utf16("{ "), &join(members, " "), &utf16(" }")]);
+    }
+    let mut text = utf16("{");
+    for member in members {
+        text.extend(utf16("\n    "));
+        for c in member {
+            text.push(c);
+            if c == u16::from(b'\n') {
+                text.extend(utf16("    "));
+            }
+        }
+    }
+    text.extend(utf16("\n}"));
+    text
+}
+
 /// A string literal as the printer writes it without escaping what is not ASCII.
-fn quoted(value: &[u16], quote: u16) -> Vec<u16> {
+pub(crate) fn quoted(value: &[u16], quote: u16) -> Vec<u16> {
     let mut text = vec![quote];
     for (i, &c) in value.iter().enumerate() {
         match c {
@@ -181,6 +208,9 @@ impl<'p> Checker<'p> {
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing: Node::NONE,
+            limit: MAXIMUM_TRUNCATION_LENGTH,
+            multiline: false,
+            signature_type_arguments: false,
         };
         let mut text = self.print_type(t, &mut builder).text;
         let limit = 2 * if no_truncation { NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH } else { MAXIMUM_TRUNCATION_LENGTH };
@@ -189,6 +219,108 @@ impl<'p> Checker<'p> {
             text.extend(utf16("..."));
         }
         text
+    }
+
+    /// The builder behind a hover: written at `enclosing`, with object types on several lines.
+    fn display_builder(&self, enclosing: Node) -> Builder {
+        Builder {
+            flags: tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE,
+            length: 0,
+            truncating: false,
+            visited: HashSet::new(),
+            depth: HashMap::new(),
+            infer_parameters: Vec::new(),
+            mapper: 0,
+            enclosing,
+            limit: HOVER_TRUNCATION_LENGTH,
+            multiline: true,
+            signature_type_arguments: false,
+        }
+    }
+
+    /// `typeToDisplayParts`, as text.
+    pub(crate) fn type_to_display(&mut self, t: TypeId, enclosing: Node, format: u32) -> Vec<u16> {
+        let mut builder = self.display_builder(enclosing);
+        builder.flags |= format;
+        self.print_type(t, &mut builder).text
+    }
+
+    /// `signatureToDisplayParts`, as text.
+    pub(crate) fn signature_to_display(&mut self, signature: SignatureId, enclosing: Node, arrow: bool) -> Vec<u16> {
+        let mut builder = self.display_builder(enclosing);
+        builder.signature_type_arguments = true;
+        let construct = self.signatures[signature as usize].flags & 4 != 0;
+        let shape = match (arrow, construct) {
+            (true, false) => SignatureShape::FunctionType,
+            (true, true) => SignatureShape::ConstructorType,
+            (false, false) => SignatureShape::Call,
+            (false, true) => SignatureShape::Construct,
+        };
+        let mut text = self.print_signature(signature, shape, &mut builder).text;
+        if !arrow && text.last() == Some(&u16::from(b';')) {
+            text.pop();
+        }
+        text
+    }
+
+    /// The type parameters of a class, interface or type alias, as `<T, U = V>`.
+    pub(crate) fn type_parameters_to_display(&mut self, parameters: &[TypeId], enclosing: Node) -> Vec<u16> {
+        if parameters.is_empty() {
+            return Vec::new();
+        }
+        let mut builder = self.display_builder(enclosing);
+        let printed: Vec<Vec<u16>> = parameters.iter().map(|&p| self.print_type_parameter(p, &mut builder)).collect();
+        concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
+    }
+
+    /// One type parameter with its constraint and default.
+    pub(crate) fn type_parameter_to_display(&mut self, parameter: TypeId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.display_builder(enclosing);
+        self.print_type_parameter(parameter, &mut builder)
+    }
+
+    /// `symbolToDisplayParts`, as text.
+    pub(crate) fn symbol_to_display(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
+        self.external_aliases_only = true;
+        let chain = self.symbol_chain(symbol, enclosing, meaning);
+        self.external_aliases_only = false;
+        let mut names = Vec::new();
+        for (i, &s) in chain.iter().enumerate() {
+            let mut name = self.symbol_name_as_written(s);
+            // A module a chain starts at is written as an import of it.
+            if i == 0 {
+                if let Some(specifier) = self.module_specifier_of(s) {
+                    name = quoted(&specifier, 34);
+                }
+            }
+            // A generic container of the name keeps its type parameters.
+            if let Some(&next) = chain.get(i + 1) {
+                name.extend(self.container_type_arguments(s, next, enclosing));
+            }
+            names.push(name);
+        }
+        join(names, ".")
+    }
+
+    fn container_type_arguments(&mut self, container: SymbolId, next: SymbolId, enclosing: Node) -> Vec<u16> {
+        let target = if self.symbol(container).flags & sf::ALIAS != 0 { self.resolve_alias(container) } else { container };
+        if self.symbol(target).flags & (sf::CLASS | sf::INTERFACE | sf::TYPE_ALIAS) == 0 {
+            return Vec::new();
+        }
+        let Some(parameters) = self.get_local_type_parameters_of_class_or_interface_or_type_alias(target) else {
+            return Vec::new();
+        };
+        if self.get_check_flags(next) & cf::INSTANTIATED != 0 {
+            let mapper = self.links(next).mapper;
+            let mut builder = self.display_builder(enclosing);
+            let mut printed = Vec::new();
+            for &parameter in parameters.iter() {
+                let argument = self.instantiate_type(parameter, mapper);
+                printed.push(self.print_type(argument, &mut builder).text);
+            }
+            return concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")]);
+        }
+        self.type_parameters_to_display(&parameters, enclosing)
     }
 
     /// `signatureToString` of a call signature, or of a construct signature.
@@ -202,6 +334,9 @@ impl<'p> Checker<'p> {
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing: Node::NONE,
+            limit: MAXIMUM_TRUNCATION_LENGTH,
+            multiline: false,
+            signature_type_arguments: false,
         };
         let shape = if construct { SignatureShape::Construct } else { SignatureShape::Call };
         let mut text = self.print_signature(signature, shape, &mut builder).text;
@@ -216,7 +351,7 @@ impl<'p> Checker<'p> {
             let limit = if builder.flags & flags::NO_TRUNCATION != 0 {
                 NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH
             } else {
-                MAXIMUM_TRUNCATION_LENGTH
+                builder.limit
             };
             builder.truncating = builder.length > limit;
         }
@@ -236,6 +371,9 @@ impl<'p> Checker<'p> {
     }
 
     fn print_type_worker(&mut self, mut t: TypeId, builder: &mut Builder) -> Printed {
+        // `InTypeAlias` is for the type asked for alone.
+        let in_type_alias = builder.flags & tff::IN_TYPE_ALIAS != 0;
+        builder.flags &= !tff::IN_TYPE_ALIAS;
         if builder.flags & tff::NO_TYPE_REDUCTION == 0 {
             t = self.get_reduced_type(t);
         }
@@ -349,7 +487,7 @@ impl<'p> Checker<'p> {
         if type_flags & tf::TYPE_PARAMETER != 0 && builder.infer_parameters.contains(&t) {
             return self.print_infer_type(t, builder);
         }
-        if let Some(alias) = self.ty(t).alias.clone() {
+        if let Some(alias) = self.ty(t).alias.clone().filter(|_| !in_type_alias) {
             let arguments = self.print_types(alias.type_arguments.as_deref().unwrap_or(&[]), builder, false);
             if arguments.len() == 1 && self.ty(self.global_array_type).symbol == alias.symbol {
                 let element = arguments.into_iter().next().expect("one argument").postfix_operand();
@@ -842,10 +980,7 @@ impl<'p> Checker<'p> {
         if members.is_empty() {
             return Printed::word("{}");
         }
-        let mut text = utf16("{ ");
-        text.extend(join(members, " "));
-        text.extend(utf16(" }"));
-        Printed::atom(text)
+        Printed::atom(object_literal(members, builder.multiline))
     }
 
     fn print_members(&mut self, t: TypeId, builder: &mut Builder) -> Vec<Vec<u16>> {
@@ -1040,8 +1175,25 @@ impl<'p> Checker<'p> {
     fn print_signature(&mut self, signature: SignatureId, shape: SignatureShape, builder: &mut Builder) -> Printed {
         let expanded = self.expanded_parameters(signature);
         builder.length += 3;
+        // Only the signature asked for, not those written inside it.
+        let write_arguments = std::mem::take(&mut builder.signature_type_arguments);
+        let (target, mapper) = (self.signatures[signature as usize].target, self.signatures[signature as usize].mapper);
+        let target_parameters = if write_arguments && target != 0 && mapper != 0 {
+            self.signatures[target as usize].type_parameters.clone().filter(|p| !p.is_empty())
+        } else {
+            None
+        };
         let data_type_parameters = self.signatures[signature as usize].type_parameters.clone();
         let type_parameters = match data_type_parameters {
+            _ if target_parameters.is_some() => {
+                let parameters = target_parameters.unwrap_or_else(super::data::empty_list);
+                let mut printed = Vec::new();
+                for &parameter in parameters.iter() {
+                    let argument = self.instantiate_type(parameter, mapper);
+                    printed.push(self.print_type(argument, builder).text);
+                }
+                concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
+            }
             Some(parameters) if !parameters.is_empty() => {
                 let printed: Vec<Vec<u16>> = parameters.iter().map(|&p| self.print_type_parameter(p, builder)).collect();
                 concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
@@ -1056,7 +1208,19 @@ impl<'p> Checker<'p> {
         }
         let parameters = concat(&[&utf16("("), &join(parameters, ", "), &utf16(")")]);
         let predicate = self.get_type_predicate_of_signature(signature);
+        // A written predicate is kept too.
+        let written_predicate = {
+            let declaration = self.signatures[signature as usize].declaration;
+            match (predicate.is_some(), self.written_return_type(declaration)) {
+                (true, Some(written)) => {
+                    let returned = self.get_return_type_of_signature(signature);
+                    self.reuse_annotation(declaration, written, returned, false, builder)
+                }
+                _ => None,
+            }
+        };
         let result = match predicate {
+            Some(_) if written_predicate.is_some() => written_predicate.map_or_else(Vec::new, |p| p.text),
             Some(predicate) => {
                 let asserts = if matches!(predicate.kind, 2 | 3) { "asserts " } else { "" };
                 let subject = if matches!(predicate.kind, 1 | 3) { self.atoms.get(predicate.parameter_name).to_vec() } else { utf16("this") };
@@ -1069,7 +1233,13 @@ impl<'p> Checker<'p> {
             }
             None => {
                 let returned = self.get_return_type_of_signature(signature);
-                self.print_type(returned, builder).text
+                let declaration = self.signatures[signature as usize].declaration;
+                let written = self.written_return_type(declaration);
+                let reused = match written {
+                    Some(written) => self.reuse_annotation(declaration, written, returned, false, builder),
+                    None => None,
+                };
+                reused.unwrap_or_else(|| self.print_type(returned, builder)).text
             }
         };
         let head = concat(&[&type_parameters, &parameters]);
@@ -1294,6 +1464,14 @@ impl<'p> Checker<'p> {
         parameters
     }
 
+    fn written_return_type(&mut self, declaration: Node) -> Option<Node> {
+        if declaration.is_none() || matches!(self.kind(declaration), k::CONSTRUCTOR) {
+            return None;
+        }
+        let written = self.get_effective_return_type_node(declaration);
+        written.is_some().then_some(written)
+    }
+
     fn print_parameter(&mut self, parameter: Parameter, builder: &mut Builder) -> Vec<u16> {
         let symbol = match parameter {
             Parameter::Element { name, t, rest, optional } => {
@@ -1317,7 +1495,19 @@ impl<'p> Checker<'p> {
                 t = self.get_optional_type(t, false);
             }
         }
-        let type_text = self.print_type(t, builder).text;
+        let reused = match declaration {
+            Some(declaration) => {
+                let written = self.type_node(declaration);
+                if written.is_some() {
+                    let add = self.requires_adding_implicit_undefined(declaration);
+                    self.reuse_annotation(declaration, written, t, add, builder)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let type_text = reused.unwrap_or_else(|| self.print_type(t, builder)).text;
         let check = self.get_check_flags(symbol);
         let rest = declaration.is_some_and(|d| self.child(d, F::DotDotDotToken).is_some()) || check & cf::REST_PARAMETER != 0;
         let optional = declaration.is_some_and(|d| self.is_optional_parameter(d)) || check & cf::OPTIONAL_PARAMETER != 0;
@@ -1541,6 +1731,15 @@ impl<'p> Checker<'p> {
         } else {
             self.symbol_name_as_written(symbol)
         };
+        if builder.enclosing.is_some() {
+            let chain = self.symbol_chain(symbol, builder.enclosing, meaning);
+            if chain.len() > 1 {
+                let names: Vec<Vec<u16>> = chain.iter().map(|&s| self.symbol_name_as_written(s)).collect();
+                name = join(names, ".");
+            } else if chain[0] != symbol {
+                name = self.symbol_name_as_written(chain[0]);
+            }
+        }
         // TypeScript counts the first name of the chain twice.
         let first = name.iter().position(|&c| c == u16::from(b'.')).unwrap_or(name.len());
         builder.length += name.len() + 1 + first + 1;

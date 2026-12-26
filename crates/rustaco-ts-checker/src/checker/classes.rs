@@ -65,7 +65,7 @@ impl<'p> Checker<'p> {
         self.register_for_unused_identifiers_check(node);
     }
 
-    fn has_static_modifier(&self, node: Node) -> bool {
+    pub(crate) fn has_static_modifier(&self, node: Node) -> bool {
         self.has_modifier(node, mf::STATIC) || self.kind(node) == k::CLASS_STATIC_BLOCK_DECLARATION
     }
 

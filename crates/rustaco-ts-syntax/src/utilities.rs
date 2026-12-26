@@ -1368,6 +1368,61 @@ fn owned_tags(tree: &Tree, host: NodeId, comments: &[NodeId], out: &mut Vec<Node
     }
 }
 
+/// `getJSDocCommentsAndTags`: the comments, or the tags of a comment, that document a node.
+pub fn js_doc_comments_and_tags(tree: &Tree, host: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let is_variable_like = matches!(
+        tree.kind(host),
+        k::BINDING_ELEMENT
+            | k::ENUM_MEMBER
+            | k::PARAMETER
+            | k::PROPERTY_ASSIGNMENT
+            | k::PROPERTY_DECLARATION
+            | k::PROPERTY_SIGNATURE
+            | k::SHORTHAND_PROPERTY_ASSIGNMENT
+            | k::VARIABLE_DECLARATION
+    );
+    let mut push_owned = |comments: &[NodeId], out: &mut Vec<NodeId>| {
+        let Some(&last) = comments.last() else { return };
+        for &doc in comments {
+            let tags = tree.elements(doc, F::Tags);
+            if doc == last && tags.iter().all(|&tag| owns_js_doc_tag(tree, host, tag)) {
+                out.push(doc);
+                continue;
+            }
+            out.extend(tags.iter().copied().filter(|&tag| {
+                if doc == last {
+                    owns_js_doc_tag(tree, host, tag)
+                } else {
+                    tree.kind(tag) == k::JS_DOC_OVERLOAD_TAG
+                }
+            }));
+        }
+    };
+    if is_variable_like {
+        let initializer = tree.child(host, F::Initializer);
+        if initializer != 0 {
+            push_owned(js_doc_nodes(tree, initializer), &mut out);
+        }
+    }
+    let mut node = host;
+    while node != 0 && tree.node(node).parent != 0 {
+        push_owned(js_doc_nodes(tree, node), &mut out);
+        match tree.kind(node) {
+            k::PARAMETER => {
+                out.extend(js_doc_parameter_tags(tree, node));
+                break;
+            }
+            k::TYPE_PARAMETER => {
+                out.extend(js_doc_type_parameter_tags(tree, node));
+                break;
+            }
+            _ => node = next_js_doc_comment_location(tree, node),
+        }
+    }
+    out
+}
+
 /// `getJSDocTags`: the tags that document a node, wherever its comments are written.
 pub fn js_doc_tags(tree: &Tree, host: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();

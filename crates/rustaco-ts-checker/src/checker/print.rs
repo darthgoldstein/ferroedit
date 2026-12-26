@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rustaco_ts_syntax::chars::is_identifier_text;
+use rustaco_ts_syntax::chars::{is_identifier_start, is_identifier_text};
 use rustaco_ts_syntax::kind as k;
 use rustaco_ts_syntax::scanner::number_to_string;
 use rustaco_ts_syntax::schema::F;
@@ -158,6 +158,12 @@ fn object_literal(members: Vec<Vec<u16>>, multiline: bool) -> Vec<u16> {
     text
 }
 
+/// `canUsePropertyAccess`: whether a member name starts as a name does.
+fn can_use_property_access(name: &[u16], language_version: u32) -> bool {
+    let start = usize::from(name.first() == Some(&u16::from(b'#')));
+    name.get(start).is_some_and(|&c| is_identifier_start(i32::from(c), language_version))
+}
+
 /// A string literal as the printer writes it without escaping what is not ASCII.
 pub(crate) fn quoted(value: &[u16], quote: u16) -> Vec<u16> {
     let mut text = vec![quote];
@@ -240,6 +246,9 @@ impl<'p> Checker<'p> {
 
     /// `typeToDisplayParts`, as text.
     pub(crate) fn type_to_display(&mut self, t: TypeId, enclosing: Node, format: u32) -> Vec<u16> {
+        if t == self.intrinsics.unresolved {
+            return utf16("/*unresolved*/ any");
+        }
         let mut builder = self.display_builder(enclosing);
         builder.flags |= format;
         self.print_type(t, &mut builder).text
@@ -249,13 +258,8 @@ impl<'p> Checker<'p> {
     pub(crate) fn signature_to_display(&mut self, signature: SignatureId, enclosing: Node, arrow: bool) -> Vec<u16> {
         let mut builder = self.display_builder(enclosing);
         builder.signature_type_arguments = true;
-        let construct = self.signatures[signature as usize].flags & 4 != 0;
-        let shape = match (arrow, construct) {
-            (true, false) => SignatureShape::FunctionType,
-            (true, true) => SignatureShape::ConstructorType,
-            (false, false) => SignatureShape::Call,
-            (false, true) => SignatureShape::Construct,
-        };
+        // TypeScript writes construct signatures here as call signatures too.
+        let shape = if arrow { SignatureShape::FunctionType } else { SignatureShape::Call };
         let mut text = self.print_signature(signature, shape, &mut builder).text;
         if !arrow && text.last() == Some(&u16::from(b';')) {
             text.pop();
@@ -269,6 +273,7 @@ impl<'p> Checker<'p> {
             return Vec::new();
         }
         let mut builder = self.display_builder(enclosing);
+        builder.multiline = false;
         let printed: Vec<Vec<u16>> = parameters.iter().map(|&p| self.print_type_parameter(p, &mut builder)).collect();
         concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
     }
@@ -276,6 +281,7 @@ impl<'p> Checker<'p> {
     /// One type parameter with its constraint and default.
     pub(crate) fn type_parameter_to_display(&mut self, parameter: TypeId, enclosing: Node) -> Vec<u16> {
         let mut builder = self.display_builder(enclosing);
+        builder.multiline = false;
         self.print_type_parameter(parameter, &mut builder)
     }
 
@@ -287,7 +293,7 @@ impl<'p> Checker<'p> {
         let mut names = Vec::new();
         for (i, &s) in chain.iter().enumerate() {
             let mut name = self.symbol_name_as_written(s);
-            // A module a chain starts at is written as an import of it.
+            // A module a chain starts at is written as its quoted name.
             if i == 0 {
                 if let Some(specifier) = self.module_specifier_of(s) {
                     name = quoted(&specifier, 34);
@@ -299,7 +305,22 @@ impl<'p> Checker<'p> {
             }
             names.push(name);
         }
-        join(names, ".")
+        let mut text = Vec::new();
+        for (i, name) in names.into_iter().enumerate() {
+            if i == 0 {
+                text = name;
+            } else if can_use_property_access(&name, self.program.options.emit_script_target()) {
+                text.push(u16::from(b'.'));
+                text.extend(name);
+            } else {
+                // A member that is not a name is reached by its index.
+                let inner = if name.first() == Some(&u16::from(b'[')) { &name[1..name.len() - 1] } else { &name[..] };
+                text.push(u16::from(b'['));
+                text.extend_from_slice(inner);
+                text.push(u16::from(b']'));
+            }
+        }
+        text
     }
 
     fn container_type_arguments(&mut self, container: SymbolId, next: SymbolId, enclosing: Node) -> Vec<u16> {
@@ -1100,7 +1121,26 @@ impl<'p> Checker<'p> {
                 return;
             }
         }
-        let type_text = if property_type != 0 { self.print_type(property_type, builder).text } else { utf16("any") };
+        // As written, when the annotation says what the property's type is.
+        let declaration = self.symbol(property).value_declaration;
+        let written = if builder.enclosing.is_some()
+            && declaration.is_some()
+            && matches!(self.kind(declaration), k::PROPERTY_SIGNATURE | k::PROPERTY_DECLARATION | k::PARAMETER | k::VARIABLE_DECLARATION)
+        {
+            self.type_node(declaration)
+        } else {
+            Node::NONE
+        };
+        let reused = if written.is_some() && property_type != 0 {
+            self.reuse_annotation(declaration, written, property_type, false, builder)
+        } else {
+            None
+        };
+        let type_text = match reused {
+            Some(reused) => reused.text,
+            None if property_type != 0 => self.print_type(property_type, builder).text,
+            None => utf16("any"),
+        };
         let readonly = self.is_readonly_symbol(property);
         if readonly {
             builder.length += 9;

@@ -145,7 +145,13 @@ impl<'p> Checker<'p> {
         match self.kind(parent) {
             k::NEW_EXPRESSION if self.pos(node) == self.pos(parent) => self.expression(parent),
             k::NAMED_TUPLE_MEMBER if self.pos(node) == self.pos(parent) => parent,
-            k::META_PROPERTY if self.tree(parent).node(parent.id).aux == u32::from(k::IMPORT_KEYWORD) && self.name(parent) == node => parent,
+            k::META_PROPERTY
+                if self.tree(parent).node(parent.id).aux == u32::from(k::IMPORT_KEYWORD)
+                    && self.name(parent) == node
+                    && self.atoms.get(self.text(node)) == utf16("meta").as_slice() =>
+            {
+                parent
+            }
             k::JSX_NAMESPACED_NAME => parent,
             _ => node,
         }
@@ -190,7 +196,9 @@ impl<'p> Checker<'p> {
                 }
                 let is_label = matches!(self.kind(parent), k::LABELED_STATEMENT | k::BREAK_STATEMENT | k::CONTINUE_STATEMENT)
                     && self.child(parent, F::Label) == node;
-                !is_label && self.child(parent, F::TagName) != node && !self.is_const_type_reference(parent)
+                let is_tag_name = (k::JS_DOC_TAG..=k::JS_DOC_IMPORT_TAG).contains(&self.kind(parent))
+                    && self.child(parent, F::TagName) == node;
+                !is_label && !is_tag_name && !self.is_const_type_reference(parent)
             }
             k::PROPERTY_ACCESS_EXPRESSION | k::QUALIFIED_NAME => true,
             k::THIS_KEYWORD | k::THIS_TYPE | k::SUPER_KEYWORD | k::NAMED_TUPLE_MEMBER => true,
@@ -252,37 +260,48 @@ impl<'p> Checker<'p> {
         let Some(name) = self.get_property_name_for_property_name_node(name) else { return Vec::new() };
         if self.ty(contextual).flags & tf::UNION == 0 {
             let property = self.get_property_of_type(contextual, name);
-            if property != 0 {
-                return vec![property];
-            }
-            return self.index_symbols_for(contextual, name);
+            return if property != 0 { vec![property] } else { Vec::new() };
         }
         let types = self.types_of(contextual);
-        let mut found = Vec::new();
-        for t in types {
-            if self.kind(self.parent(element)) == k::OBJECT_LITERAL_EXPRESSION && self.is_obviously_not_this(t) {
-                continue;
+        let literal = self.parent(element);
+        let filtered = matches!(self.kind(literal), k::OBJECT_LITERAL_EXPRESSION | k::JSX_ATTRIBUTES);
+        let mut kept = Vec::new();
+        for &t in &types {
+            if !filtered || !self.is_invalid_due_to_discriminant(t, literal) {
+                kept.push(t);
             }
+        }
+        let mut found: Vec<SymbolId> = Vec::new();
+        for &t in &kept {
             let property = self.get_property_of_type(t, name);
-            if property != 0 {
+            if property != 0 && !found.contains(&property) {
                 found.push(property);
             }
+        }
+        if kept.is_empty() && found.is_empty() {
+            return types.into_iter().map(|t| self.get_property_of_type(t, name)).filter(|&p| p != 0).collect();
         }
         found
     }
 
-    fn is_obviously_not_this(&mut self, t: TypeId) -> bool {
-        self.ty(t).flags & (tf::PRIMITIVE) != 0
-    }
-
-    fn index_symbols_for(&mut self, t: TypeId, name: Atom) -> Vec<SymbolId> {
-        let key = self.get_string_literal_type(name);
-        let symbol = self.applicable_index_symbol(t, key);
-        if symbol != 0 {
-            vec![symbol]
-        } else {
-            Vec::new()
+    /// `isTypeInvalidDueToUnionDiscriminant`
+    fn is_invalid_due_to_discriminant(&mut self, contextual: TypeId, literal: Node) -> bool {
+        for property in self.elements(literal, F::Properties) {
+            let name = self.name(property);
+            if name.is_none() {
+                continue;
+            }
+            let Some(name) = self.get_property_name_for_property_name_node(name) else { continue };
+            let Some(expected) = self.get_type_of_property_of_type(contextual, name) else { continue };
+            if !self.is_literal_type(expected) {
+                continue;
+            }
+            let actual = self.get_type_of_node(property);
+            if !self.is_type_assignable_to(actual, expected) {
+                return true;
+            }
         }
+        false
     }
 
     /// `getMeaningFromLocation`
@@ -325,7 +344,9 @@ impl<'p> Checker<'p> {
         let right_side = (parent_kind == k::QUALIFIED_NAME && self.child(parent, F::Right) == node)
             || (parent_kind == k::PROPERTY_ACCESS_EXPRESSION && self.name(parent) == node);
         let reference = if right_side { parent } else { node };
-        if self.kind(self.parent(reference)) == k::TYPE_REFERENCE
+        let import = self.parent(reference);
+        if (self.kind(import) == k::IMPORT_TYPE && self.tree(import).node(import.id).bits & rustaco_ts_syntax::ast::bits::TYPE_OF == 0)
+            || self.kind(self.parent(reference)) == k::TYPE_REFERENCE
             || (self.kind(self.parent(reference)) == k::EXPRESSION_WITH_TYPE_ARGUMENTS && !u::is_expression_node(self.tree(node), self.parent(reference).id))
             || (self.kind(reference) == k::THIS_KEYWORD && !u::is_expression_node(self.tree(node), reference.id))
             || self.kind(reference) == k::THIS_TYPE

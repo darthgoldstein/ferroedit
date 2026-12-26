@@ -243,6 +243,10 @@ async function main() {
       }
       const got = await runPort(binary, lines);
       const bad = run.map((c, i) => [c, expected[i], got[i]]).filter(([, e, g]) => e !== g);
+      // `DUMP=dir` keeps both sides of every failing case.
+      if (process.env.DUMP) {
+        for (const [c, e, g] of bad) fs.writeFileSync(path.join(process.env.DUMP, `${name}-${c.name.replace(/[^\w-]/g, '_')}.json`), JSON.stringify([e, g]));
+      }
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);

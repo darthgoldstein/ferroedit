@@ -1859,7 +1859,10 @@ impl<'p> Checker<'p> {
         let Some(type_parameters) = self.signatures[candidate as usize].type_parameters.clone() else {
             return candidate;
         };
-        let nodes = if matches!(self.kind(call.node), k::CALL_EXPRESSION | k::NEW_EXPRESSION) {
+        let nodes = if matches!(
+            self.kind(call.node),
+            k::CALL_EXPRESSION | k::NEW_EXPRESSION | k::TAGGED_TEMPLATE_EXPRESSION | k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT
+        ) {
             self.elements(call.node, F::TypeArguments)
         } else {
             Vec::new()

@@ -57,7 +57,7 @@ impl<'p> Checker<'p> {
         let parent = self.parent(node);
         match self.kind(parent) {
             k::QUALIFIED_NAME => self.child(parent, F::Right) == node,
-            k::PROPERTY_ACCESS_EXPRESSION => self.name(parent) == node,
+            k::PROPERTY_ACCESS_EXPRESSION | k::META_PROPERTY => self.name(parent) == node,
             k::JS_DOC_MEMBER_NAME => self.child(parent, F::Right) == node,
             _ => false,
         }

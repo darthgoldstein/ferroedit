@@ -182,6 +182,9 @@ impl<'p> Checker<'p> {
         if is(&[d::Cannot_access_0_1_because_0_is_a_type_but_not_a_namespace_Did_you_mean_to_retrieve_the_type_of_the_property_1_in_0_with_0_1]) {
             self.fix_indexed_access_type(fixes, start, out);
         }
+        if is(&[d::_0_only_refers_to_a_type_but_is_being_used_as_a_value_here_Did_you_mean_to_use_1_in_0]) {
+            self.fix_mapped_type(fixes, start, out);
+        }
         if is(IMPORT_CODES) {
             self.fix_import(fixes, code, start, out);
         }
@@ -263,6 +266,9 @@ impl<'p> Checker<'p> {
         }
         if super::misc_fixes::answers(code) {
             self.fix_misc(fixes, code, start, length, out);
+        }
+        if is(&[d::this_implicitly_has_type_any_because_it_does_not_have_a_type_annotation]) {
+            self.fix_implicit_this(fixes, start, out);
         }
         if super::infer_fixes::infers(code) {
             self.fix_infer_from_usage(fixes, code, start, out);

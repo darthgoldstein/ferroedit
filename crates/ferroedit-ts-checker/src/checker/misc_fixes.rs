@@ -56,6 +56,93 @@ pub(crate) fn answers(code: u32) -> bool {
 }
 
 impl<'p> Checker<'p> {
+    /// `fixImplicitThis`: a nested function that uses `this` becomes an arrow function.
+    pub(crate) fn fix_implicit_this(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        const NAME: &str = "fixImplicitThis";
+        let token = self.token_for(fixes, start);
+        let is_this = token.kind == k::THIS_KEYWORD || token.written && self.kind(token.node) == k::THIS_KEYWORD;
+        if !is_this {
+            return;
+        }
+        let parent = self.token_parent(token);
+        let from = if token.written { token.node } else { parent };
+        let container = u::this_container(self.tree(from), from.id, false, false);
+        if container == 0 {
+            return;
+        }
+        let function = Node { file: from.file, id: container };
+        if !matches!(self.kind(function), k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION) {
+            return;
+        }
+        let outer = u::this_container(self.tree(function), function.id, false, false);
+        if outer == 0 || self.kind(Node { file: from.file, id: outer }) == k::SOURCE_FILE {
+            return;
+        }
+        let name = self.name(function);
+        let body = self.body(function);
+        if body.is_none() {
+            return;
+        }
+        // The `function` keyword follows the modifiers.
+        let text = self.source(function);
+        let word = units("function");
+        let search = self.fix_start(function) as usize;
+        let Some(at) = text[search..self.pos(body) as usize].windows(word.len()).position(|w| w == word.as_slice()) else { return };
+        let keyword = (search + at) as u32;
+        let keyword_end = keyword + word.len() as u32;
+        let body_at = self.pos(body);
+        let written = if name.is_some() { self.node_text(name) } else { units("anonymous function") };
+        let mut tracker = Tracker::default();
+        let message = if self.kind(function) == k::FUNCTION_EXPRESSION {
+            if name.is_some() {
+                let (low, high) = (self.pos(body), self.end(body));
+                if self.referencing_identifiers(name).into_iter().any(|r| r.file == body.file && self.pos(r) >= low && self.end(r) <= high) {
+                    return;
+                }
+            }
+            tracker.changes.push((fixes.file, keyword, keyword_end, Vec::new()));
+            if name.is_some() {
+                tracker.changes.push((fixes.file, self.pos(name), self.end(name), Vec::new()));
+            }
+            tracker.changes.push((fixes.file, body_at, body_at, units(" =>")));
+            d::Convert_function_expression_0_to_arrow_function
+        } else {
+            if name.is_none() {
+                return;
+            }
+            tracker.changes.push((fixes.file, keyword, keyword_end, units("const")));
+            let at = self.end(name);
+            tracker.changes.push((fixes.file, at, at, units(" = ")));
+            tracker.changes.push((fixes.file, body_at, body_at, units(" =>")));
+            d::Convert_function_declaration_0_to_arrow_function
+        };
+        self.fix(fixes, tracker, NAME, description(message, &[&written]), out);
+    }
+
+    /// `convertLiteralTypeToMappedType`: `{ [K]: T }` written for `{ [P in K]: T }`.
+    pub(crate) fn fix_mapped_type(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written || self.kind(token.node) != k::IDENTIFIER {
+            return;
+        }
+        let member = self.parent(self.parent(token.node));
+        if member.is_none() || self.kind(member) != k::PROPERTY_SIGNATURE {
+            return;
+        }
+        let container = self.parent(member);
+        let annotation = self.type_node(member);
+        if self.kind(container) != k::TYPE_LITERAL || annotation.is_none() {
+            return;
+        }
+        let constraint = self.node_text(token.node);
+        let name = if constraint == units("K") { units("P") } else { units("K") };
+        let text = [units("{\n    ["), name.clone(), units(" in "), constraint.clone(), units("]: "), self.node_text(annotation), units(";\n}")].concat();
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, container, text);
+        let message = d::Convert_0_to_1_in_0;
+        self.fix(fixes, tracker, "convertLiteralTypeToMappedType", description(message, &[&constraint, &name]), out);
+    }
+
     /// `returnValueCorrect`: a function body that is one expression, or looks like one object,
     /// where its value was meant to come back.
     pub(crate) fn fix_return_value(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {

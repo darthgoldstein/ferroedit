@@ -114,15 +114,55 @@ impl<'p> Checker<'p> {
         if !self.annotation_matches(declaration, existing, t, builder) {
             return None;
         }
-        let printed = self.try_reuse_type_node(existing, builder)?;
         if !add_undefined {
-            return Some(printed);
+            return self.try_reuse_type_node(existing, builder);
         }
-        // A parameter that already says `undefined` needs no more (`declaredParameterTypeContainsUndefined`,
-        // which `requires_adding_implicit_undefined` asks); a property does.
-        let mut text = printed.union_member();
-        text.extend(utf16(" | undefined"));
-        Some(Printed::of(Shape::Union, text))
+        if self.can_add_undefined(existing) {
+            if let Some(printed) = self.try_reuse_type_node(existing, builder) {
+                let mut text = printed.union_member();
+                text.extend(utf16(" | undefined"));
+                return Some(Printed::of(Shape::Union, text));
+            }
+        }
+        // `serializeExistingTypeNode`: a written node that cannot take `| undefined` as it
+        // stands is one member of the union, or the type is written out.
+        let written = self.get_type_from_type_node(existing);
+        let types = if self.ty(written).flags & tf::UNION != 0 { self.types_of(written) } else { vec![written] };
+        if !types.into_iter().any(|t| self.ty(t).flags & tf::UNDEFINED != 0) {
+            if let Some(printed) = self.try_reuse_type_node(existing, builder) {
+                let needed = printed.shape == Shape::Union;
+                let mut text = printed.wrapped(needed);
+                text.extend(utf16(" | undefined"));
+                return Some(Printed::of(Shape::Union, text));
+            }
+        }
+        Some(self.print_type(written, builder))
+    }
+
+    /// `canAddUndefined`
+    fn can_add_undefined(&mut self, node: Node) -> bool {
+        if !self.strict_null_checks() {
+            return true;
+        }
+        match self.kind(node) {
+            kind if ferroedit_ts_syntax::scanner::is_keyword(kind) => true,
+            k::LITERAL_TYPE
+            | k::FUNCTION_TYPE
+            | k::CONSTRUCTOR_TYPE
+            | k::ARRAY_TYPE
+            | k::TUPLE_TYPE
+            | k::TYPE_LITERAL
+            | k::TEMPLATE_LITERAL_TYPE
+            | k::THIS_TYPE => true,
+            k::PARENTHESIZED_TYPE => {
+                let inner = self.type_node(node);
+                self.can_add_undefined(inner)
+            }
+            k::UNION_TYPE | k::INTERSECTION_TYPE => {
+                self.elements(node, F::Types).into_iter().all(|t| self.can_add_undefined(t))
+            }
+            _ => false,
+        }
     }
 
     /// `tryReuseExistingTypeNode`: the written node, or nothing when it cannot stand here.

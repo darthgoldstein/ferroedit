@@ -35,7 +35,7 @@ pub(crate) const HOVER_TRUNCATION_LENGTH: usize = 500;
 
 /// What a printed type node is, for the parentheses around it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Shape {
+pub(super) enum Shape {
     Atom,
     Query,
     Infer,
@@ -47,7 +47,7 @@ enum Shape {
 }
 
 #[derive(Clone)]
-struct Printed {
+pub(super) struct Printed {
     shape: Shape,
     text: Vec<u16>,
     /// The symbol behind a type name without type arguments, to tell apart two of one name.
@@ -114,6 +114,8 @@ struct Builder {
     mapper: MapperId,
     /// Where the text is shown, when that is somewhere in a file.
     enclosing: Node,
+    /// The signature scope the builder is inside, 0 outside any (`fakeScopeForSignatureDeclaration`).
+    scope: u32,
     /// The approximate length past which members are left out.
     limit: usize,
     /// Write object types with a member on each line.
@@ -219,6 +221,7 @@ impl<'p> Checker<'p> {
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing,
+            scope: 0,
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
@@ -277,6 +280,7 @@ impl<'p> Checker<'p> {
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing,
+            scope: 0,
             limit: self.display_limit,
             multiline: true,
             signature_type_arguments: false,
@@ -460,6 +464,7 @@ impl<'p> Checker<'p> {
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing: Node::NONE,
+            scope: 0,
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
@@ -836,12 +841,29 @@ impl<'p> Checker<'p> {
         let symbol = self.ty(t).symbol;
         let id = if object_flags_ & of::REFERENCE != 0 && self.object(t).node.is_some() {
             Some((1, self.object(t).node.id))
+        } else if self.flags(t) & tf::CONDITIONAL != 0 {
+            Some((1, self.conditional_root(t).node.id))
         } else if symbol != 0 {
             let constructor = object_flags_ & of::ANONYMOUS != 0 && self.symbol(symbol).flags & sf::CLASS != 0;
             Some((if constructor { 2 } else { 3 }, symbol))
         } else {
             None
         };
+        // What was written for a type at a place is written again as it stood there, with its
+        // length and whether it was cut off (`serializedTypes`).
+        let key = builder.enclosing.is_some().then_some((
+            builder.enclosing,
+            builder.scope,
+            t,
+            builder.flags,
+            builder.multiline,
+        ));
+        if let Some((printed, truncating, added)) = key.and_then(|key| self.serialized_types.get(&key)) {
+            let printed = printed.clone();
+            builder.truncating |= *truncating;
+            builder.length += *added;
+            return printed;
+        }
         let mut depth = 0;
         if let Some(id) = id {
             depth = builder.depth.get(&id).copied().unwrap_or(0);
@@ -851,7 +873,11 @@ impl<'p> Checker<'p> {
             builder.depth.insert(id, depth + 1);
         }
         builder.visited.insert(t);
+        let start = builder.length;
         let result = transform(self, t, builder);
+        if let Some(key) = key {
+            self.serialized_types.insert(key, (result.clone(), builder.truncating, builder.length - start));
+        }
         builder.visited.remove(&t);
         if let Some(id) = id {
             builder.depth.insert(id, depth);
@@ -1345,6 +1371,8 @@ impl<'p> Checker<'p> {
                     self.ty(first).flags & tf::UNDEFINED != 0 && first != self.intrinsics.missing
                 };
             self.reuse_annotation(declaration, written, property_type, add, builder)
+        } else if builder.enclosing.is_some() && declaration.is_some() && property_type != 0 {
+            self.reuse_asserted_type(declaration, property_type, builder)
         } else {
             None
         };
@@ -1474,17 +1502,23 @@ impl<'p> Checker<'p> {
     fn print_signature(&mut self, signature: SignatureId, shape: SignatureShape, builder: &mut Builder) -> Printed {
         // Types written inside an instantiated signature are read through its mapper.
         let outer = builder.mapper;
+        let scope = builder.scope;
         let mapper = self.signatures[signature as usize].mapper;
         if mapper != 0 {
             builder.mapper = mapper;
         }
         let printed = self.print_signature_in_scope(signature, shape, builder);
         builder.mapper = outer;
+        builder.scope = scope;
         printed
     }
 
     fn print_signature_in_scope(&mut self, signature: SignatureId, shape: SignatureShape, builder: &mut Builder) -> Printed {
         let mut expanded = self.expanded_parameters(signature);
+        if builder.scope == 0 && builder.enclosing.is_some() && self.signatures[signature as usize].declaration.is_some() && !expanded.is_empty() {
+            self.signature_scopes += 1;
+            builder.scope = self.signature_scopes;
+        }
         // A spread before the end is written as the parameters are declared.
         let spread_early = expanded.len() > 1
             && expanded[..expanded.len() - 1].iter().any(|p| matches!(p, Parameter::Element { rest: true, .. }));
@@ -1797,6 +1831,32 @@ impl<'p> Checker<'p> {
         }
         let written = self.get_effective_return_type_node(declaration);
         written.is_some().then_some(written)
+    }
+
+    /// A declaration without a written type whose initializer asserts one
+    /// (`typeFromPropertyAssignment`, `typeFromExpression`).
+    fn reuse_asserted_type(&mut self, declaration: Node, t: TypeId, builder: &mut Builder) -> Option<Printed> {
+        let kind = self.kind(declaration);
+        if !matches!(kind, k::PROPERTY_ASSIGNMENT | k::PROPERTY_DECLARATION | k::VARIABLE_DECLARATION) {
+            return None;
+        }
+        let mut expression = self.initializer(declaration);
+        // A property assignment takes only the assertion itself.
+        while kind != k::PROPERTY_ASSIGNMENT && expression.is_some() && self.kind(expression) == k::PARENTHESIZED_EXPRESSION {
+            expression = self.expression(expression);
+        }
+        if expression.is_none() || !matches!(self.kind(expression), k::AS_EXPRESSION | k::TYPE_ASSERTION_EXPRESSION) {
+            return None;
+        }
+        let node = self.type_node(expression);
+        if node.is_none() || self.is_const_type_reference(node) {
+            return None;
+        }
+        if kind == k::PROPERTY_ASSIGNMENT {
+            self.reuse_annotation(declaration, node, t, false, builder)
+        } else {
+            self.try_reuse_type_node(node, builder)
+        }
     }
 
     /// The type a function without a written return type asserts in its one `return`, which is

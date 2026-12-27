@@ -172,6 +172,10 @@ pub struct Checker<'p> {
     pub(crate) external_aliases_only: bool,
     /// The call whose candidates are asked for, and the candidates found for it.
     pub(crate) candidates_wanted: Node,
+    /// The types already written at a place: the text, whether it was cut off, and its length.
+    pub(crate) serialized_types: HashMap<(Node, u32, TypeId, u32, bool), (print::Printed, bool, usize)>,
+    /// How many signature scopes have been made.
+    pub(crate) signature_scopes: u32,
     /// The approximate length a symbol's display is cut off at.
     pub(crate) display_limit: usize,
     /// Whether the constructor being described stands for its `constructor` keyword.
@@ -357,6 +361,8 @@ impl<'p> Checker<'p> {
             names,
             symbols: vec![Symbol::default()],
             no_links: Box::default(),
+            serialized_types: HashMap::default(),
+            signature_scopes: 0,
             tables: vec![SymbolTable::default()],
             symbol_base: Vec::new(),
             table_base: Vec::new(),

@@ -224,9 +224,12 @@ impl<'p> Checker<'p> {
             let expression = self.expression(node);
             if self.kind(expression) != k::SUPER_KEYWORD {
                 if u::is_optional_chain(self.tree(node), node.id) {
-                    self.unported("effects signature of an optional chain");
+                    let checked = self.check_expression(expression, 0);
+                    let narrowed = self.get_optional_expression_type(checked, expression);
+                    Some(self.check_non_null_type(narrowed, expression))
+                } else {
+                    Some(self.check_non_null_expression(expression))
                 }
-                Some(self.check_non_null_expression(expression))
             } else {
                 None
             }

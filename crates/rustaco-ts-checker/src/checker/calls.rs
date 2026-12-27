@@ -844,6 +844,11 @@ impl<'p> Checker<'p> {
         Node::NONE
     }
 
+    /// JavaScript infers `any` where TypeScript infers `unknown`.
+    fn js_inference_flags(&self, node: Node) -> u32 {
+        if self.is_in_js_file(node) { iflags::ANY_DEFAULT } else { 0 }
+    }
+
     fn get_this_argument_type(&mut self, node: Node) -> TypeId {
         if node.is_none() {
             return self.intrinsics.void;
@@ -1759,7 +1764,8 @@ impl<'p> Checker<'p> {
                         }
                     }
                 } else {
-                    context = self.create_inference_context(&type_parameters, candidate, 0, Relation::Assignable);
+                    let js_flags = self.js_inference_flags(call.node);
+                    context = self.create_inference_context(&type_parameters, candidate, js_flags, Relation::Assignable);
                     let mode = call.arg_check_mode | check_mode::SKIP_GENERIC_FUNCTIONS;
                     let arguments = self.infer_type_arguments(call, candidate, mode, context);
                     if self.inference_contexts[context as usize].flags & iflags::SKIPPED_GENERIC_FUNCTION != 0 {
@@ -1950,7 +1956,8 @@ impl<'p> Checker<'p> {
             }
             arguments
         } else {
-            let context = self.create_inference_context(&type_parameters, candidate, 0, Relation::Assignable);
+            let js_flags = self.js_inference_flags(call.node);
+            let context = self.create_inference_context(&type_parameters, candidate, js_flags, Relation::Assignable);
             let mode = call.arg_check_mode | check_mode::SKIP_CONTEXT_SENSITIVE | check_mode::SKIP_GENERIC_FUNCTIONS;
             self.infer_type_arguments(call, candidate, mode, context)
         };

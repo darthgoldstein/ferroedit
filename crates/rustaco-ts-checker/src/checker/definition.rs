@@ -129,12 +129,22 @@ impl<'p> Checker<'p> {
         let mut symbol = if touched.keyword == Some(k::CONSTRUCTOR_KEYWORD) {
             let class = self.parent(node);
             self.get_symbol_of_declaration(class)
-        } else if is_keyword_token {
-            0
+        } else if let Some(keyword) = touched.keyword.filter(|_| is_keyword_token) {
+            self.symbol_at_keyword(node, keyword)
         } else {
             self.get_symbol_at_location(node)
         };
         symbol = self.skip_definition_alias(node, symbol);
+        // A modifier stands for the declaration it modifies.
+        let modifier = match touched.keyword {
+            Some(keyword) => super::references::is_modifier_kind(keyword).then_some(node),
+            None => super::references::is_modifier_kind(self.kind(node)).then_some(parent),
+        };
+        if let Some(declaration) = modifier {
+            if u::is_class_element_kind(self.kind(declaration)) || self.name(declaration).is_some() {
+                symbol = self.node_symbol(declaration);
+            }
+        }
         if symbol == 0 && self.is_module_specifier_like(node) {
             let specifier = self.string_of(node);
             if let Some(&target) = self.program.files[node.file as usize].resolved_imports.get(&specifier) {

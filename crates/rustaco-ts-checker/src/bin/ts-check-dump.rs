@@ -50,51 +50,7 @@ fn options(list: &str) -> CompilerOptions {
     let mut o = CompilerOptions { target: Some(99), allow_non_ts_extensions: true, ..Default::default() };
     for pair in list.split('&').filter(|p| !p.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, "true"));
-        let flag = value == "true";
-        let number = value.parse::<u32>().ok();
-        match name {
-            "target" => o.target = number,
-            "module" => o.module = number,
-            "moduleResolution" => o.module_resolution = number,
-            "moduleDetection" => o.module_detection = number,
-            "jsx" => o.jsx = number,
-            "jsxImportSource" => o.jsx_import_source = Some(value.to_string()),
-            "jsxFactory" => o.jsx_factory = Some(value.to_string()),
-            "jsxFragmentFactory" => o.jsx_fragment_factory = Some(value.to_string()),
-            "reactNamespace" => o.react_namespace = Some(value.to_string()),
-            "lib" => o.lib = Some(value.split(',').map(str::to_string).collect()),
-            "strict" => o.strict = Some(flag),
-            "noImplicitAny" => o.no_implicit_any = Some(flag),
-            "noImplicitThis" => o.no_implicit_this = Some(flag),
-            "strictNullChecks" => o.strict_null_checks = Some(flag),
-            "strictFunctionTypes" => o.strict_function_types = Some(flag),
-            "strictBindCallApply" => o.strict_bind_call_apply = Some(flag),
-            "strictPropertyInitialization" => o.strict_property_initialization = Some(flag),
-            "alwaysStrict" => o.always_strict = Some(flag),
-            "allowJs" => o.allow_js = Some(flag),
-            "checkJs" => o.check_js = Some(flag),
-            "noLib" => o.no_lib = flag,
-            "noResolve" => o.no_resolve = flag,
-            "experimentalDecorators" => o.experimental_decorators = flag,
-            "emitDecoratorMetadata" => o.emit_decorator_metadata = flag,
-            "esModuleInterop" => o.es_module_interop = Some(flag),
-            "allowSyntheticDefaultImports" => o.allow_synthetic_default_imports = Some(flag),
-            "isolatedModules" => o.isolated_modules = flag,
-            "noEmit" => o.no_emit = flag,
-            "useDefineForClassFields" => o.use_define_for_class_fields = Some(flag),
-            "exactOptionalPropertyTypes" => o.exact_optional_property_types = flag,
-            "noUncheckedIndexedAccess" => o.no_unchecked_indexed_access = flag,
-            "noImplicitReturns" => o.no_implicit_returns = flag,
-            "erasableSyntaxOnly" => o.erasable_syntax_only = flag,
-            "noImplicitOverride" => o.no_implicit_override = flag,
-            "noErrorTruncation" => o.no_error_truncation = flag,
-            "noUnusedLocals" => o.no_unused_locals = flag,
-            "noUnusedParameters" => o.no_unused_parameters = flag,
-            "noFallthroughCasesInSwitch" => o.no_fallthrough_cases_in_switch = flag,
-            "noPropertyAccessFromIndexSignature" => o.no_property_access_from_index_signature = flag,
-            "skipLibCheck" => o.skip_lib_check = flag,
-            other => panic!("unknown option {other}"),
-        }
+        assert!(o.set(name, value), "unknown option {name}");
     }
     o
 }

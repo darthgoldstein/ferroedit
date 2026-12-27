@@ -182,7 +182,7 @@ impl<'p> Checker<'p> {
     /// The locations at several positions of one file.
     fn locations_at(&mut self, file: usize, positions: &[usize]) -> Vec<Option<Loc>> {
         let source = &self.program.files[file];
-        let mut tree = source.tree.clone();
+        let mut tree = (*source.tree).clone();
         let written = source.tree.nodes.len();
         let mut cst = Cst::new(&mut tree, &source.text);
         positions

@@ -378,6 +378,32 @@ impl<'p> Checker<'p> {
         copy
     }
 
+    /// `getSymbolAtLocation` of a keyword, for the node `parent` it is part of.
+    pub(crate) fn symbol_at_keyword(&mut self, parent: Node, keyword: u16) -> SymbolId {
+        match keyword {
+            k::DEFAULT_KEYWORD | k::FUNCTION_KEYWORD | k::EQUALS_GREATER_THAN_TOKEN | k::CLASS_KEYWORD => self.node_symbol(parent),
+            k::EXPORT_KEYWORD if self.kind(parent) == k::EXPORT_ASSIGNMENT => self.node_symbol(parent),
+            k::IMPORT_KEYWORD | k::NEW_KEYWORD if self.kind(parent) == k::META_PROPERTY => {
+                let name = self.name(parent);
+                if keyword == k::IMPORT_KEYWORD && String::from_utf16_lossy(self.text_u16(name)) == "defer" {
+                    return 0;
+                }
+                let t = self.check_meta_property(parent);
+                self.ty(t).symbol
+            }
+            k::INSTANCE_OF_KEYWORD if self.kind(parent) == k::BINARY_EXPRESSION => {
+                let right = self.child(parent, F::Right);
+                let t = self.get_type_of_expression(right);
+                let method = self.get_symbol_has_instance_method_of_object_type(t);
+                match method.map_or(0, |m| self.ty(m).symbol) {
+                    0 => self.ty(t).symbol,
+                    method => method,
+                }
+            }
+            _ => 0,
+        }
+    }
+
     pub(crate) fn get_symbol_at_location(&mut self, node: Node) -> SymbolId {
         if self.kind(node) == k::SOURCE_FILE {
             if !self.is_external_module(node.file) {

@@ -149,6 +149,26 @@ name = "rustaco-ts-syntax"
 version = "0.1.0"
 
 [[package]]
+name = "rustaco-ts-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "rustaco-ts-checker",
+ "rustaco-ts-syntax",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "rustaco-ts-wasm-syntax"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "rustaco-ts-services",
+ "rustaco-ts-syntax",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "rustaco-wasm"
 version = "0.1.0"
 dependencies = [

@@ -251,7 +251,7 @@ impl<'p> Checker<'p> {
         self.semantic_diagnostics(file);
         let program = self.program;
         let source = &program.files[file];
-        let mut tree = source.tree.clone();
+        let mut tree = (*source.tree).clone();
         let written = source.tree.nodes.len();
         let mut finder = Finder { cst: Cst::new(&mut tree, &source.text), file: file as u32, written, text: &source.text, tree: &source.tree };
         let start = finder.cst.preceding_token(position, None, false)?;

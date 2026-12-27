@@ -69,7 +69,7 @@ impl<'p> Checker<'p> {
     /// `getTouchingPropertyName`: the name or keyword at a position.
     pub(crate) fn touched_name(&mut self, file: usize, position: usize) -> Option<Touched> {
         let source = &self.program.files[file];
-        let mut tree = source.tree.clone();
+        let mut tree = (*source.tree).clone();
         let written = source.tree.nodes.len();
         let mut cst = Cst::new(&mut tree, &source.text);
         let mut id = cst.touching_property_name(position);
@@ -106,25 +106,39 @@ impl<'p> Checker<'p> {
                 let length = end - start;
                 return Some(QuickInfo { kind: "primitive type", kind_modifiers, start, length, display, ..Default::default() });
             }
-            Some(_) => return None,
+            // `new` stands for what it constructs.
+            Some(k::NEW_KEYWORD) if self.kind(node) == k::NEW_EXPRESSION => {
+                let callee = self.expression(node);
+                return self.quick_info(callee, None, None);
+            }
+            Some(keyword) => {
+                let symbol = self.symbol_at_keyword(node, keyword);
+                if symbol == 0 {
+                    return None;
+                }
+                return self.quick_info(node, Some((start, end - start)), Some(symbol));
+            }
         }
         self.at_constructor_keyword = constructor.is_some();
-        let info = self.quick_info(node, constructor);
+        // The `constructor` keyword stands for its class.
+        let class = constructor.map(|_| {
+            let class = self.parent(node);
+            self.get_symbol_of_declaration(class)
+        });
+        let info = self.quick_info(node, constructor, class);
         self.at_constructor_keyword = false;
         info
     }
 
-    fn quick_info(&mut self, node: Node, keyword: Option<(u32, u32)>) -> Option<QuickInfo> {
-        let node = self.node_for_quick_info(node);
+    /// `keyword` is the span of a keyword that stands for `node`, and `found` what it names.
+    fn quick_info(&mut self, node: Node, keyword: Option<(u32, u32)>, found: Option<SymbolId>) -> Option<QuickInfo> {
+        let node = if keyword.is_some() { node } else { self.node_for_quick_info(node) };
         let start = u::token_pos_of_node(self.tree(node), self.source(node), node.id) as u32;
         let (start, length) = keyword.unwrap_or((start, self.end(node) - start));
         let enclosing = self.container_node(node);
-        // The `constructor` keyword stands for its class.
-        let symbol = if keyword.is_some() {
-            let class = self.parent(node);
-            self.get_symbol_of_declaration(class)
-        } else {
-            self.symbol_for_quick_info(node)
+        let symbol = match found {
+            Some(symbol) => symbol,
+            None => self.symbol_for_quick_info(node),
         };
         if symbol == 0 || symbol == self.unknown_symbol {
             if !self.should_get_type(node) {

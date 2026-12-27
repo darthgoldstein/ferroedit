@@ -89,6 +89,74 @@ pub const JSX_REACT_JSX: u32 = 4;
 pub const JSX_REACT_JSXDEV: u32 = 5;
 
 impl CompilerOptions {
+    /// Sets an option from its name and value as text; `false` for a name this reads nothing from.
+    pub fn set(&mut self, name: &str, value: &str) -> bool {
+        let flag = value == "true";
+        let number = value.parse::<u32>().ok();
+        match name {
+            "target" => self.target = number,
+            "module" => self.module = number,
+            "moduleResolution" => self.module_resolution = number,
+            "moduleDetection" => self.module_detection = number,
+            "jsx" => self.jsx = number,
+            "jsxImportSource" => self.jsx_import_source = Some(value.to_string()),
+            "jsxFactory" => self.jsx_factory = Some(value.to_string()),
+            "jsxFragmentFactory" => self.jsx_fragment_factory = Some(value.to_string()),
+            "reactNamespace" => self.react_namespace = Some(value.to_string()),
+            "lib" => self.lib = Some(value.split(',').map(str::to_string).collect()),
+            "strict" => self.strict = Some(flag),
+            "noImplicitAny" => self.no_implicit_any = Some(flag),
+            "noImplicitThis" => self.no_implicit_this = Some(flag),
+            "strictNullChecks" => self.strict_null_checks = Some(flag),
+            "strictFunctionTypes" => self.strict_function_types = Some(flag),
+            "strictBindCallApply" => self.strict_bind_call_apply = Some(flag),
+            "strictPropertyInitialization" => self.strict_property_initialization = Some(flag),
+            "alwaysStrict" => self.always_strict = Some(flag),
+            "allowJs" => self.allow_js = Some(flag),
+            "checkJs" => self.check_js = Some(flag),
+            "noLib" => self.no_lib = flag,
+            "noResolve" => self.no_resolve = flag,
+            "experimentalDecorators" => self.experimental_decorators = flag,
+            "emitDecoratorMetadata" => self.emit_decorator_metadata = flag,
+            "esModuleInterop" => self.es_module_interop = Some(flag),
+            "allowSyntheticDefaultImports" => self.allow_synthetic_default_imports = Some(flag),
+            "isolatedModules" => self.isolated_modules = flag,
+            "noEmit" => self.no_emit = flag,
+            "useDefineForClassFields" => self.use_define_for_class_fields = Some(flag),
+            "exactOptionalPropertyTypes" => self.exact_optional_property_types = flag,
+            "noUncheckedIndexedAccess" => self.no_unchecked_indexed_access = flag,
+            "noImplicitReturns" => self.no_implicit_returns = flag,
+            "erasableSyntaxOnly" => self.erasable_syntax_only = flag,
+            "noImplicitOverride" => self.no_implicit_override = flag,
+            "noErrorTruncation" => self.no_error_truncation = flag,
+            "noUnusedLocals" => self.no_unused_locals = flag,
+            "noUnusedParameters" => self.no_unused_parameters = flag,
+            "noFallthroughCasesInSwitch" => self.no_fallthrough_cases_in_switch = flag,
+            "noPropertyAccessFromIndexSignature" => self.no_property_access_from_index_signature = flag,
+            "skipLibCheck" => self.skip_lib_check = flag,
+            "types" => self.types = Some(value.split(',').filter(|v| !v.is_empty()).map(str::to_string).collect()),
+            "strictBuiltinIteratorReturn" => self.strict_builtin_iterator_return = Some(flag),
+            "useUnknownInCatchVariables" => self.use_unknown_in_catch_variables = Some(flag),
+            "verbatimModuleSyntax" => self.verbatim_module_syntax = flag,
+            "preserveConstEnums" => self.preserve_const_enums = flag,
+            "allowNonTsExtensions" => self.allow_non_ts_extensions = flag,
+            "allowUnreachableCode" => self.allow_unreachable_code = Some(flag),
+            "allowUnusedLabels" => self.allow_unused_labels = Some(flag),
+            "noUncheckedSideEffectImports" => self.no_unchecked_side_effect_imports = flag,
+            "allowUmdGlobalAccess" => self.allow_umd_global_access = flag,
+            "resolveJsonModule" => self.resolve_json_module = Some(flag),
+            "skipDefaultLibCheck" => self.skip_default_lib_check = flag,
+            "maxNodeModuleJsDepth" => self.max_node_module_js_depth = number,
+            "suppressExcessPropertyErrors" => self.suppress_excess_property_errors = flag,
+            "suppressImplicitAnyIndexErrors" => self.suppress_implicit_any_index_errors = flag,
+            "noStrictGenericChecks" => self.no_strict_generic_checks = flag,
+            "downlevelIteration" => self.downlevel_iteration = flag,
+            "importHelpers" => self.import_helpers = flag,
+            _ => return false,
+        }
+        true
+    }
+
     fn strict_value(&self, value: Option<bool>) -> bool {
         value.unwrap_or(self.strict.unwrap_or(false))
     }

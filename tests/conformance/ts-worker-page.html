@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>TypeScript worker conformance page</title>
+<script>
+  // `side=rust` swaps the pinned TypeScript worker for the Rust one.
+  const side = new URLSearchParams(location.search).get('side');
+  if (side === 'rust') {
+    window.MonacoEnvironment = {
+      getWorkerUrl: (workerId, label) => (label === 'typescript' || label === 'javascript'
+        ? new URL('../../web/rust-ts.worker.js', location.href).href
+        : null),
+    };
+  }
+</script>
+<script type="module">
+  const rustaco = await import('../../web/rustaco.js');
+  await rustaco.ready();
+  const api = rustaco.monaco;
+
+  // What Monaco's adapters read of each answer.
+  const flat = (m, indent = 0) => (typeof m === 'string' ? m
+    : '\n'.repeat(indent ? 1 : 0) + '  '.repeat(indent) + m.messageText + (m.next ?? []).map((n) => flat(n, indent + 1)).join(''));
+  const diagnostic = (d) => [d.code, d.category, d.start, d.length, flat(d.messageText), d.file?.fileName ?? null,
+    !!d.reportsUnnecessary, !!d.reportsDeprecated, (d.relatedInformation ?? []).map((r) => [r.code, r.start, r.length, flat(r.messageText), r.file?.fileName ?? null])];
+  const text = (parts) => (parts ?? []).map((p) => p.text).join('');
+  const span = (s) => (s ? `${s.start}+${s.length}` : null);
+  const tags = (t) => (t ?? []).map((tag) => [tag.name, (tag.text ?? []).map((p) => p.text).join(' ')]);
+  const tree = (n) => n && [n.text, n.kind, n.kindModifiers, n.spans.map(span), span(n.nameSpan), (n.childItems ?? []).map(tree)];
+
+  window.run = async (c) => {
+    const defaults = c.language === 'javascript' ? api.languages.typescript.javascriptDefaults : api.languages.typescript.typescriptDefaults;
+    defaults.setCompilerOptions(c.options ?? { allowNonTsExtensions: true, target: 99, strict: true });
+    defaults.setInlayHintsOptions(c.inlay ?? { includeInlayParameterNameHints: 'all', includeInlayVariableTypeHints: true, includeInlayFunctionLikeReturnTypeHints: true, includeInlayFunctionParameterTypeHints: true, includeInlayPropertyDeclarationTypeHints: true });
+    defaults.setEagerModelSync(true);
+    const extra = Object.entries(c.extraLibs ?? {}).map(([name, source]) => defaults.addExtraLib(source, name));
+    const models = Object.entries(c.files).map(([name, source]) => api.editor.createModel(source, c.language, api.Uri.parse(`file:///${c.name}/${name}`)));
+    const getWorker = await (c.language === 'javascript' ? api.languages.typescript.getJavaScriptWorker() : api.languages.typescript.getTypeScriptWorker());
+    const worker = await getWorker(...models.map((m) => m.uri));
+    const out = [];
+    const timings = [];
+    const timed = async (label, promise) => {
+      const start = performance.now();
+      const value = await promise;
+      timings.push([label, performance.now() - start]);
+      return value;
+    };
+    for (const model of models) {
+      const file = model.uri.toString();
+      const source = model.getValue();
+      out.push(['syntactic', (await timed('syntactic', worker.getSyntacticDiagnostics(file))).map(diagnostic)]);
+      out.push(['semantic', (await timed('semantic', worker.getSemanticDiagnostics(file))).map(diagnostic)]);
+      out.push(['suggestion', (await timed('suggestion', worker.getSuggestionDiagnostics(file))).map(diagnostic)]);
+      out.push(['outline', tree(await timed('outline', worker.getNavigationTree(file)))]);
+      out.push(['format', (await worker.getFormattingEditsForDocument(file, { tabSize: 4, indentSize: 4, convertTabsToSpaces: true, insertSpaceAfterCommaDelimiter: true })).map((e) => [span(e.span), e.newText])]);
+      out.push(['inlay', (await timed('inlay', worker.provideInlayHints(file, 0, source.length))).map((h) => [h.text, h.position, h.kind])]);
+      const names = [...source.matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => m.index).filter((_, i) => i % (c.every ?? 1) === 0).slice(0, 60);
+      for (const at of names) {
+        const info = await timed('hover', worker.getQuickInfoAtPosition(file, at));
+        out.push([`hover ${at}`, info && [info.kind, info.kindModifiers, span(info.textSpan), text(info.displayParts), text(info.documentation), tags(info.tags)]]);
+        const found = await worker.getDefinitionAtPosition(file, at);
+        out.push([`definition ${at}`, (found ?? []).map((d) => [d.fileName, span(d.textSpan)])]);
+        const refs = await worker.getReferencesAtPosition(file, at);
+        out.push([`references ${at}`, (refs ?? []).map((r) => [r.fileName, span(r.textSpan)])]);
+        const marks = await worker.getDocumentHighlights(file, at, [file]);
+        out.push([`highlights ${at}`, (marks ?? []).flatMap((m) => m.highlightSpans.map((h) => [span(h.textSpan), h.kind]))]);
+        const rename = await worker.getRenameInfo(file, at, { allowRenameOfImportPath: false });
+        out.push([`rename ${at}`, rename && [rename.canRename, rename.localizedErrorMessage ?? null, rename.displayName ?? null, rename.fullDisplayName ?? null, rename.kind ?? null, span(rename.triggerSpan)]]);
+        if (rename?.canRename) {
+          const places = await worker.findRenameLocations(file, at, false, false, false);
+          out.push([`rename locations ${at}`, (places ?? []).map((r) => [r.fileName, span(r.textSpan)])]);
+        }
+      }
+      const typed = [...source.matchAll(/[.(,]/g)].map((m) => m.index + 1).slice(0, 20);
+      for (const at of typed) {
+        const list = await timed('completions', worker.getCompletionsAtPosition(file, at));
+        const entries = list?.entries ?? [];
+        out.push([`completions ${at}`, entries.map((e) => `${e.name}|${e.kind}|${e.kindModifiers}|${e.sortText}|${span(e.replacementSpan)}`)]);
+        const pick = entries.filter((e) => e.sortText !== '15').slice(0, 3);
+        for (const entry of pick) {
+          const d = await worker.getCompletionEntryDetails(file, at, entry.name);
+          out.push([`details ${at} ${entry.name}`, d && [d.name, d.kind, d.kindModifiers, text(d.displayParts), text(d.documentation), tags(d.tags)]]);
+        }
+        const help = await worker.getSignatureHelpItems(file, at, {});
+        out.push([`signature ${at}`, help && [help.selectedItemIndex, help.argumentIndex, help.items.map((i) => [
+          text(i.prefixDisplayParts), i.parameters.map((p) => [text(p.displayParts), text(p.documentation)]), text(i.separatorDisplayParts), text(i.suffixDisplayParts), text(i.documentation)])]]);
+      }
+    }
+    // Typing: the answers for a file that was just changed.
+    for (let i = 0; i < (c.edits ?? 0); i++) {
+      const model = models[models.length - 1];
+      const file = model.uri.toString();
+      const end = model.getFullModelRange().getEndPosition();
+      model.applyEdits([{ range: api.Range.fromPositions(end), text: `const edit${i} = [${i}].map((v) => v.` }]);
+      const at = model.getValue().length;
+      const list = await timed('edit completions', worker.getCompletionsAtPosition(file, at));
+      out.push([`edit completions ${i}`, (list?.entries ?? []).map((e) => `${e.name}|${e.kind}|${e.sortText}`)]);
+      model.applyEdits([{ range: api.Range.fromPositions(model.getFullModelRange().getEndPosition()), text: 'toFixed());\n' }]);
+      out.push([`edit semantic ${i}`, (await timed('edit semantic', worker.getSemanticDiagnostics(file))).map(diagnostic)]);
+    }
+    for (const model of models) model.dispose();
+    for (const lib of extra) lib.dispose();
+    return { out, timings };
+  };
+  window.ready = true;
+</script>

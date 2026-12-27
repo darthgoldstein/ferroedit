@@ -1490,18 +1490,40 @@ divergences.
     for it when they are wired in. No incremental parser is needed: the
     worker's `getChangeRange` returns undefined, so TypeScript reparses
     whole files.
-    What is left is larger than the file list above suggests, because
-    the worker also calls emit (`getEmitOutput`, so the transforms and
-    the printer), the three formatting methods, `getCodeFixesAtPosition`
-    and inlay hints. In the pinned file's JavaScript that is roughly
-    47,000 lines of checker, 34,000 of transforms and printer, 6,000 of
-    program and 48,000 of language service (12,000 of them code fixes).
-    Measured pace: scanner and parser (about 13,000 lines) green in
-    about 30 minutes; binder and the helpers it needs (about 4,600
-    lines) in about 53 minutes. At the binder's rate the remaining
-    135,000 lines are about 27 hours of agent time; the checker is far
-    more interdependent than the binder, so 30 to 50 hours is the
-    working estimate, and it is an extrapolation, not a measurement.
+    Slice 2, checker and language services (2026-12-27).
+    `crates/rustaco-ts-checker` ports program, module resolution, the
+    checker, suggestion diagnostics, quick info, definition, signature
+    help, completions, references, rename, highlights and inlay hints.
+    `tests/conformance/ts-check-run.cjs` compares each with the pinned
+    compiler; cases that match, by `--feature`: diagnostics,
+    suggestions and locations 192 each, files and globals 27 each,
+    quickinfo and definition 196 each, signaturehelp 193, completions
+    205, references, rename and highlights 210 each, inlayhints 201,
+    corpus 782.
+    Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
+    Monaco's worker methods from two modules: `rustaco-ts-wasm-syntax`
+    (607KB, 200KB gzipped) loads with the worker, and
+    `rustaco-ts-wasm` (2.99MB, 931KB gzipped) on the first request
+    that needs types. A page opts in through Monaco's own
+    `MonacoEnvironment.getWorkerUrl`; the pinned worker is still the
+    default. `ts-worker-run.cjs` compares the two through Monaco's
+    worker API: 1,486 of 1,486 answers match. Median times there:
+    first syntactic diagnostics 2.3ms against 296ms; first semantic
+    diagnostics 190ms against 1.8ms (the Rust worker builds the program
+    then, the pinned one at the syntactic request); after an edit to a
+    600-line file, completions 34ms against 7ms and semantic
+    diagnostics 35ms against 28ms. The Rust service rebuilds the
+    program and checker on every change and reuses only unchanged
+    parses; that is the known performance gap here.
+    Gaps: quick fixes (`getCodeFixesAtPosition` returns none; about
+    12,000 lines of TypeScript to port); emit (`getEmitOutput` returns
+    none; transforms and printer are about 34,000 lines); compiler
+    option diagnostics return none; module-name completions through
+    `paths`/`baseUrl`; a few checker paths report themselves
+    unported and are reached by no case. Where TypeScript overflows its
+    stack (`typeof` an unexported generic reused across modules) the
+    port prints the type structurally. The pinned file stays until the
+    gaps close.
 
 ## 8. Timeline
 

@@ -347,7 +347,7 @@ impl<'p> Checker<'p> {
     /// Where a function's own parenthesis ends, where it has one.
     fn parenthesis_end(&mut self, declaration: Node, kind: u16) -> Option<u32> {
         let source = &self.program.files[declaration.file as usize];
-        let mut tree = source.tree.clone();
+        let mut tree = (*source.tree).clone();
         let mut cst = Cst::new(&mut tree, &source.text);
         let children = cst.children(declaration.id);
         children.iter().find(|&&c| cst.kind(c) == kind).map(|&c| cst.end(c) as u32)

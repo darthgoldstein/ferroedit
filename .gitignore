@@ -1,3 +1,5 @@
 target/
 web/pkg/
+web/pkg-ts/
+web/pkg-ts-syntax/
 node_modules/

@@ -1015,8 +1015,8 @@ impl<'p> Checker<'p> {
             k::PARAMETER => {
                 if self.kind(parent) == k::ARROW_FUNCTION
                     && self.parameters_of(parent).len() == 1
-                    && self.source(parent).get(chars::skip_trivia(self.source(parent), self.pos(node).saturating_sub(1) as usize))
-                        != Some(&u16::from(b'('))
+                    // An arrow that starts at its parameter has none of its own.
+                    && (self.fix_start(node) == self.fix_start(parent) || !self.has_parentheses(fixes, node))
                 {
                     self.replace_text(tracker, node, units("()"));
                 } else {

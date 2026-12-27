@@ -642,14 +642,7 @@ impl<'p> Checker<'p> {
             let specifier = if c.kind(s) == k::IMPORT_DECLARATION { c.child(s, F::ModuleSpecifier) } else { c.expression(c.child(s, F::ModuleReference)) };
             if specifier.is_some() && c.kind(specifier) == k::STRING_LITERAL { c.text_u16(specifier).to_vec() } else { Vec::new() }
         };
-        // The quotes of the file's first import, else double ones.
-        let quote = imports
-            .iter()
-            .find_map(|&s| {
-                let specifier = if self.kind(s) == k::IMPORT_DECLARATION { self.child(s, F::ModuleSpecifier) } else { self.expression(self.child(s, F::ModuleReference)) };
-                (specifier.is_some() && self.kind(specifier) == k::STRING_LITERAL).then(|| text[self.fix_start(specifier) as usize])
-            })
-            .unwrap_or(u16::from(b'"'));
+        let quote = self.file_quote(file);
         let mut import = units(if fix.type_only { "import type " } else { "import " });
         if fix.default {
             import.extend_from_slice(name);
@@ -734,6 +727,25 @@ impl<'p> Checker<'p> {
     }
 
     /// `getInsertionPositionAtSourceFileTop`
+    /// `getQuotePreference`: the quotes of the file's first module specifier, else double ones.
+    pub(crate) fn file_quote(&mut self, file: u32) -> u16 {
+        let statements = self.elements(self.source_file_node(file), F::Statements);
+        statements
+            .iter()
+            .find_map(|&s| {
+                let specifier = match self.kind(s) {
+                    k::IMPORT_DECLARATION | k::EXPORT_DECLARATION => self.child(s, F::ModuleSpecifier),
+                    k::IMPORT_EQUALS_DECLARATION if self.kind(self.child(s, F::ModuleReference)) == k::EXTERNAL_MODULE_REFERENCE => {
+                        self.expression(self.child(s, F::ModuleReference))
+                    }
+                    _ => Node::NONE,
+                };
+                (specifier.is_some() && self.kind(specifier) == k::STRING_LITERAL)
+                    .then(|| self.program.files[file as usize].text[self.fix_start(specifier) as usize])
+            })
+            .unwrap_or(u16::from(b'"'))
+    }
+
     fn top_of_file(&mut self, file: u32) -> u32 {
         let text: &[u16] = &self.program.files[file as usize].text;
         let statements = self.elements(self.source_file_node(file), F::Statements);

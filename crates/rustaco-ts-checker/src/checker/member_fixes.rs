@@ -1171,7 +1171,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `probablyUsesSemicolons`
-    fn probably_uses_semicolons(&self, file: u32) -> bool {
+    pub(crate) fn probably_uses_semicolons(&self, file: u32) -> bool {
         let source = &self.program.files[file as usize];
         let text = &source.text;
         let (mut with, mut without) = (0u32, 0u32);

@@ -33,6 +33,10 @@ pub(crate) fn answers(code: u32) -> bool {
         d::Property_0_is_incompatible_with_index_signature,
         d::Property_0_in_type_1_is_not_assignable_to_type_2,
         d::Type_0_does_not_satisfy_the_constraint_1,
+        d::JSX_expressions_must_have_one_parent_element,
+        d::Unexpected_token_Did_you_mean_or_gt,
+        d::Unexpected_token_Did_you_mean_or_rbrace,
+        d::Import_may_be_converted_to_a_default_import,
     ]
     .iter()
     .any(|m| m.code == code)
@@ -40,7 +44,13 @@ pub(crate) fn answers(code: u32) -> bool {
 
 impl<'p> Checker<'p> {
     pub(crate) fn fix_misc(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
-        if code == d::Constructors_for_derived_classes_must_contain_a_super_call.code {
+        if code == d::JSX_expressions_must_have_one_parent_element.code {
+            self.fix_wrap_jsx(fixes, start, out);
+        } else if code == d::Unexpected_token_Did_you_mean_or_gt.code || code == d::Unexpected_token_Did_you_mean_or_rbrace.code {
+            self.fix_jsx_character(fixes, start, out);
+        } else if code == d::Import_may_be_converted_to_a_default_import.code {
+            self.fix_default_import(fixes, start, out);
+        } else if code == d::Constructors_for_derived_classes_must_contain_a_super_call.code {
             self.fix_super_call(fixes, start, out);
         } else if code == d::The_return_type_of_an_async_function_or_method_must_be_the_global_Promise_T_type_Did_you_mean_to_write_Promise_0.code {
             self.fix_async_return_type(fixes, start, out);
@@ -64,6 +74,104 @@ impl<'p> Checker<'p> {
         } else {
             self.fix_missing_constraint(fixes, start, length, out);
         }
+    }
+
+    /// `wrapJsxInFragment`: elements side by side, which parse as a comma with nothing written.
+    fn fix_wrap_jsx(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let element = if token.written { self.parent(token.node) } else { token.node };
+        if element.is_none() {
+            return;
+        }
+        let mut binary = self.parent(element);
+        if binary.is_some() && self.kind(binary) != k::BINARY_EXPRESSION {
+            binary = self.parent(binary);
+        }
+        if binary.is_none() || self.kind(binary) != k::BINARY_EXPRESSION {
+            return;
+        }
+        let mut children = Vec::new();
+        let mut current = binary;
+        loop {
+            let operator = self.child(current, F::OperatorToken);
+            if self.kind(current) != k::BINARY_EXPRESSION || self.kind(operator) != k::COMMA_TOKEN || !self.node_is_missing(operator) {
+                return;
+            }
+            children.push(self.child(current, F::Left));
+            let right = self.child(current, F::Right);
+            if matches!(self.kind(right), k::JSX_ELEMENT | k::JSX_EXPRESSION | k::JSX_SELF_CLOSING_ELEMENT | k::JSX_TEXT | k::JSX_FRAGMENT) {
+                children.push(right);
+                break;
+            }
+            current = right;
+        }
+        let mut text = units("<>");
+        for child in children {
+            let (from, to) = (self.fix_start(child) as usize, self.end(child) as usize);
+            text.extend_from_slice(&fixes.text[from..to]);
+        }
+        text.extend(units("</>"));
+        let mut tracker = Tracker::default();
+        tracker.changes.push((fixes.file, self.fix_start(binary), self.end(binary), text));
+        self.fix_if_changed(fixes, tracker, "wrapJsxInFragment", description(d::Wrap_in_JSX_fragment, &[]), out);
+    }
+
+    /// `fixInvalidJsxCharacters`: a `>` or `}` written as JSX text.
+    fn fix_jsx_character(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        // TypeScript reads the character at `start` of the file's text without its leading trivia.
+        let skipped = self.fix_start(self.source_file_node(fixes.file));
+        let Some(&character) = fixes.text.get((skipped + start) as usize) else { return };
+        let entity = match character {
+            c if c == u16::from(b'>') => "&gt;",
+            c if c == u16::from(b'}') => "&rbrace;",
+            _ => return,
+        };
+        let quote = self.file_quote(fixes.file);
+        let expression = vec![u16::from(b'{'), quote, character, quote, u16::from(b'}')];
+        for (text, name, message) in [
+            (expression, "fixInvalidJsxCharacters_expression", d::Wrap_invalid_character_in_an_expression_container),
+            (units(entity), "fixInvalidJsxCharacters_htmlEntity", d::Convert_invalid_character_to_its_html_entity_code),
+        ] {
+            let mut tracker = Tracker::default();
+            tracker.changes.push((fixes.file, start, start + 1, text));
+            self.fix_if_changed(fixes, tracker, name, description(message, &[]), out);
+        }
+    }
+
+    /// `useDefaultImport`
+    fn fix_default_import(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written || self.kind(token.node) != k::IDENTIFIER {
+            return;
+        }
+        let parent = self.parent(token.node);
+        let (import, specifier) = match self.kind(parent) {
+            k::IMPORT_EQUALS_DECLARATION => {
+                let reference = self.child(parent, F::ModuleReference);
+                if self.kind(reference) != k::EXTERNAL_MODULE_REFERENCE {
+                    return;
+                }
+                (parent, self.expression(reference))
+            }
+            k::NAMESPACE_IMPORT => {
+                let import = self.parent(self.parent(parent));
+                if self.kind(import) != k::IMPORT_DECLARATION {
+                    return;
+                }
+                (import, self.child(import, F::ModuleSpecifier))
+            }
+            _ => return,
+        };
+        let mut text = units("import ");
+        text.extend_from_slice(&fixes.text[self.fix_start(token.node) as usize..self.end(token.node) as usize]);
+        text.extend(units(" from "));
+        text.extend_from_slice(&fixes.text[self.fix_start(specifier) as usize..self.end(specifier) as usize]);
+        if self.probably_uses_semicolons(fixes.file) {
+            text.push(u16::from(b';'));
+        }
+        let mut tracker = Tracker::default();
+        tracker.changes.push((fixes.file, self.fix_start(import), self.end(import), text));
+        self.fix_if_changed(fixes, tracker, "useDefaultImport", description(d::Convert_to_default_import, &[]), out);
     }
 
     fn fix_super_call(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {

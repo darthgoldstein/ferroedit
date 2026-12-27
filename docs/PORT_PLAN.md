@@ -1546,10 +1546,11 @@ divergences.
     function declared in another file and JSDoc type literals are not
     ported), `require` to `import`, a JSDoc typedef to a type and
     `undefined` on an optional property (`checker/conversion_fixes.rs`), and
-    missing JSX attributes.
+    missing JSX attributes, wrapping in a JSX fragment, invalid JSX
+    characters and converting to a default import.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 302 of 313
+    `ts-check-run.cjs --feature=codefixes` compares those: 303 of 313
     cases (2 skipped), and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them. The cases that differ are new: ones for

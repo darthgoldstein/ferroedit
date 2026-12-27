@@ -1579,8 +1579,8 @@ divergences.
     port prints the type structurally. The pinned file stays until the
     gaps close.
 12. **Release as an npm package.** Publish the editor so that another project can install and use it.
-    - Name: not yet chosen by the owner. `rustaco` on npm is another author's browser code editor written
-      in Rust, so avoid names close to it.
+    - Name: `ferroedit`, chosen by the owner. (`rustaco` on npm is another author's browser code editor
+      written in Rust.)
     - `package.json`: remove `"private": true`, choose the first published version (now 0.1.0), and declare
       the entry points and package contents, including the built WebAssembly.
     - License: add a root `LICENSE` file (`package.json` and `Cargo.toml` declare MIT), and ship the

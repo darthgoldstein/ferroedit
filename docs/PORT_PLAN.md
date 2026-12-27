@@ -1529,14 +1529,17 @@ divergences.
     `typeof`, expected commas, and auto-import of named and default
     exports (a new import, a name added to an existing one with its
     ordering and `type` rules, or qualifying by a namespace import;
-    `checker/import_fixes.rs`). Text the printer writes is formatted
+    `checker/import_fixes.rs`), and the missing property, method, index
+    signature, enum member, function declaration and object-literal
+    properties (`checker/member_fixes.rs`). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
     `ts-check-run.cjs --feature=codefixes` compares those: 227 of 227
-    cases, and 779 of 779 broken-code cases with
-    `WIDE=1`. It also lists the pinned compiler's other fixes by how
+    cases, and 773 of 779 broken-code cases with
+    `WIDE=1` (the other six differ only on files with syntax errors: how
+    deeply an insertion at the end is indented, and one missing fix). It also lists the pinned compiler's other fixes by how
     often it offered them.
-    Gaps: the other quick fixes (infer from usage, missing function and
-    member, and the rest of the 72 registrations; of auto-import,
+    Gaps: the other quick fixes (infer from usage, missing JSX
+    attributes, missing members declared in another file, and the rest of the 72 registrations; of auto-import,
     `export =`, UMD globals, `require`, JSX tags and `paths`/`baseUrl`
     specifiers are not ported, and `verbatimModuleSyntax` has no
     multi-file oracle case); emit (`getEmitOutput` returns

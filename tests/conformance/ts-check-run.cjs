@@ -425,7 +425,8 @@ const PORTED_FIXES = new Set(['addMissingConst', 'fixNaNEquality', 'extendsInter
   'addMissingAwait', 'addMissingAwaitToInitializer', 'fixAwaitInSyncFunction', 'disableJsDiagnostics',
   'addConvertToUnknownForNonOverlappingTypes', 'addMissingDeclareProperty', 'addMissingInvocationForDecorator', 'wrapDecoratorInParentheses',
   'addNameToNamelessParameter', 'correctQualifiedNameToIndexedAccessType', 'fixOverrideModifier', 'fixNoPropertyAccessFromIndexSignature',
-  'fixIncorrectNamedTupleSyntax', 'addMissingNewOperator', 'fixAddModuleReferTypeMissingTypeof', 'fixExpectedComma', 'strictClassInitialization', 'import']);
+  'fixIncorrectNamedTupleSyntax', 'addMissingNewOperator', 'fixAddModuleReferTypeMissingTypeof', 'fixExpectedComma', 'strictClassInitialization', 'import', 'fixMissingMember', 'fixMissingFunctionDeclaration',
+  'fixMissingProperties']);
 const unported = new Map();
 
 // Wider sources, checked only when asked for by name: each gap in the port shows as a crash.
@@ -515,7 +516,10 @@ async function main() {
       const bad = run.map((c, i) => [c, expected[i], got[i]]).filter(([, e, g]) => e !== g);
       // `DUMP=dir` keeps both sides of every failing case.
       if (process.env.DUMP) {
-        for (const [c, e, g] of bad) fs.writeFileSync(path.join(process.env.DUMP, `${name}-${c.name.replace(/[^\w-]/g, '_')}.json`), JSON.stringify([e, g]));
+        for (const [c, e, g] of bad) {
+          fs.writeFileSync(path.join(process.env.DUMP, `${name}-${c.name.replace(/[^\w-]/g, '_')}.json`), JSON.stringify([e, g]));
+          fs.writeFileSync(path.join(process.env.DUMP, `${name}-${c.name.replace(/[^\w-]/g, '_')}.src`), JSON.stringify(c.files));
+        }
       }
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);

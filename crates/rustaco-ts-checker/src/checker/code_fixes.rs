@@ -72,7 +72,7 @@ pub(crate) struct Token {
 pub(crate) struct Fixes<'a> {
     pub(crate) file: u32,
     pub(crate) text: &'a [u16],
-    tree: Tree,
+    pub(crate) tree: Tree,
     written: usize,
     pub(crate) options: Settings,
 }
@@ -209,6 +209,18 @@ impl<'p> Checker<'p> {
             d::Type_0_is_not_assignable_to_type_1,
         ]) {
             self.fix_spelling(fixes, code, start, out);
+        }
+        if is(&[
+            d::Property_0_does_not_exist_on_type_1,
+            d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
+            d::Property_0_is_missing_in_type_1_but_required_in_type_2,
+            d::Type_0_is_missing_the_following_properties_from_type_1_Colon_2,
+            d::Type_0_is_missing_the_following_properties_from_type_1_Colon_2_and_3_more,
+            d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1,
+            d::Cannot_find_name_0,
+            d::Type_0_does_not_satisfy_the_expected_type_1,
+        ]) {
+            self.fix_missing_member(fixes, code, start, out);
         }
         if is(&[d::Value_of_type_0_is_not_callable_Did_you_mean_to_include_new]) {
             self.fix_missing_new(fixes, start, length, out);
@@ -825,7 +837,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The text of a change as the formatter leaves it where it goes.
-    fn formatted(&self, file: u32, pos: u32, end: u32, text: &[u16], options: &Settings) -> Vec<u16> {
+    pub(crate) fn formatted(&self, file: u32, pos: u32, end: u32, text: &[u16], options: &Settings) -> Vec<u16> {
         let source = &self.program.files[file as usize];
         let mut new = source.text[..pos as usize].to_vec();
         new.extend_from_slice(text);

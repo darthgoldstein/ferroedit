@@ -26,6 +26,7 @@ pub(crate) enum Wrapper {
     Object,
     Statements,
     Type,
+    Attributes,
 }
 
 /// A line of a new declaration, and how deep it is inside it.
@@ -100,6 +101,7 @@ impl<'p> Checker<'p> {
         let name = self.text_u16(node).to_vec();
         if token_kind == k::IDENTIFIER {
             if matches!(self.kind(parent), k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT) {
+                self.add_jsx_attributes(fixes, parent, out);
                 return;
             }
             if let Some(t) = self.get_contextual_type(node, 0) {
@@ -221,13 +223,13 @@ impl<'p> Checker<'p> {
         if properties.is_empty() {
             return;
         }
-        let mut entries: Vec<Vec<u16>> = self.elements(literal, F::Properties).into_iter().map(|p| self.node_text(p)).collect();
+        let mut entries: Vec<Vec<Line>> = self.elements(literal, F::Properties).into_iter().map(|p| vec![(0, self.node_text(p))]).collect();
         for property in properties {
             let t = self.get_type_of_symbol(property);
-            let Some(value) = self.value_from_type(fixes, t) else { return };
+            let value = self.value_from_type(fixes, t, literal);
             let name = self.symbol_name(property);
             let name = self.new_property_name(fixes, &name);
-            entries.push(join(&[&name, &units(": "), &value]));
+            entries.push(property_lines(&name, value));
         }
         let start = self.fix_start(literal);
         let end = self.end(literal);
@@ -236,15 +238,117 @@ impl<'p> Checker<'p> {
         let count = entries.len();
         for (i, mut entry) in entries.into_iter().enumerate() {
             if i + 1 < count {
-                entry.push(u16::from(b','));
+                entry.last_mut().expect("a line").1.push(u16::from(b','));
             }
-            lines.push((1, entry));
+            lines.extend(entry.into_iter().map(|(level, text)| (level + 1, text)));
         }
         lines.push((0, units("}")));
         let text = self.inserted(fixes, Wrapper::Object, &[], &lines, base, &[], line_start(fixes.text, start as usize) == start as usize);
         let mut tracker = Tracker::default();
         tracker.changes.push((fixes.file, start, end, text));
         self.fix_if_changed(fixes, tracker, "fixMissingProperties", description(d::Add_missing_properties, &[]), out);
+    }
+
+    /// `addJsxAttributes`, for the attributes `getUnmatchedAttributes` finds missing.
+    fn add_jsx_attributes(&mut self, fixes: &mut Fixes<'p>, element: Node, out: &mut Vec<CodeFix>) {
+        let attributes = self.child(element, F::Attributes);
+        let Some(wanted) = self.get_contextual_type(attributes, 0) else { return };
+        let written = self.elements(attributes, F::Properties);
+        let mut seen: Vec<Vec<u16>> = Vec::new();
+        for &attribute in &written {
+            if self.kind(attribute) == k::JSX_ATTRIBUTE {
+                seen.push(self.node_text(self.name(attribute)));
+            } else {
+                let t = self.get_type_of_node(self.expression(attribute));
+                for property in self.get_properties_of_type(t).to_vec() {
+                    seen.push(self.symbol_name(property));
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        for property in self.get_properties_of_type(wanted).to_vec() {
+            let name = self.symbol_name(property);
+            // Attribute names may hold dashes.
+            let plain: Vec<u16> = name.iter().enumerate().filter(|&(i, &c)| i == 0 || c != u16::from(b'-')).map(|(_, &c)| c).collect();
+            if rustaco_ts_syntax::chars::is_identifier_text(&plain, self.program.options.emit_script_target())
+                && self.symbol(property).flags & sf::OPTIONAL == 0
+                && self.get_check_flags(property) & 48 == 0
+                && !seen.contains(&name)
+            {
+                missing.push((property, name));
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let mut added: Vec<Vec<Line>> = Vec::new();
+        for (property, name) in missing {
+            let t = self.get_type_of_symbol(property);
+            let mut value = self.value_from_type(fixes, t, element);
+            value[0].1 = [name, units("={"), std::mem::take(&mut value[0].1)].concat();
+            value.last_mut().expect("a line").1.push(u16::from(b'}'));
+            added.push(value);
+        }
+        // What was written stays on its own lines; a spread stays after what is added.
+        let mut originals: Vec<Vec<Line>> = Vec::new();
+        let mut previous_end = None;
+        for &attribute in &written {
+            let start = self.fix_start(attribute) as usize;
+            let same_line = previous_end.is_some_and(|end: usize| !fixes.text[end.min(start)..start].contains(&10));
+            let text = self.node_text(attribute);
+            match originals.last_mut() {
+                Some(last) if same_line => {
+                    let line = &mut last.last_mut().expect("a line").1;
+                    line.push(u16::from(b' '));
+                    line.extend(text);
+                }
+                _ => originals.push(vec![(0, text)]),
+            }
+            previous_end = Some(self.end(attribute) as usize);
+        }
+        let spread = written.iter().any(|&a| self.kind(a) == k::JSX_SPREAD_ATTRIBUTE);
+        let mut lines: Vec<Line> = Vec::new();
+        let join_to = |lines: &mut Vec<Line>, item: Vec<Line>| {
+            let mut rest = item.into_iter();
+            if let Some(last) = lines.last_mut() {
+                let (_, text) = rest.next().expect("a line");
+                last.1.push(u16::from(b' '));
+                last.1.extend(text);
+            }
+            lines.extend(rest);
+        };
+        if spread {
+            for item in added {
+                join_to(&mut lines, item);
+            }
+            for (i, item) in originals.into_iter().enumerate() {
+                if i == 0 {
+                    join_to(&mut lines, item);
+                } else {
+                    lines.extend(item);
+                }
+            }
+        } else {
+            lines.extend(originals.into_iter().flatten());
+            for item in added {
+                join_to(&mut lines, item);
+            }
+        }
+        let empty = self.pos(attributes) == self.end(attributes);
+        let from = if empty { self.pos(attributes) } else { self.adjusted_start(attributes, 4) };
+        let to = self.adjusted_end(attributes, false);
+        let keep = line_start(fixes.text, from as usize) == from as usize;
+        let options = fixes.options.clone();
+        let base = {
+            let mut cst = rustaco_ts_services::cst::Cst::new(&mut fixes.tree, fixes.text);
+            rustaco_ts_services::formatting::indentation_at(&mut cst, from as usize, keep, &options)
+        };
+        let prefix = if empty { units(" ") } else { Vec::new() };
+        let text = self.inserted(fixes, Wrapper::Attributes, &prefix, &lines, base, &[], keep);
+        let text = space_after_blocks(&text);
+        let mut tracker = Tracker::default();
+        tracker.changes.push((fixes.file, from, to, text));
+        self.fix_if_changed(fixes, tracker, "fixMissingAttributes", description(d::Add_missing_attributes, &[]), out);
     }
 
     fn new_property_name(&self, fixes: &Fixes, name: &[u16]) -> Vec<u16> {
@@ -279,23 +383,24 @@ impl<'p> Checker<'p> {
         out
     }
 
-    /// `tryGetValueFromType`, as text; `None` for a function, which is not ported.
-    fn value_from_type(&mut self, fixes: &Fixes, t: TypeId) -> Option<Vec<u16>> {
+    /// `tryGetValueFromType`, as the lines the printer writes.
+    fn value_from_type(&mut self, fixes: &Fixes, t: TypeId, context: Node) -> Vec<Line> {
+        let line = |text: Vec<u16>| vec![(0, text)];
         let flags = self.flags(t);
         if flags & tf::ANY_OR_UNKNOWN != 0 {
-            return Some(units("undefined"));
+            return line(units("undefined"));
         }
         if flags & (tf::STRING | tf::TEMPLATE_LITERAL) != 0 {
-            return Some(self.string_literal(fixes, &[]));
+            return line(self.string_literal(fixes, &[]));
         }
         if flags & tf::NUMBER != 0 {
-            return Some(units("0"));
+            return line(units("0"));
         }
         if flags & tf::BIG_INT != 0 {
-            return Some(units("0n"));
+            return line(units("0n"));
         }
         if flags & tf::BOOLEAN != 0 {
-            return Some(units("false"));
+            return line(units("false"));
         }
         if flags & tf::ENUM_LIKE != 0 {
             let symbol = self.ty(t).symbol;
@@ -305,25 +410,27 @@ impl<'p> Checker<'p> {
             let mut out = self.symbol_name(enumeration);
             out.push(u16::from(b'.'));
             out.extend(self.symbol_name(member));
-            return Some(out);
+            return line(out);
         }
         if flags & (tf::NUMBER_LITERAL | tf::BIG_INT_LITERAL | tf::BOOLEAN_LITERAL) != 0 {
-            return Some(self.type_to_string(t));
+            return line(self.type_to_string(t));
         }
         if flags & tf::STRING_LITERAL != 0 {
             let printed = self.type_to_string(t);
             let value = printed.get(1..printed.len().saturating_sub(1)).unwrap_or_default().to_vec();
-            return Some(self.string_literal(fixes, &value));
+            return line(self.string_literal(fixes, &value));
         }
         if flags & tf::NULL != 0 {
-            return Some(units("null"));
+            return line(units("null"));
         }
         if flags & tf::UNION != 0 {
-            let first = self.types_of(t).first().copied()?;
-            return self.value_from_type(fixes, first);
+            return match self.types_of(t).first().copied() {
+                Some(first) => self.value_from_type(fixes, first, context),
+                None => line(units("undefined")),
+            };
         }
         if self.is_array_like_type(t) {
-            return Some(units("[]"));
+            return line(units("[]"));
         }
         let symbol = self.ty(t).symbol;
         let object_flags = self.object_flags(t);
@@ -334,39 +441,49 @@ impl<'p> Checker<'p> {
                     declarations.len() == 1 && self.kind(declarations[0]) == k::TYPE_LITERAL
                 });
         if literal {
-            let mut parts = Vec::new();
-            for property in self.get_properties_of_type(t).to_vec() {
+            let properties = self.get_properties_of_type(t).to_vec();
+            if properties.is_empty() {
+                return line(units("{}"));
+            }
+            let mut lines = vec![(0, units("{"))];
+            let count = properties.len();
+            for (i, property) in properties.into_iter().enumerate() {
                 let type_ = self.get_type_of_symbol(property);
-                let value = self.value_from_type(fixes, type_)?;
+                let value = self.value_from_type(fixes, type_, context);
                 let name = self.symbol_name(property);
-                parts.push(join(&[&name, &units(": "), &value]));
+                let name = self.new_property_name(fixes, &name);
+                let mut entry = property_lines(&name, value);
+                if i + 1 < count {
+                    entry.last_mut().expect("a line").1.push(u16::from(b','));
+                }
+                lines.extend(entry.into_iter().map(|(level, text)| (level + 1, text)));
             }
-            if parts.is_empty() {
-                return Some(units("{}"));
-            }
-            let mut out = units("{ ");
-            out.extend(parts.join(&units(", ")[..]));
-            out.extend(units(" }"));
-            return Some(out);
+            lines.push((0, units("}")));
+            return lines;
         }
         if object_flags & of::ANONYMOUS != 0 {
             let function = symbol != 0
                 && self.symbol(symbol).declarations.iter().any(|&n| matches!(self.kind(n), k::FUNCTION_TYPE | k::METHOD_SIGNATURE | k::METHOD_DECLARATION));
-            return (!function).then(|| units("undefined"));
+            let signature = self.get_signatures_of_type(t, false).first().copied();
+            let Some(signature) = signature.filter(|_| function) else { return line(units("undefined")) };
+            let head = [units("function"), self.signature_header(signature, context), units(" {")].concat();
+            let message = self.string_literal(fixes, &units("Function not implemented."));
+            let body = [units("throw new Error("), message, units(");")].concat();
+            return vec![(0, head), (1, body), (0, units("}"))];
         }
         if object_flags & of::CLASS != 0 {
             let class = self.symbol(symbol).declarations.iter().copied().find(|&n| matches!(self.kind(n), k::CLASS_DECLARATION | k::CLASS_EXPRESSION));
-            let Some(class) = class else { return Some(units("undefined")) };
+            let Some(class) = class else { return line(units("undefined")) };
             if self.has_modifier(class, mf::ABSTRACT) {
-                return Some(units("undefined"));
+                return line(units("undefined"));
             }
             let constructor = self.first_constructor_with_body(class);
             if constructor.is_some() && !self.elements(constructor, F::Parameters).is_empty() {
-                return Some(units("undefined"));
+                return line(units("undefined"));
             }
-            return Some(join(&[&units("new "), &self.symbol_name(symbol), &units("()")]));
+            return line(join(&[&units("new "), &self.symbol_name(symbol)]));
         }
-        Some(units("undefined"))
+        line(units("undefined"))
     }
 
     fn table_of_exports(&mut self, symbol: SymbolId) -> Vec<SymbolId> {
@@ -784,6 +901,7 @@ impl<'p> Checker<'p> {
             Wrapper::Object => (units("x = "), Vec::new()),
             Wrapper::Statements => (Vec::new(), Vec::new()),
             Wrapper::Type => (units("type T = "), units(";")),
+            Wrapper::Attributes => (units("x = <A "), units(" />")),
         };
         let mut body = Vec::new();
         let mut levels = Vec::new();
@@ -798,7 +916,7 @@ impl<'p> Checker<'p> {
         }
         let source = join(&[&open, &body, &close]);
         let mut tree = rustaco_ts_syntax::parser::parse_source_file(
-            "new.ts",
+            if matches!(wrapper, Wrapper::Attributes) { "new.tsx" } else { "new.ts" },
             &source,
             rustaco_ts_syntax::parser::ParseOptions {
                 language_version: self.program.options.emit_script_target(),
@@ -1128,5 +1246,50 @@ pub(crate) fn indentation_text(columns: i64, settings: &rustaco_ts_services::for
     };
     let mut out = vec![9u16; tabs.max(0) as usize];
     out.extend(std::iter::repeat_n(32u16, spaces.max(0) as usize));
+    out
+}
+
+/// `name: value`, the value's first line after the name.
+fn property_lines(name: &[u16], mut value: Vec<Line>) -> Vec<Line> {
+    value[0].1 = [name, &units(": "), &value[0].1].concat();
+    value
+}
+
+/// TypeScript puts a space between a function's closing brace and that of the JSX expression it
+/// is in: it formats the node it made with the block's rule, not the expression's.
+fn space_after_blocks(attributes: &[u16]) -> Vec<u16> {
+    let source = join(&[&units("x = <A "), attributes, &units(" />")]);
+    let tree = rustaco_ts_syntax::parser::parse_source_file(
+        "new.tsx",
+        &source,
+        rustaco_ts_syntax::parser::ParseOptions {
+            language_version: Default::default(),
+            script_kind: 0,
+            module_detection: rustaco_ts_syntax::parser::ModuleDetection::Auto { react_jsx: false },
+        },
+    );
+    let mut braces = Vec::new();
+    let mut stack = vec![tree.root];
+    while let Some(node) = stack.pop() {
+        if tree.kind(node) == k::JSX_EXPRESSION {
+            let expression = tree.child(node, F::Expression);
+            let function = expression != 0 && matches!(tree.kind(expression), k::ARROW_FUNCTION | k::FUNCTION_EXPRESSION);
+            if function && tree.kind(tree.child(expression, F::Body)) == k::BLOCK {
+                let end = tree.node(node).end as usize;
+                if source[..end].ends_with(&units("}}")) {
+                    braces.push(end - 1 - "x = <A ".len());
+                }
+            }
+        }
+        tree.for_each_child(node, &mut |child| {
+            stack.push(child);
+            false
+        });
+    }
+    braces.sort_unstable();
+    let mut out = attributes.to_vec();
+    for at in braces.into_iter().rev() {
+        out.insert(at, u16::from(b' '));
+    }
     out
 }

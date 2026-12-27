@@ -430,7 +430,8 @@ const PORTED_FIXES = new Set(['addMissingConst', 'fixNaNEquality', 'extendsInter
   'constructorForDerivedNeedSuperCall', 'fixReturnTypeInAsyncFunction', 'addVoidToPromise', 'jdocTypes', 'addMissingConstraint',
   'fixClassIncorrectlyImplementsInterface', 'fixClassDoesntImplementInheritedAbstractMember',
   'addMissingParam', 'addOptionalParam', 'annotateWithTypeFromJSDoc',
-  'requireInTs', 'convertTypedefToType', 'addOptionalPropertyUndefined']);
+  'requireInTs', 'convertTypedefToType', 'addOptionalPropertyUndefined',
+  'fixMissingAttributes']);
 const unported = new Map();
 
 // Wider sources, checked only when asked for by name: each gap in the port shows as a crash.

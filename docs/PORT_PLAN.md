@@ -1542,14 +1542,15 @@ divergences.
     parameters and annotating from JSDoc (`checker/param_fixes.rs`; a
     function declared in another file and JSDoc type literals are not
     ported), `require` to `import`, a JSDoc typedef to a type and
-    `undefined` on an optional property (`checker/conversion_fixes.rs`).
+    `undefined` on an optional property (`checker/conversion_fixes.rs`), and
+    missing JSX attributes.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 246 of 246
+    `ts-check-run.cjs --feature=codefixes` compares those: 250 of 250
     cases, and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them.
-    Gaps: the other quick fixes (missing JSX attributes, missing members
+    Gaps: the other quick fixes (missing members
     declared in another file, merging inferred JSDoc tags into an
     existing comment, adding imports for inferred types, and the rest of the 72 registrations; of auto-import,
     `export =`, UMD globals, `require`, JSX tags and `paths`/`baseUrl`

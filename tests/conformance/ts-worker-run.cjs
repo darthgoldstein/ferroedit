@@ -123,7 +123,8 @@ const PORTED = ['addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImp
   'constructorForDerivedNeedSuperCall', 'fixReturnTypeInAsyncFunction', 'addVoidToPromise', 'jdocTypes', 'addMissingConstraint',
   'fixClassIncorrectlyImplementsInterface', 'fixClassDoesntImplementInheritedAbstractMember',
   'addMissingParam', 'addOptionalParam', 'annotateWithTypeFromJSDoc',
-  'requireInTs', 'convertTypedefToType', 'addOptionalPropertyUndefined'];
+  'requireInTs', 'convertTypedefToType', 'addOptionalPropertyUndefined',
+  'fixMissingAttributes'];
 for (const c of cases) c.ported = PORTED;
 
 async function main() {

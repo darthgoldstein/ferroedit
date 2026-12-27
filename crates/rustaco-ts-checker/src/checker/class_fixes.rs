@@ -262,7 +262,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `<T>(x: number): string` for a signature.
-    fn signature_header(&mut self, signature: SignatureId, context: Node) -> Vec<u16> {
+    pub(crate) fn signature_header(&mut self, signature: SignatureId, context: Node) -> Vec<u16> {
         let declaration = self.signatures[signature as usize].declaration;
         let type_parameters = self.signatures[signature as usize].type_parameters.clone();
         let mut out = Vec::new();
@@ -281,9 +281,11 @@ impl<'p> Checker<'p> {
             out.extend(generics.join(&units(", ")[..]));
             out.push(u16::from(b'>'));
         }
+        let this_parameter = self.signatures[signature as usize].this_parameter;
         let parameters = self.signatures[signature as usize].parameters.clone();
         let mut printed = Vec::new();
-        for &parameter in parameters.iter() {
+        let this_parameter = (this_parameter != 0).then_some(this_parameter);
+        for parameter in this_parameter.into_iter().chain(parameters.iter().copied()) {
             let declared = self.symbol(parameter).value_declaration;
             let declared = if declared.is_some() && self.kind(declared) == k::PARAMETER { declared } else { Node::NONE };
             let rest = declared.is_some() && self.child(declared, F::DotDotDotToken).is_some();

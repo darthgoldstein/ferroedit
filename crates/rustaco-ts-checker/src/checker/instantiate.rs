@@ -1,6 +1,6 @@
 //! Type mappers and instantiation.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use rustaco_ts_syntax::diagnostics as d;
 use rustaco_ts_syntax::kind as k;
@@ -221,7 +221,7 @@ impl<'p> Checker<'p> {
         }
         let index = self.active_mappers.iter().position(|(m, _)| *m == mapper);
         if index.is_none() {
-            self.active_mappers.push((mapper, HashMap::new()));
+            self.active_mappers.push((mapper, HashMap::default()));
         }
         let key = format!("{t}{}", Self::alias_id(alias_symbol, alias_type_arguments.as_deref()));
         let cache_index = index.unwrap_or(self.active_mappers.len() - 1);
@@ -465,15 +465,16 @@ impl<'p> Checker<'p> {
         let result = self.create_symbol_with(flags, name, cf::INSTANTIATED | check);
         let (declarations, parent, value, name_type) = {
             let s = self.symbol(symbol);
-            (s.declarations.clone(), s.parent, s.value_declaration, s.links.name_type)
+            (s.declarations.clone(), s.parent, s.value_declaration, s.links.as_ref().and_then(|l| l.name_type))
         };
         let r = self.sym(result);
         r.declarations = declarations;
         r.parent = parent;
-        r.links.target = symbol;
-        r.links.mapper = mapper;
         r.value_declaration = value;
-        r.links.name_type = name_type;
+        let links = r.links.get_or_insert_with(Default::default);
+        links.target = symbol;
+        links.mapper = mapper;
+        links.name_type = name_type;
         result
     }
 

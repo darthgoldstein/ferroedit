@@ -77,12 +77,12 @@ impl<'p> Checker<'p> {
                     is_replaceable_by_method: s.is_replaceable_by_method,
                     assignment_declaration_members: s.assignment_declaration_members.iter().map(|&n| node(n)).collect(),
                     merged_into: 0,
-                    links: Box::default(),
+                    links: None,
                 });
             }
             self.symbols.extend(new_symbols);
             for t in file.bound.tables.iter().skip(1) {
-                let mut entries = indexmap::IndexMap::with_capacity(t.entries.len());
+                let mut entries = indexmap::IndexMap::with_capacity_and_hasher(t.entries.len(), Default::default());
                 for &(name, s) in &t.entries {
                     entries.insert(file.atom_map[name as usize], sym(s));
                 }

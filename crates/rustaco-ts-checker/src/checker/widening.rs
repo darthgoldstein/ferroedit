@@ -10,7 +10,7 @@ use super::data::*;
 use super::data::empty_list;
 use crate::generated::flags::symbol_flags as sf;
 use rustaco_ts_syntax::ast::Atom;
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 use super::Checker;
 use crate::generated::flags::{object_flags as of, type_flags as tf, union_reduction};
 
@@ -340,7 +340,7 @@ impl<'p> Checker<'p> {
         }
         // In the order the names first appear, with the last symbol of each.
         let mut order = Vec::new();
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         for t in self.siblings_of_context(context) {
             if self.is_object_literal_type(t) && self.object_flags(t) & of::CONTAINS_SPREAD == 0 {
                 for &property in self.get_properties_of_type(t).iter() {

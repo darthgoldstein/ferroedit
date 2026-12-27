@@ -2,7 +2,7 @@
 //! preferences, so nothing is imported for the user and no entry inserts anything but its name.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_services::cst::Cst;
 use rustaco_ts_syntax::ast::{Atom, NodeId};
@@ -793,7 +793,7 @@ impl<'p> Checker<'p> {
         let closest = self.closest_symbol_declaration(finder, data.context_token, data.location);
         let file = finder.file;
         // Whether a name, once offered, hides later ones.
-        let mut uniques: HashMap<Vec<u16>, bool> = HashMap::new();
+        let mut uniques: HashMap<Vec<u16>, bool> = HashMap::default();
         self.at_this_token = is_this_type_token(finder, data.location);
         for (i, &symbol) in data.symbols.iter().enumerate() {
             let origin = data.origins.get(&i);
@@ -930,7 +930,7 @@ impl<'p> Checker<'p> {
             return all & sf::NAMESPACE != 0;
         }
         if data.type_only {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             return self.can_be_referenced_at_type_location(symbol, &mut seen);
         }
         all & sf::VALUE != 0
@@ -1136,7 +1136,7 @@ impl<'p> Checker<'p> {
         let at = finder.pos(location);
         let source = &self.program.files[file as usize];
         let mut table: Vec<(Vec<u16>, isize)> = Vec::new();
-        let mut index: HashMap<Vec<u16>, usize> = HashMap::new();
+        let mut index: HashMap<Vec<u16>, usize> = HashMap::default();
         name_table(&source.tree, source.tree.root, &mut |text, pos| match index.get(&text) {
             Some(&i) => table[i].1 = -1,
             None => {
@@ -1423,8 +1423,8 @@ impl<'p> Checker<'p> {
                     || self.is_context_type_location(finder, context));
         let mut data = SymbolData {
             symbols: Vec::new(),
-            origins: HashMap::new(),
-            sort: HashMap::new(),
+            origins: HashMap::default(),
+            sort: HashMap::default(),
             kind: Kind::None,
             new_identifier: false,
             location,
@@ -1610,11 +1610,11 @@ impl<'p> Checker<'p> {
                             let declarations = self.symbol(export).declarations.to_vec();
                             self.symbol(export).flags & sf::NAMESPACE != 0 && !declarations.iter().all(|&d| self.parent(d) == parent)
                         } else if right_of_import_equals {
-                            let mut seen = HashSet::new();
+                            let mut seen = HashSet::default();
                             self.can_be_referenced_at_type_location(export, &mut seen)
                                 || self.is_valid_property_access(access_node, name)
                         } else if type_location || data.jsdoc_type {
-                            let mut seen = HashSet::new();
+                            let mut seen = HashSet::default();
                             self.can_be_referenced_at_type_location(export, &mut seen)
                         } else {
                             self.is_valid_property_access(access_node, name)
@@ -2074,8 +2074,8 @@ impl<'p> Checker<'p> {
         if existing.is_empty() {
             return members;
         }
-        let mut spread = HashSet::new();
-        let mut names = HashSet::new();
+        let mut spread = HashSet::default();
+        let mut names = HashSet::default();
         for &member in existing {
             if !matches!(
                 self.kind(member),
@@ -2188,7 +2188,7 @@ impl<'p> Checker<'p> {
         data.kind = Kind::MemberLike;
         data.new_identifier = false;
         let all = self.exports_and_properties_of_module(module);
-        let mut existing = HashSet::new();
+        let mut existing = HashSet::default();
         for element in self.elements(clause, F::Elements) {
             if finder.is_editing(element.id, position) {
                 continue;
@@ -2246,7 +2246,7 @@ impl<'p> Checker<'p> {
         };
         let Some(attributes) = attributes else { return Outcome::Next };
         let attributes = finder.written_node(attributes);
-        let mut existing = HashSet::new();
+        let mut existing = HashSet::default();
         for element in self.elements(attributes, F::Elements) {
             let name = self.name(element);
             let text = self.text_u16(name).to_vec();
@@ -2506,7 +2506,7 @@ impl<'p> Checker<'p> {
         modifiers: u32,
         position: usize,
     ) -> Vec<SymbolId> {
-        let mut existing = HashSet::new();
+        let mut existing = HashSet::default();
         for &member in members {
             if !matches!(self.kind(member), k::PROPERTY_DECLARATION | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR)
                 || finder.is_editing(member.id, position)
@@ -2588,8 +2588,8 @@ impl<'p> Checker<'p> {
         let completions = self.contextual_type_for_service(attributes, 4);
         let properties = self.properties_for_object_expression(attributes_type, completions, attributes);
         let written = self.elements(attributes, F::Properties);
-        let mut seen = HashSet::new();
-        let mut spread = HashSet::new();
+        let mut seen = HashSet::default();
+        let mut spread = HashSet::default();
         for attribute in written {
             if finder.is_editing(attribute.id, position) {
                 continue;

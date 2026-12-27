@@ -73,7 +73,7 @@ mod unused;
 mod widening;
 mod types;
 
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_syntax::ast::{Atom, Atoms};
 use rustaco_ts_syntax::diagnostic::Message;
@@ -144,6 +144,8 @@ pub struct Checker<'p> {
     pub atoms: Atoms,
     pub names: Names,
     pub symbols: Vec<Symbol>,
+    /// What a symbol with no links yet reads as.
+    no_links: Box<SymbolLinks>,
     pub tables: Vec<SymbolTable>,
     /// The first checker symbol and table of each file's binder symbols and tables.
     symbol_base: Vec<u32>,
@@ -288,7 +290,7 @@ pub struct Checker<'p> {
     /// The results of each relation, by the key of the pair.
     pub(crate) relation_caches: [HashMap<String, u32>; 5],
     /// The types made with marker type arguments to measure variances.
-    pub(crate) marker_types: std::collections::HashSet<TypeId>,
+    pub(crate) marker_types: rustaco_ts_syntax::hash::HashSet<TypeId>,
     pub(crate) in_variance_computation: bool,
     /// Whether names are being looked up to suggest one.
     pub(crate) suggesting: bool,
@@ -335,6 +337,7 @@ impl<'p> Checker<'p> {
             atoms,
             names,
             symbols: vec![Symbol::default()],
+            no_links: Box::default(),
             tables: vec![SymbolTable::default()],
             symbol_base: Vec::new(),
             table_base: Vec::new(),
@@ -359,50 +362,50 @@ impl<'p> Checker<'p> {
             unknown_symbol: 0,
             resolving_symbol: 0,
             intrinsics: types::Intrinsics::default(),
-            string_literal_types: HashMap::new(),
-            number_literal_types: HashMap::new(),
-            big_int_literal_types: HashMap::new(),
-            union_types: HashMap::new(),
-            union_of_union_types: HashMap::new(),
-            intersection_types: HashMap::new(),
-            subtype_reductions: HashMap::new(),
-            promised_types: HashMap::new(),
-            enum_literal_types: HashMap::new(),
-            computed_enum_types: HashMap::new(),
-            enum_member_origin: HashMap::new(),
-            enum_relation: HashMap::new(),
-            assertion_expression_types: HashMap::new(),
+            string_literal_types: HashMap::default(),
+            number_literal_types: HashMap::default(),
+            big_int_literal_types: HashMap::default(),
+            union_types: HashMap::default(),
+            union_of_union_types: HashMap::default(),
+            intersection_types: HashMap::default(),
+            subtype_reductions: HashMap::default(),
+            promised_types: HashMap::default(),
+            enum_literal_types: HashMap::default(),
+            computed_enum_types: HashMap::default(),
+            enum_member_origin: HashMap::default(),
+            enum_relation: HashMap::default(),
+            assertion_expression_types: HashMap::default(),
             contextual_binding_patterns: Vec::new(),
             renamed_binding_elements_in_types: Vec::new(),
-            iteration_types_cache: HashMap::new(),
+            iteration_types_cache: HashMap::default(),
             synthetic_flows: Vec::new(),
             synthetic_accesses: Vec::new(),
             suggestion_diagnostics: Vec::new(),
             index_symbol_copies: Default::default(),
             nested_convertible_functions: Default::default(),
             variance_type_parameter: 0,
-            simplified_types: HashMap::new(),
-            instantiation_expression_types: HashMap::new(),
+            simplified_types: HashMap::default(),
+            instantiation_expression_types: HashMap::default(),
             reported_properties: Default::default(),
-            awaited_types: HashMap::new(),
+            awaited_types: HashMap::default(),
             awaited_type_stack: Vec::new(),
             // Context 0 stands for none.
             inference_contexts: vec![inference::InferenceContext::none()],
             inference_context_stack: Vec::new(),
             unknown_signature: 0,
             any_signature: 0,
-            string_mapping_types: HashMap::new(),
-            template_literal_types: HashMap::new(),
-            substitution_types: HashMap::new(),
-            reverse_mapped_cache: HashMap::new(),
-            reverse_homomorphic_mapped: HashMap::new(),
+            string_mapping_types: HashMap::default(),
+            template_literal_types: HashMap::default(),
+            substitution_types: HashMap::default(),
+            reverse_mapped_cache: HashMap::default(),
+            reverse_homomorphic_mapped: HashMap::default(),
             reverse_mapped_source_stack: Vec::new(),
             reverse_mapped_target_stack: Vec::new(),
             reverse_expanding_flags: 0,
-            decorator_context_overrides: HashMap::new(),
+            decorator_context_overrides: HashMap::default(),
             resolving_signature: 0,
             silent_never_signature: 0,
-            node_links: HashMap::new(),
+            node_links: HashMap::default(),
             resolution_targets: Vec::new(),
             resolution_results: Vec::new(),
             resolution_start: 0,
@@ -412,8 +415,8 @@ impl<'p> Checker<'p> {
             total_instantiation_count: 0,
             active_mappers: Vec::new(),
             outofband_variance_marker: Vec::new(),
-            unresolved_symbols: HashMap::new(),
-            error_types: HashMap::new(),
+            unresolved_symbols: HashMap::default(),
+            error_types: HashMap::default(),
             permissive_mapper: 0,
             restrictive_mapper: 0,
             unique_literal_mapper: 0,
@@ -439,27 +442,27 @@ impl<'p> Checker<'p> {
             zero_big_int_type: 0,
             typeof_type: 0,
             global_this_type: 0,
-            deferred_globals: HashMap::new(),
+            deferred_globals: HashMap::default(),
             flow: Default::default(),
             contextual_types: Vec::new(),
-            discriminated_contextual_types: HashMap::new(),
-            jsx_implicit_imports: HashMap::new(),
-            jsx_fragment_types: HashMap::new(),
-            binding_pattern_types: HashMap::new(),
+            discriminated_contextual_types: HashMap::default(),
+            jsx_implicit_imports: HashMap::default(),
+            jsx_fragment_types: HashMap::default(),
+            binding_pattern_types: HashMap::default(),
             widening_contexts: Vec::new(),
-            generic_index_types: HashMap::new(),
-            indexed_access_types: HashMap::new(),
-            undefined_properties: HashMap::new(),
-            array_literal_types: HashMap::new(),
-            regular_object_literal_types: HashMap::new(),
-            tuple_types: HashMap::new(),
+            generic_index_types: HashMap::default(),
+            indexed_access_types: HashMap::default(),
+            undefined_properties: HashMap::default(),
+            array_literal_types: HashMap::default(),
+            regular_object_literal_types: HashMap::default(),
+            tuple_types: HashMap::default(),
             relation_caches: Default::default(),
             marker_types: Default::default(),
             in_variance_computation: false,
             suggesting: false,
             suggestion_count: 0,
-            deferred_nodes: HashMap::new(),
-            potentially_unused: HashMap::new(),
+            deferred_nodes: HashMap::default(),
+            potentially_unused: HashMap::default(),
             potential_weak_map_set_collisions: Vec::new(),
             potential_reflect_collisions: Vec::new(),
             diagnostics: Vec::new(),
@@ -520,11 +523,11 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn links(&self, s: SymbolId) -> &SymbolLinks {
-        &self.symbols[s as usize].links
+        self.symbols[s as usize].links.as_deref().unwrap_or(&self.no_links)
     }
 
     pub(crate) fn links_mut(&mut self, s: SymbolId) -> &mut SymbolLinks {
-        &mut self.symbols[s as usize].links
+        self.symbols[s as usize].links.get_or_insert_with(Default::default)
     }
 
     pub(crate) fn ty(&self, t: TypeId) -> &Type {

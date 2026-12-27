@@ -1,7 +1,7 @@
 //! The semantic diagnostics of a file: the program's steps around the checker, and the checker's
 //! walk over statements and declarations.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use rustaco_ts_syntax::ast::flags as node_flags;
 use rustaco_ts_syntax::diagnostic::{Diagnostic as SyntaxDiagnostic, Message};
@@ -990,7 +990,7 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_type_nodes_cache(&self) -> HashMap<Node, TypeId> {
-        HashMap::new()
+        HashMap::default()
     }
 
     fn check_type_alias_declaration(&mut self, node: Node) {

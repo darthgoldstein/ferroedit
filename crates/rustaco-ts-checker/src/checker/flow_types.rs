@@ -1,7 +1,7 @@
 //! `getFlowTypeOfReference`: the type a reference has where it stands, after the assignments and
 //! tests that lead there.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use rustaco_ts_binder::{flow as ff, FlowData, FlowId};
 use rustaco_ts_syntax::kind as k;

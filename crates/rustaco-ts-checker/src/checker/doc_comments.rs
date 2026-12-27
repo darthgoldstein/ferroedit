@@ -1,7 +1,7 @@
 //! What hover shows of doc comments: `getJsDocCommentsFromDeclarations`,
 //! `getJsDocTagsFromDeclarations` and their inheritance from base types.
 
-use std::collections::HashSet;
+use rustaco_ts_syntax::hash::HashSet;
 
 use rustaco_ts_syntax::kind as k;
 use rustaco_ts_syntax::schema::F;
@@ -136,7 +136,7 @@ impl<'p> Checker<'p> {
 
     fn comments_of_declarations(&mut self, declarations: &[Node]) -> Vec<u16> {
         let mut all: Vec<Parts> = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for &declaration in declarations {
             if !seen.insert(declaration) {
                 continue;
@@ -256,7 +256,7 @@ impl<'p> Checker<'p> {
 
     fn tags_of_declarations(&mut self, declarations: &[Node]) -> Vec<Tag> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for &declaration in declarations {
             if !seen.insert(declaration) {
                 continue;
@@ -321,7 +321,7 @@ impl<'p> Checker<'p> {
     fn documentation_of(&mut self, declarations: &[Node], depth: u32) -> Vec<u16> {
         let mut doc = self.comments_of_declarations(declarations);
         if depth < 16 && (doc.is_empty() || declarations.iter().any(|&d| self.has_inherit_doc_tag(d))) {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             for &declaration in declarations {
                 let Some(symbol) = self.base_members(declaration) else { continue };
                 if !seen.insert(symbol) {
@@ -347,7 +347,7 @@ impl<'p> Checker<'p> {
     fn jsdoc_tags_of(&mut self, declarations: &[Node], depth: u32) -> Vec<Tag> {
         let mut tags = self.tags_of_declarations(declarations);
         if depth < 16 && (tags.is_empty() || declarations.iter().any(|&d| self.has_inherit_doc_tag(d))) {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             for &declaration in declarations {
                 let Some(symbol) = self.base_members(declaration) else { continue };
                 if !seen.insert(symbol) {

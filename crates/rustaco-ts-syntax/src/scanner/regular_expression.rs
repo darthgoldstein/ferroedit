@@ -2,7 +2,7 @@
 //! regular expression literal, which the checker reports as grammar errors. Annex B is on, as
 //! TypeScript has it.
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use super::*;
 use crate::chars::{char_size, code_point_at, is_ascii_letter, is_identifier_part, is_word_character};
@@ -147,7 +147,7 @@ impl<'a> Scanner<'a> {
             group_name_references: Vec::new(),
             decimal_escapes: Vec::new(),
             scope_stack: Vec::new(),
-            top_scope: HashSet::new(),
+            top_scope: HashSet::default(),
             s: self,
         }
         .run();

@@ -12,7 +12,7 @@ mod reuse;
 mod statements;
 mod types;
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use crate::ast::{FORCED_MODULE, bits, flags, NodeId, NodeList, Tree, LIST_BIT};
 use crate::chars;
@@ -146,12 +146,12 @@ impl<'a> Parser<'a> {
             module_detection: ModuleDetection::Syntax,
             module_extension: false,
             language_version,
-            not_parenthesized_arrow: HashSet::new(),
+            not_parenthesized_arrow: HashSet::default(),
             has_deprecated_tag: false,
             doc_tags: Vec::new(),
             top_level: true,
             cursor: None,
-            intersecting: HashSet::new(),
+            intersecting: HashSet::default(),
         }
     }
 

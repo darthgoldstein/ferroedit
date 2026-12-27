@@ -6,7 +6,7 @@ use rustaco_ts_syntax::diagnostics as d;
 use rustaco_ts_syntax::kind as k;
 use rustaco_ts_syntax::schema::F;
 use rustaco_ts_syntax::utilities as u;
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use super::data::*;
 use super::declared::utf16;
@@ -282,9 +282,9 @@ impl<'p> Checker<'p> {
     // Names.
 
     fn check_class_for_duplicate_declarations(&mut self, node: Node) {
-        let mut instance: HashMap<Atom, u32> = HashMap::new();
-        let mut statics: HashMap<Atom, u32> = HashMap::new();
-        let mut privates: HashMap<Atom, u32> = HashMap::new();
+        let mut instance: HashMap<Atom, u32> = HashMap::default();
+        let mut statics: HashMap<Atom, u32> = HashMap::default();
+        let mut privates: HashMap<Atom, u32> = HashMap::default();
         for member in self.elements(node, F::Members) {
             if self.kind(member) == k::CONSTRUCTOR {
                 for parameter in self.elements(member, F::Parameters) {
@@ -976,7 +976,7 @@ impl<'p> Checker<'p> {
         if base_types.len() < 2 {
             return true;
         }
-        let mut seen: HashMap<Atom, (SymbolId, TypeId)> = HashMap::new();
+        let mut seen: HashMap<Atom, (SymbolId, TypeId)> = HashMap::default();
         self.resolve_declared_members(t);
         let declared: Vec<SymbolId> = self.object(t).declared.as_ref().map(|d| d.properties.to_vec()).unwrap_or_default();
         for property in declared {

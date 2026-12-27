@@ -1,7 +1,7 @@
 //! Type relations: identity, subtyping, assignability and comparability, with the elaboration of
 //! why a relation fails (`checkTypeRelatedTo` and what it calls).
 
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_syntax::ast::Atom;
 use rustaco_ts_syntax::diagnostic::Message;
@@ -689,7 +689,7 @@ impl<'p> Checker<'p> {
             error_info: None,
             related_info: Vec::new(),
             maybe_keys: Vec::new(),
-            maybe_keys_set: HashSet::new(),
+            maybe_keys_set: HashSet::default(),
             source_stack: Vec::new(),
             target_stack: Vec::new(),
             expanding_flags: 0,
@@ -2779,7 +2779,7 @@ impl<'p> Checker<'p> {
             }
         }
         let mut discriminant_types = Vec::new();
-        let mut excluded = HashSet::new();
+        let mut excluded = HashSet::default();
         for &property in &filtered {
             let t = self.get_non_missing_type_of_symbol(property);
             discriminant_types.push(if self.flags(t) & tf::UNION != 0 { self.types_of(t) } else { vec![t] });

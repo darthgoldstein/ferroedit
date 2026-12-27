@@ -19,6 +19,7 @@ mod generated {
     pub mod schema;
     pub mod unicode;
 }
+pub mod hash;
 pub mod parser;
 mod pragmas;
 pub mod scanner;

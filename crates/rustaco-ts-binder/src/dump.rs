@@ -4,7 +4,7 @@
 //! Nodes are numbered in preorder (a node's JSDoc before its children), symbols and flow nodes in
 //! the order they are first referred to, so that the two sides agree on the numbers.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 use std::fmt::Write;
 
 use rustaco_ts_syntax::ast::{Atom, NodeId, Tree};
@@ -146,11 +146,11 @@ pub fn dump(tree: &Tree, bound: &Bound) -> String {
         tree,
         bound,
         order: Vec::new(),
-        index: HashMap::new(),
+        index: HashMap::default(),
         symbols: Vec::new(),
-        symbol_index: HashMap::new(),
+        symbol_index: HashMap::default(),
         flows: Vec::new(),
-        flow_index: HashMap::new(),
+        flow_index: HashMap::default(),
     };
     d.number_nodes();
     let mut out = String::from("{\"nodes\":");

@@ -1,6 +1,6 @@
 //! Completions inside a string: the literals, properties and module names it could be.
 
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_syntax::ast::NodeId;
 use rustaco_ts_syntax::chars;
@@ -66,7 +66,7 @@ impl<'p> Checker<'p> {
     fn property_entries(&mut self, finder: &mut Finder, symbols: Vec<SymbolId>, replacement: Option<(u32, u32)>) -> Vec<Entry> {
         let file = finder.file;
         let location = finder.node(finder.tree.root);
-        let mut uniques: HashMap<Vec<u16>, bool> = HashMap::new();
+        let mut uniques: HashMap<Vec<u16>, bool> = HashMap::default();
         let mut entries = Vec::new();
         for symbol in symbols {
             let Some(name) = self.string_property_name(symbol) else { continue };
@@ -208,7 +208,7 @@ impl<'p> Checker<'p> {
             return None;
         }
         let exports = self.exports_and_properties_of_module(module);
-        let mut existing = HashSet::new();
+        let mut existing = HashSet::default();
         for element in self.elements(bindings, F::Elements) {
             let mut name = self.child(element, F::PropertyName);
             if name.is_none() {
@@ -261,7 +261,7 @@ impl<'p> Checker<'p> {
                     return None;
                 }
                 let constraint = self.type_argument_constraint(argument);
-                let mut uniques = HashSet::new();
+                let mut uniques = HashSet::default();
                 let mut values = Vec::new();
                 self.string_literal_values(constraint, &mut uniques, &mut values);
                 Some(Found::Values(values))
@@ -278,7 +278,7 @@ impl<'p> Checker<'p> {
             k::UNION_TYPE => {
                 let outer = self.walk_up_parentheses(self.parent(grand_parent));
                 let found = self.unionable_literal_completions(finder, literal, outer, position)?;
-                let mut used: HashSet<Vec<u16>> = HashSet::new();
+                let mut used: HashSet<Vec<u16>> = HashSet::default();
                 for member in self.elements(grand_parent, F::Types) {
                     if member != literal && self.kind(member) == k::LITERAL_TYPE {
                         let written = self.child(member, F::Literal);
@@ -306,7 +306,7 @@ impl<'p> Checker<'p> {
 
     fn contextual_literal_completions(&mut self, node: Node, flags: u32) -> Option<Found> {
         let contextual = self.contextual_type_from_parent(node, flags);
-        let mut uniques = HashSet::new();
+        let mut uniques = HashSet::default();
         let mut values = Vec::new();
         self.string_literal_values(contextual, &mut uniques, &mut values);
         (!values.is_empty()).then_some(Found::Values(values))
@@ -357,7 +357,7 @@ impl<'p> Checker<'p> {
                 editing = self.parent(editing);
             }
         }
-        let mut uniques = HashSet::new();
+        let mut uniques = HashSet::default();
         let mut values = Vec::new();
         for candidate in self.candidate_signatures_for_literal_completions(call, editing) {
             if !self.has_rest_parameter_flag(candidate) && count > self.signatures[candidate as usize].parameters.len() {
@@ -405,7 +405,7 @@ impl<'p> Checker<'p> {
         let fragment_span = (!tail.is_empty() && !chars::is_identifier_text(tail, self.program.options.emit_script_target()))
             .then(|| span(start + offset, tail.len()));
         let whole_span = (!value.is_empty()).then(|| span(start, value.len()));
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut names = Vec::new();
         for module in self.ambient_modules() {
             let quoted_name = self.atoms.get(self.symbol(module).name).to_vec();

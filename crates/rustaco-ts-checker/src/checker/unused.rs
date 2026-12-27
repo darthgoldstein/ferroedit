@@ -87,7 +87,7 @@ impl<'p> Checker<'p> {
     }
 
     fn referenced_meanings(&self, symbol: SymbolId) -> u32 {
-        let links = &self.symbol(symbol).links;
+        let links = self.links(symbol);
         if links.is_referenced {
             !0
         } else {

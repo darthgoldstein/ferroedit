@@ -1,7 +1,7 @@
 //! The files of a compilation: which ones there are, in what order, parsed and bound. A port of
 //! the parts of `createProgram` a language service in the browser reaches.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 use std::rc::Rc;
 
 use rustaco_ts_binder::{bind_source_file, BindOptions, Bound};
@@ -41,6 +41,7 @@ struct Parsed {
     module_augmentations: Vec<NodeId>,
     ambient_module_names: Vec<Vec<u16>>,
     synthetic_references: HashMap<(NodeId, NodeId), NodeId>,
+    atom_map: Rc<Vec<Atom>>,
 }
 
 /// Parsed files kept between programs, so that an edit reparses only what it changed.
@@ -49,6 +50,8 @@ pub struct ParseCache {
     /// The options the entries were parsed with.
     options: String,
     files: HashMap<String, Parsed>,
+    /// The atoms of every program so far.
+    atoms: Atoms,
 }
 
 pub struct SourceFile {
@@ -57,7 +60,7 @@ pub struct SourceFile {
     pub tree: Rc<Tree>,
     pub bound: Rc<Bound>,
     /// The program's atom for each of the tree's atoms.
-    pub atom_map: Vec<Atom>,
+    pub atom_map: Rc<Vec<Atom>>,
     pub is_default_lib: bool,
     /// The module specifiers (string literals) and the module augmentation names.
     pub imports: Vec<NodeId>,
@@ -204,7 +207,6 @@ struct Builder<'a> {
     by_name: HashMap<String, Option<usize>>,
     default_libs: Vec<usize>,
     others: Vec<usize>,
-    atoms: Atoms,
     skip_default_lib: bool,
     cache: &'a mut ParseCache,
 }
@@ -409,7 +411,7 @@ impl Builder<'_> {
                 }
             }
         }
-        let mut resolved_imports = HashMap::new();
+        let mut resolved_imports = HashMap::default();
         for (i, name) in module_names.iter().enumerate() {
             let Some(resolved) = self.resolve_module(name, file_name) else { continue };
             let lower = resolved.to_ascii_lowercase();
@@ -511,18 +513,17 @@ impl Builder<'_> {
         let parsed = match self.cache.files.get(file_name) {
             Some(parsed) if *parsed.text == text => parsed.clone(),
             _ => {
-                let parsed = self.parse(file_name, text);
+                let mut parsed = self.parse(file_name, text);
+                let mut atom_map = vec![0];
+                while let Some(text) = parsed.tree.atoms.try_get(atom_map.len() as Atom) {
+                    atom_map.push(self.cache.atoms.intern(text));
+                }
+                parsed.atom_map = Rc::new(atom_map);
                 self.cache.files.insert(file_name.to_string(), parsed.clone());
                 parsed
             }
         };
-        let Parsed { text, tree, bound, imports, module_augmentations, ambient_module_names, synthetic_references } = parsed;
-        let mut atom_map = vec![0];
-        let mut atom = 1;
-        while let Some(text) = tree.atoms.try_get(atom) {
-            atom_map.push(self.atoms.intern(text));
-            atom += 1;
-        }
+        let Parsed { text, tree, bound, imports, module_augmentations, ambient_module_names, synthetic_references, atom_map } = parsed;
         SourceFile {
             file_name: file_name.to_string(),
             text,
@@ -533,7 +534,7 @@ impl Builder<'_> {
             imports,
             module_augmentations,
             ambient_module_names,
-            resolved_imports: HashMap::new(),
+            resolved_imports: HashMap::default(),
             checker_reference_files: Vec::new(),
             synthetic_references,
             reference_errors: Vec::new(),
@@ -566,6 +567,7 @@ impl Builder<'_> {
         let bound = bind_source_file(&mut tree, &text, file_name, bind_options);
         let (imports, module_augmentations, ambient_module_names) = module_references(&mut tree, &bound, self.options);
         Parsed {
+            atom_map: Rc::default(),
             text: Rc::new(text),
             tree: Rc::new(tree),
             bound: Rc::new(bound),
@@ -732,6 +734,7 @@ impl Program {
         let key = format!("{options:?}");
         if cache.options != key {
             cache.files.clear();
+            cache.atoms = Atoms::default();
             cache.options = key;
         }
         let has = |name: &str| host.read(name).is_some();
@@ -741,10 +744,9 @@ impl Program {
             options: &options,
             default_lib_path: directory_path(&default_lib).to_string(),
             files: Vec::new(),
-            by_name: HashMap::new(),
+            by_name: HashMap::default(),
             default_libs: Vec::new(),
             others: Vec::new(),
-            atoms: Atoms::default(),
             skip_default_lib: false,
             cache,
         };
@@ -761,7 +763,7 @@ impl Program {
                 }
             }
         }
-        let Builder { files, by_name, mut default_libs, others, atoms, .. } = builder;
+        let Builder { files, by_name, mut default_libs, others, cache, .. } = builder;
         let mut files: Vec<Option<SourceFile>> = files;
         default_libs.sort_by_key(|&i| lib_priority(&files[i].as_ref().unwrap().file_name));
         let order: Vec<usize> = default_libs.into_iter().chain(others).collect();
@@ -776,6 +778,8 @@ impl Program {
             }
         }
         let by_name = by_name.into_iter().filter_map(|(k, v)| v.map(|v| (k, new_index[v]))).collect();
+        cache.atoms.freeze();
+        let atoms = cache.atoms.clone();
         Program { options, files: sorted, atoms, by_name }
     }
 
@@ -788,7 +792,7 @@ impl Program {
 /// property. The tree is not changed once checking starts, so the nodes are made here. Nothing
 /// reaches them from the root.
 fn synthesize_property_references(tree: &mut Tree) -> HashMap<(NodeId, NodeId), NodeId> {
-    let mut references = HashMap::new();
+    let mut references = HashMap::default();
     if tree.is_declaration_file {
         return references;
     }

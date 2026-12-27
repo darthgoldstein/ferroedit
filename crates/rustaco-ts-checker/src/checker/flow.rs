@@ -1,6 +1,6 @@
 //! Control flow: whether code can run, and the signatures that narrow or end it.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use rustaco_ts_binder::{flow as ff, FlowData, FlowId};
 use rustaco_ts_syntax::ast::Atom;

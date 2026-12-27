@@ -1,7 +1,7 @@
 //! Type argument inference: inference contexts, their mappers and `inferTypes`.
 
 use rustaco_ts_syntax::ast::Atom;
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use super::data::*;
 use rustaco_ts_syntax::schema::F;
@@ -780,7 +780,7 @@ impl<'p> Checker<'p> {
             bivariant: false,
             propagation_type: 0,
             inference_priority: MAX_PRIORITY,
-            visited: HashMap::new(),
+            visited: HashMap::default(),
             source_stack: Vec::new(),
             target_stack: Vec::new(),
             expanding_flags: 0,

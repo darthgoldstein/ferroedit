@@ -1,7 +1,7 @@
 //! Conditional types.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 use std::rc::Rc;
 
 use rustaco_ts_syntax::diagnostics as d;
@@ -91,7 +91,7 @@ impl<'p> Checker<'p> {
             is_distributive: self.flags(check_type) & tf::TYPE_PARAMETER != 0,
             infer_type_parameters,
             outer_type_parameters: outer_type_parameters.clone(),
-            instantiations: RefCell::new(HashMap::new()),
+            instantiations: RefCell::new(HashMap::default()),
             alias_symbol,
             alias_type_arguments,
         });

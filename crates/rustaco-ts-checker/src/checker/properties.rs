@@ -1,7 +1,7 @@
 //! Properties and index signatures of types: the properties of unions and intersections, the
 //! reduction of impossible intersections, discriminants and missing properties.
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use rustaco_ts_syntax::ast::Atom;
 use rustaco_ts_syntax::diagnostics as d;
@@ -957,7 +957,7 @@ impl<'p> Checker<'p> {
     }
 
     fn map_types_by_key_property(&mut self, types: &[TypeId], name: Atom) -> Option<HashMap<TypeId, TypeId>> {
-        let mut map: HashMap<TypeId, TypeId> = HashMap::new();
+        let mut map: HashMap<TypeId, TypeId> = HashMap::default();
         let mut count = 0;
         let unknown = self.intrinsics.unknown;
         for &t in types {

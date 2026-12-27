@@ -1,7 +1,7 @@
 //! `getReferencesAtPosition`, `findRenameLocations`, `getRenameInfo` and the semantic half of
 //! `getDocumentHighlights`: `findAllReferences.ts`, `importTracker.ts` and `rename.ts`.
 
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_services::cst::Cst;
 use rustaco_ts_syntax::chars;
@@ -665,9 +665,9 @@ impl<'p> Checker<'p> {
             meaning: meaning::ALL,
             special: Special::None,
             groups: Vec::new(),
-            by_symbol: HashMap::new(),
-            searched: HashSet::new(),
-            seen_re_export: HashSet::new(),
+            by_symbol: HashMap::default(),
+            searched: HashSet::default(),
+            seen_re_export: HashSet::default(),
             direct_imports: None,
         };
         if self.atoms.get(self.symbol(symbol).name) == utf16("export=").as_slice() {
@@ -1748,7 +1748,7 @@ impl<'p> Checker<'p> {
             let parent = self.symbol(root).parent;
             if parent != 0 && self.symbol(parent).flags & (sf::CLASS | sf::INTERFACE) != 0 {
                 let name = self.symbol(root).name;
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 if let Some(result) = self.from_base_types(parent, name, symbol, root, &mut seen, callback) {
                     return Some(result);
                 }
@@ -2036,7 +2036,7 @@ impl<'p> Checker<'p> {
 
     fn direct_imports(&mut self, module: SymbolId, state: &mut State) -> Vec<Node> {
         if state.direct_imports.is_none() {
-            let mut map: HashMap<SymbolId, Vec<Node>> = HashMap::new();
+            let mut map: HashMap<SymbolId, Vec<Node>> = HashMap::default();
             for file in state.files.clone() {
                 for (declaration, specifier) in self.imports_of_file(file) {
                     let symbol = self.get_symbol_at_location(specifier);
@@ -2068,7 +2068,7 @@ impl<'p> Checker<'p> {
         let global = self.symbol(info.module).global_exports != 0;
         let mut direct = Vec::new();
         let mut indirect: Vec<Node> = Vec::new();
-        let mut seen_direct = HashSet::new();
+        let mut seen_direct = HashSet::default();
         self.handle_direct_imports(info.module, info, global, state, &mut seen_direct, &mut direct, &mut indirect);
         let users = if global {
             state.files.clone()

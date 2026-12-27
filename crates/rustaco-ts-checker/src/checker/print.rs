@@ -2,7 +2,7 @@
 //! keeping how tightly each piece binds so that the parentheses come out where the printer puts
 //! them, and truncates as the node builder does.
 
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_syntax::chars::{is_identifier_start, is_identifier_text};
 use rustaco_ts_syntax::kind as k;
@@ -214,8 +214,8 @@ impl<'p> Checker<'p> {
             flags: format | if no_truncation { flags::NO_TRUNCATION } else { 0 },
             length: 0,
             truncating: false,
-            visited: HashSet::new(),
-            depth: HashMap::new(),
+            visited: HashSet::default(),
+            depth: HashMap::default(),
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing,
@@ -267,8 +267,8 @@ impl<'p> Checker<'p> {
             flags: tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE,
             length: 0,
             truncating: false,
-            visited: HashSet::new(),
-            depth: HashMap::new(),
+            visited: HashSet::default(),
+            depth: HashMap::default(),
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing,
@@ -450,8 +450,8 @@ impl<'p> Checker<'p> {
             flags: tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE | tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE,
             length: 0,
             truncating: false,
-            visited: HashSet::new(),
-            depth: HashMap::new(),
+            visited: HashSet::default(),
+            depth: HashMap::default(),
             infer_parameters: Vec::new(),
             mapper: 0,
             enclosing: Node::NONE,

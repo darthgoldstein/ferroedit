@@ -2,7 +2,7 @@
 //! order TypeScript creates them in (a type's index is its `id`, which orders the constituents of
 //! unions).
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -50,7 +50,7 @@ pub fn empty_list<T>() -> List<T> {
 
 #[derive(Clone, Debug, Default)]
 pub struct SymbolTable {
-    pub entries: IndexMap<Atom, SymbolId>,
+    pub entries: IndexMap<Atom, SymbolId, rustaco_ts_syntax::hash::FxBuild>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -70,7 +70,8 @@ pub struct Symbol {
     pub assignment_declaration_members: Vec<Node>,
     /// `symbol.mergeId`'s target, or 0.
     pub merged_into: SymbolId,
-    pub links: Box<SymbolLinks>,
+    /// Made when the checker first writes one.
+    pub links: Option<Box<SymbolLinks>>,
 }
 
 #[derive(Clone, Debug, Default)]

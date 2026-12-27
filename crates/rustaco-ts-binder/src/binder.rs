@@ -1,6 +1,6 @@
 //! `binder.ts`, function by function.
 
-use std::collections::{HashMap, HashSet};
+use rustaco_ts_syntax::hash::{HashMap, HashSet};
 
 use rustaco_ts_syntax::ast::{bits, flags, Atom, NodeId, Tree};
 use rustaco_ts_syntax::diagnostic::{Diagnostic, Message};
@@ -127,8 +127,8 @@ pub fn bind_source_file(tree: &mut Tree, text: &[u16], file_name: &str, options:
         emit_flags: 0,
         in_strict_mode,
         in_assignment_pattern: false,
-        classifiable: HashSet::new(),
-        module_instance_states: HashMap::new(),
+        classifiable: HashSet::default(),
+        module_instance_states: HashMap::default(),
     };
     binder.bind(root);
     // TypeScript records the count here, before the typedefs and imports of JSDoc are bound.
@@ -141,7 +141,7 @@ pub fn bind_source_file(tree: &mut Tree, text: &[u16], file_name: &str, options:
 
 /// `getModuleInstanceState` of a module declaration.
 pub fn module_instance_state(tree: &Tree, node: NodeId) -> u8 {
-    instance_state_of_module(tree, node, &mut HashMap::new())
+    instance_state_of_module(tree, node, &mut HashMap::default())
 }
 
 fn instance_state_of_module(tree: &Tree, node: NodeId, visited: &mut HashMap<NodeId, Option<u8>>) -> u8 {

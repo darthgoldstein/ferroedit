@@ -1,7 +1,9 @@
 //! The syntax tree: one arena of nodes per source file. A node's children are its TypeScript child
 //! properties ([`F`]), in the slots that `forEachChild` visits.
 
-use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::hash::HashMap;
 
 use crate::diagnostic::Diagnostic;
 use crate::kind as k;
@@ -93,27 +95,59 @@ pub struct NodeList {
 /// An interned UTF-16 string. 0 is `undefined`.
 pub type Atom = u32;
 
+/// The strings of the atoms from one number on.
+#[derive(Clone, Debug, Default)]
+struct AtomLayer {
+    strings: Vec<Arc<[u16]>>,
+    ids: HashMap<Arc<[u16]>, Atom>,
+}
+
+/// An interner. [`Atoms::freeze`] puts what it holds in a layer that clones share, so that a
+/// copy of a large table costs nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Atoms {
-    strings: Vec<Box<[u16]>>,
-    ids: HashMap<Box<[u16]>, Atom>,
+    base: Arc<AtomLayer>,
+    own: AtomLayer,
 }
 
 impl Atoms {
     pub fn intern(&mut self, text: &[u16]) -> Atom {
-        if let Some(&id) = self.ids.get(text) {
+        if let Some(id) = self.find(text) {
             return id;
         }
-        self.strings.push(text.into());
-        let id = self.strings.len() as Atom;
-        self.ids.insert(text.into(), id);
+        let text: Arc<[u16]> = text.into();
+        self.own.strings.push(text.clone());
+        let id = self.len() as Atom;
+        self.own.ids.insert(text, id);
         id
+    }
+
+    /// Moves the atoms interned so far into the shared layer. A clone taken before keeps what
+    /// it had.
+    pub fn freeze(&mut self) {
+        if self.own.strings.is_empty() {
+            return;
+        }
+        let own = std::mem::take(&mut self.own);
+        if self.base.strings.is_empty() {
+            self.base = Arc::new(own);
+        } else {
+            let base = Arc::make_mut(&mut self.base);
+            base.strings.extend(own.strings);
+            base.ids.extend(own.ids);
+        }
+    }
+
+    fn string(&self, index: usize) -> Option<&[u16]> {
+        let shared = self.base.strings.len();
+        let string = if index < shared { self.base.strings.get(index) } else { self.own.strings.get(index - shared) };
+        string.map(|s| &s[..])
     }
 
     pub fn get(&self, atom: Atom) -> &[u16] {
         match atom {
             0 => &[],
-            n => &self.strings[n as usize - 1],
+            n => self.string(n as usize - 1).expect("an interned atom"),
         }
     }
 
@@ -121,21 +155,21 @@ impl Atoms {
     pub fn try_get(&self, atom: Atom) -> Option<&[u16]> {
         match atom {
             0 => Some(&[]),
-            n => self.strings.get(n as usize - 1).map(|s| &s[..]),
+            n => self.string(n as usize - 1),
         }
     }
 
     pub fn len(&self) -> usize {
-        self.strings.len()
+        self.base.strings.len() + self.own.strings.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.strings.is_empty()
+        self.len() == 0
     }
 
     /// The atom of an interned string.
     pub fn find(&self, text: &[u16]) -> Option<Atom> {
-        self.ids.get(text).copied()
+        self.base.ids.get(text).or_else(|| self.own.ids.get(text)).copied()
     }
 }
 

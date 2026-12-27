@@ -1508,13 +1508,14 @@ divergences.
     `MonacoEnvironment.getWorkerUrl`; the pinned worker is still the
     default. `ts-worker-run.cjs` compares the two through Monaco's
     worker API: 1,716 of 1,716 answers match. Median times there:
-    first syntactic diagnostics 2.3ms against 296ms; first semantic
-    diagnostics 190ms against 1.8ms (the Rust worker builds the program
+    first syntactic diagnostics 6ms against 328ms; first semantic
+    diagnostics 182ms against 1ms (the Rust worker builds the program
     then, the pinned one at the syntactic request); after an edit to a
-    600-line file, completions 34ms against 7ms and semantic
-    diagnostics 35ms against 28ms. The Rust service rebuilds the
-    program and checker on every change and reuses only unchanged
-    parses; that is the known performance gap here.
+    600-line file, completions 22ms against 8ms and semantic
+    diagnostics 23ms against 33ms. The Rust service makes a new
+    checker on every change and reuses unchanged parses, bindings and
+    interned names; copying the library symbols and merging globals is
+    what is left of the edit cost.
     Quick fixes (2026-12-27): `checker/code_fixes.rs` answers
     spelling, unused declarations, missing `const`, missing `this.`,
     unreachable code, unused labels, missing call parentheses, `NaN`

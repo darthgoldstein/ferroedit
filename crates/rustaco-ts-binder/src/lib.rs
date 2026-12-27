@@ -9,7 +9,7 @@
 mod binder;
 pub mod dump;
 
-use std::collections::HashMap;
+use rustaco_ts_syntax::hash::HashMap;
 
 use rustaco_ts_syntax::ast::{Atom, NodeId, Tree};
 use rustaco_ts_syntax::diagnostic::Diagnostic;

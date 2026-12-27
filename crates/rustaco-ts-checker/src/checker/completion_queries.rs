@@ -20,7 +20,7 @@ impl<'p> Checker<'p> {
         if self.tree(location).flags(location.id) & IN_WITH_STATEMENT != 0 {
             return found;
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = rustaco_ts_syntax::hash::HashSet::default();
         let mut static_member = false;
         let mut location = location;
         while location.is_some() {
@@ -80,13 +80,13 @@ impl<'p> Checker<'p> {
         found
     }
 
-    fn copy_symbol(&mut self, symbol: SymbolId, meaning: u32, seen: &mut std::collections::HashSet<Atom>, found: &mut Vec<SymbolId>) {
+    fn copy_symbol(&mut self, symbol: SymbolId, meaning: u32, seen: &mut rustaco_ts_syntax::hash::HashSet<Atom>, found: &mut Vec<SymbolId>) {
         if symbol != 0 && self.combined_local_and_export_flags(symbol) & meaning != 0 && seen.insert(self.symbol(symbol).name) {
             found.push(symbol);
         }
     }
 
-    fn copy_table(&mut self, table: TableId, meaning: u32, seen: &mut std::collections::HashSet<Atom>, found: &mut Vec<SymbolId>) {
+    fn copy_table(&mut self, table: TableId, meaning: u32, seen: &mut rustaco_ts_syntax::hash::HashSet<Atom>, found: &mut Vec<SymbolId>) {
         if meaning != 0 {
             for symbol in self.table_symbols(table) {
                 self.copy_symbol(symbol, meaning, seen, found);
@@ -110,7 +110,7 @@ impl<'p> Checker<'p> {
             0
         };
         if function != 0 {
-            let mut names: std::collections::HashSet<Atom> = properties.iter().map(|&p| self.symbol(p).name).collect();
+            let mut names: rustaco_ts_syntax::hash::HashSet<Atom> = properties.iter().map(|&p| self.symbol(p).name).collect();
             for property in self.get_properties_of_type(function).to_vec() {
                 if names.insert(self.symbol(property).name) {
                     properties.push(property);
@@ -127,7 +127,7 @@ impl<'p> Checker<'p> {
         if self.flags(union) & tf::UNION == 0 {
             return self.augmented_properties_of_type(union);
         }
-        let mut names = std::collections::HashSet::new();
+        let mut names = rustaco_ts_syntax::hash::HashSet::default();
         let mut properties = Vec::new();
         for &member in types {
             for property in self.augmented_properties_of_type(member) {
@@ -373,7 +373,7 @@ impl<'p> Checker<'p> {
         self.resolve_signature_for_candidates(call, 0);
         self.candidates_wanted = Node::NONE;
         let mut found = std::mem::take(&mut self.candidates_found);
-        let mut unique = std::collections::HashSet::new();
+        let mut unique = rustaco_ts_syntax::hash::HashSet::default();
         found.retain(|&s| unique.insert(s));
         found
     }

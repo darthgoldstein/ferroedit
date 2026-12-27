@@ -159,7 +159,8 @@ async function runSide(browser, port, side) {
     await page.mouse.move(left + 200, top + 380);
     await page.waitForFunction(() => {
       const sel = window.__ed.getSelection();
-      return sel && sel.positionLineNumber === 100;
+      // The last line's end: a line selection reaches (100, 1) a scroll step before it gets there.
+      return sel && sel.positionLineNumber === 100 && sel.positionColumn > 1;
     }, null, { timeout: 10000 });
     await page.mouse.up();
     await page.waitForTimeout(100);

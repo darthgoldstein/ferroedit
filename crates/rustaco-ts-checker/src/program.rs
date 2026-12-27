@@ -73,6 +73,8 @@ pub struct SourceFile {
     pub resolutions: HashMap<String, Resolved>,
     /// 99 for an ECMAScript module by Node's rules, 1 for CommonJS, 0 where they say nothing.
     pub implied_format: u32,
+    /// The directory of the nearest `package.json`, and whether it says a `type`.
+    pub package_scope: Option<(String, bool)>,
     pub checker_reference_files: Vec<String>,
     /// The errors of the program's steps at this file's reference directives.
     pub reference_errors: Vec<Diagnostic>,
@@ -173,6 +175,22 @@ fn implied_format(file_name: &str, node_kinds: bool, read: &dyn Fn(&str) -> Opti
         let parent = directory_path(&current).to_string();
         if parent == current || parent.is_empty() {
             return other;
+        }
+        current = parent;
+    }
+}
+
+fn package_scope(file_name: &str, read: &dyn Fn(&str) -> Option<String>) -> Option<(String, bool)> {
+    let mut current = directory_path(file_name).to_string();
+    loop {
+        if let Some(text) = read(&combine_paths(&current, "package.json")) {
+            let package = serde_json::from_str::<serde_json::Value>(&text).ok();
+            let typed = package.as_ref().and_then(|p| p.get("type")).and_then(|t| t.as_str()).is_some_and(|t| !t.is_empty());
+            return Some((current, typed));
+        }
+        let parent = directory_path(&current).to_string();
+        if parent == current || parent.is_empty() {
+            return None;
         }
         current = parent;
     }
@@ -481,6 +499,10 @@ impl Builder<'_> {
             let read = |t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text));
             implied_format(file_name, matches!(self.options.emit_module_kind(), 100..=199), &read)
         };
+        if matches!(self.options.emit_module_kind(), 100..=199) {
+            let read = |t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text));
+            file.package_scope = package_scope(file_name, &read);
+        }
         file.checker_reference_files = checker_refs;
         file.reference_errors = reference_errors;
         self.files[index] = Some(file);
@@ -541,6 +563,7 @@ impl Builder<'_> {
             resolved_imports: HashMap::default(),
             resolutions: HashMap::default(),
             implied_format: 0,
+            package_scope: None,
             checker_reference_files: Vec::new(),
             synthetic_references,
             reference_errors: Vec::new(),

@@ -330,8 +330,51 @@ impl<'p> Checker<'p> {
         if import_equals {
             self.error(error_node, d::Module_0_cannot_be_imported_using_this_construct_The_specifier_only_resolves_to_an_ES_module_which_cannot_be_imported_with_require_Use_an_ECMAScript_import_instead, &[reference]);
         } else {
-            self.error(error_node, d::The_current_file_is_a_CommonJS_module_whose_imports_will_produce_require_calls_however_the_referenced_file_is_an_ECMAScript_module_and_cannot_be_imported_with_require_Consider_writing_a_dynamic_import_0_call_instead, &[reference]);
+            let type_only = holder.is_some() && self.kind(holder) == k::IMPORT_DECLARATION && {
+                let clause = self.child(holder, F::ImportClause);
+                clause.is_some() && self.tree(clause).node(clause.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY != 0
+            };
+            let message = if type_only {
+                d::Type_only_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute
+            } else if holder.is_some() && self.kind(holder) == k::IMPORT_TYPE {
+                d::Type_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute
+            } else {
+                d::The_current_file_is_a_CommonJS_module_whose_imports_will_produce_require_calls_however_the_referenced_file_is_an_ECMAScript_module_and_cannot_be_imported_with_require_Consider_writing_a_dynamic_import_0_call_instead
+            };
+            let detail = self.mode_mismatch_detail(location.file);
+            let index = self.error(error_node, message, &[reference]);
+            if let Some(detail) = detail {
+                self.diagnostics[index].message.next.push(detail);
+            }
         }
+    }
+
+    /// `createModeMismatchDetails`: how to make a file an ECMAScript module.
+    fn mode_mismatch_detail(&self, file: u32) -> Option<crate::diagnostics::MessageChain> {
+        use crate::diagnostics::MessageChain;
+        let source = &self.program.files[file as usize];
+        let name = &source.file_name;
+        let target = if name.ends_with(".d.ts") || name.ends_with(".ts") {
+            Some(".mts")
+        } else if name.ends_with(".js") {
+            Some(".mjs")
+        } else if name.ends_with(".tsx") || name.ends_with(".jsx") {
+            None
+        } else {
+            return None;
+        };
+        let target = target.map(utf16);
+        Some(match (&source.package_scope, target) {
+            (Some((directory, false)), target) => {
+                let package = utf16(&format!("{}/package.json", directory.trim_end_matches('/')));
+                match target {
+                    Some(target) => MessageChain::new(d::To_convert_this_file_to_an_ECMAScript_module_change_its_file_extension_to_0_or_add_the_field_type_Colon_module_to_1, &[&target, &package]),
+                    None => MessageChain::new(d::To_convert_this_file_to_an_ECMAScript_module_add_the_field_type_Colon_module_to_0, &[&package]),
+                }
+            }
+            (_, Some(target)) => MessageChain::new(d::To_convert_this_file_to_an_ECMAScript_module_change_its_file_extension_to_0_or_create_a_local_package_json_file_with_type_Colon_module, &[&target]),
+            (_, None) => MessageChain::new(d::To_convert_this_file_to_an_ECMAScript_module_create_a_local_package_json_file_with_type_Colon_module, &[]),
+        })
     }
 
     /// The `declare module` with a `*` that best matches a specifier.

@@ -1495,14 +1495,15 @@ divergences.
     checker, suggestion diagnostics, quick info, definition, signature
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
-    compiler; cases that match, by `--feature`: diagnostics 234 of
-    235, suggestions 235 of 235, locations 231 of 235, files and
-    globals 27 of 27, quickinfo 233 of 239, definition 237 of 238
-    (1 skipped), signaturehelp 235 of 236, references 248 of 253,
-    rename 250 of 253, highlights 249 of 253, inlayhints 244 of 244,
-    corpus 782 of 782. Every case that differs is one of the cases
-    in `ts-check-gaps.cjs`, added to reach checker paths that had
-    reported themselves unported.
+    compiler; cases that match, by `--feature` (2026-12-27): diagnostics
+    251 of 253, suggestions 252 of 253, locations 249 of 253, files and
+    globals 27 of 27, quickinfo 250 of 257, definition 254 of 256
+    (1 skipped), signaturehelp 253 of 254, references 269 of 271,
+    rename 270 of 271, highlights 269 of 271, inlayhints 261 of 262,
+    completions 252 of 264 (2 skipped), codefixes 324 of 331
+    (2 skipped), corpus 782 of 782. The differing cases that were
+    checked by name are cases in `ts-check-gaps.cjs` and
+    `ts-check-fixes.cjs`, added to reach unported paths.
     Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
     Monaco's worker methods from two modules: `rustaco-ts-wasm-syntax`
     (607KB, 200KB gzipped) loads with the worker, and
@@ -1551,17 +1552,19 @@ divergences.
     and export fixes, and exporting a member another file imports.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 312 of 318
+    `ts-check-run.cjs --feature=codefixes` compares those: 324 of 331
     cases (2 skipped), and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them. The cases that differ are new: ones for
     fixes not yet ported and ones from `ts-check-gaps.cjs`.
     Module resolution (`resolution.rs`: classic, node10, node16 and
     bundler, with `package.json` exports) and the module, JavaScript
-    and JSDoc rules that had stopped the checker are ported. 36 other
+    and JSDoc rules that had stopped the checker are ported. 28 other
     places still report themselves unported and stop on the code that
     reaches them. Known differences: inference through a generic
-    function returned by a generic function, and the gap cases above.
+    function returned by a generic function, the hover of a
+    parenthesised JSDoc `unique symbol`, `importHelpers` (stops as
+    unported), and the gap cases above.
     Gaps: the other quick fixes (missing members
     declared in another file, merging inferred JSDoc tags into an
     existing comment, adding imports for inferred types, and the rest of the 72 registrations; of auto-import,

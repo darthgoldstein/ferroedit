@@ -182,7 +182,7 @@ function diff(a, b, at = '') {
     }
     return out;
   }
-  out.push(`${at}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+  out.push(`${at}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
   return out;
 }
 
@@ -245,8 +245,8 @@ async function main() {
       if (filter && !c.name.includes(filter)) continue;
       ran++;
       const monaco = await runCase(page, 'monaco', c);
-      const rustaco = await runCase(page, 'rustaco', c);
-      const diffs = diff(monaco, rustaco);
+      const ferroedit = await runCase(page, 'ferroedit', c);
+      const diffs = diff(monaco, ferroedit);
       if (diffs.length) {
         failures++;
         console.log(`FAIL ${c.name}`);

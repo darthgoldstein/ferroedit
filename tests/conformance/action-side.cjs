@@ -1,6 +1,6 @@
-// Runs action cases against the Rustaco WASM editor (Node build), in the same result shape as action-page.html.
+// Runs action cases against the Ferroedit WASM editor (Node build), in the same result shape as action-page.html.
 const path = require('node:path');
-const { RustacoEditor } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { FerroeditEditor } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 
 const upper = (name) => name[0].toUpperCase() + name.slice(1);
 const selectionInput = ([al, ac, pl, pc]) => ({
@@ -21,7 +21,7 @@ function runStep(e, step) {
   if (step.do === 'type') return e.typeKeyboard(step.text);
   if (step.do === 'action') return e.runAction(step.id, { ...step.args, textFocus: true });
   if (step.do === 'paste') {
-    // As `#paste` of web/rustaco.js.
+    // As `#paste` of web/ferroedit.js.
     const start = e.getSelections()[0];
     e.paste(step.text, false, null, false);
     const end = e.getSelections()[0];
@@ -42,7 +42,7 @@ function runStep(e, step) {
 }
 
 function runActionCase(c) {
-  const e = new RustacoEditor(c.initial, { detectIndentation: false });
+  const e = new FerroeditEditor(c.initial, { detectIndentation: false });
   e.setLayout(600, 19);
   e.setLanguage(c.language);
   e.updateModelOptions(c.modelOptions);

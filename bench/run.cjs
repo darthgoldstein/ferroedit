@@ -1,4 +1,4 @@
-// Benchmark runner: Rustaco vs Monaco in headless Chromium.
+// Benchmark runner: Ferroedit vs Monaco in headless Chromium.
 //
 //   node bench/run.cjs [--reps 5] [--sizes 1000,10000,100000] [--out bench/results/x.json]
 //
@@ -337,18 +337,18 @@ async function measureLongLine(browser, name, size) {
 
 (async () => {
   const server = startServer();
-  await waitForServer(`http://localhost:${PORT}/bench/rustaco.html`);
+  await waitForServer(`http://localhost:${PORT}/bench/ferroedit.html`);
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const results = [];
   try {
-    for (const name of ['rustaco', 'monaco']) {
+    for (const name of ['ferroedit', 'monaco']) {
       console.log(`warm-up ${name}`);
       await measureMain(browser, name, 1000);
     }
 
     for (const size of SIZES) {
       for (let rep = 0; rep < REPS; rep++) {
-        const order = rep % 2 === 0 ? ['rustaco', 'monaco'] : ['monaco', 'rustaco'];
+        const order = rep % 2 === 0 ? ['ferroedit', 'monaco'] : ['monaco', 'ferroedit'];
         for (const name of order) {
           const m = await measureMain(browser, name, size);
           m.rep = rep;

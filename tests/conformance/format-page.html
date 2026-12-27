@@ -2,10 +2,10 @@
 <meta charset="utf-8">
 <title>Format conformance page</title>
 <div id="monaco" style="position:absolute;top:0;left:0;width:600px;height:300px"></div>
-<div id="rustaco" style="position:absolute;top:0;left:0;width:600px;height:300px;display:none"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:600px;height:300px;display:none"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Milestone 7 formatting gates: Monaco and Rustaco on one page
+  // Milestone 7 formatting gates: Monaco and Ferroedit on one page
   // (format-run.cjs). Each case registers the same document, range
   // and on-type formatting providers, opens both editors with the
   // same value and selections, runs the same scripted steps (the
@@ -13,7 +13,7 @@
   // pasting, the context menu, undo/redo) and compares the value,
   // selections, undo state, options, actions, context-menu entries
   // and the provider/event trace after every step.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -119,8 +119,8 @@
     const [, monaco] = await window.ready;
     window.close(side);
     document.getElementById('monaco').style.display = side === 'monaco' ? 'block' : 'none';
-    document.getElementById('rustaco').style.display = side === 'rustaco' ? 'block' : 'none';
-    const api = side === 'monaco' ? monaco : rustaco;
+    document.getElementById('ferroedit').style.display = side === 'ferroedit' ? 'block' : 'none';
+    const api = side === 'monaco' ? monaco : ferroedit;
     apis[side] = api;
     trace = [];
     disposables[side] = [];
@@ -170,7 +170,7 @@
     const rect = el.getBoundingClientRect();
     return [rect.left + rect.width / 2, rect.top + rect.height / 2];
   };
-  // Monaco's context menu lives in a shadow root; Rustaco's is the
+  // Monaco's context menu lives in a shadow root; Ferroedit's is the
   // simplified shell menu in the document.
   const deepQueryAll = (selector) => {
     const found = [...document.querySelectorAll(selector)];
@@ -180,7 +180,7 @@
     return found;
   };
   const menuItems = () => deepQueryAll(
-    '.rustaco-context-menu .monaco-menu-item, .monaco-menu .action-label');
+    '.ferroedit-context-menu .monaco-menu-item, .monaco-menu .action-label');
   window.menuItemPoint = (side, text) => center(
     menuItems().find((el) => el.textContent.trim() === text));
 

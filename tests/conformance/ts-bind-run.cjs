@@ -1,4 +1,4 @@
-// Conformance of the Rust port of TypeScript's binder (crates/rustaco-ts-binder) with the pinned
+// Conformance of the Rust port of TypeScript's binder (crates/ferroedit-ts-binder) with the pinned
 // typescriptServices.js that Monaco's TypeScript worker runs: the symbol, locals and flow node of
 // every node, every symbol and symbol table, the whole control flow graph, the node flags the binder
 // writes and every bind diagnostic of the same source must be equal.
@@ -184,7 +184,7 @@ function firstDifference(ts, expected, actual) {
 }
 
 async function main() {
-  execFileSync('cargo', ['build', '--release', '-q', '-p', 'rustaco-ts-binder', '--bin', 'ts-bind-dump'], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ferroedit-ts-binder', '--bin', 'ts-bind-dump'], { cwd: ROOT, stdio: 'inherit' });
   const binary = path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'release/ts-bind-dump');
   const ts = await load();
 

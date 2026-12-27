@@ -12,7 +12,7 @@ const vm = require('node:vm');
 
 const esm = path.join(__dirname, '../node_modules/monaco-editor/esm/vs');
 const definitionsRoot = path.join(esm, 'languages/definitions');
-const out = path.join(__dirname, '../crates/rustaco-core/data/monarch-definitions.json');
+const out = path.join(__dirname, '../crates/ferroedit-core/data/monarch-definitions.json');
 
 function walk(dir, found = []) {
   for (const f of fs.readdirSync(dir)) {

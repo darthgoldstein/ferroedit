@@ -1,4 +1,4 @@
-// Enter conformance runner: Monaco (headless Chromium, real editor) against Rustaco (WASM, Node).
+// Enter conformance runner: Monaco (headless Chromium, real editor) against Ferroedit (WASM, Node).
 //
 //   node tests/conformance/enter-run.cjs              # exit 1 on any mismatch
 //   node tests/conformance/enter-run.cjs --filter=css
@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const { shard } = require('./shard.cjs');
 const { cases: allCases, LANGUAGES } = require('./enter-cases.cjs');
-const { runEnterCase: runRustaco } = require('./enter-side.cjs');
+const { runEnterCase: runFerroedit } = require('./enter-side.cjs');
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -30,14 +30,14 @@ async function main() {
     selected.forEach((c, i) => { c.resource = `inmemory://enter/${i}`; });
     for (const c of selected) {
       const monaco = await page.evaluate((cc) => window.runEnterCase(cc), c);
-      const rustaco = runRustaco(c);
-      const same = monaco.value === rustaco.value && monaco.threw === rustaco.threw
-        && JSON.stringify(monaco.selections) === JSON.stringify(rustaco.selections);
+      const ferroedit = runFerroedit(c);
+      const same = monaco.value === ferroedit.value && monaco.threw === ferroedit.threw
+        && JSON.stringify(monaco.selections) === JSON.stringify(ferroedit.selections);
       if (!same) {
         failed++;
         console.log(`FAIL ${c.name} (${c.language}, autoIndent ${c.autoIndent})\n  doc: ${JSON.stringify(c.initial)} selections ${JSON.stringify(c.selections)}`
           + `\n  monaco:  ${JSON.stringify(monaco.value)} ${JSON.stringify(monaco.selections)}${monaco.threw ? ' threw' : ''}`
-          + `\n  rustaco: ${JSON.stringify(rustaco.value)} ${JSON.stringify(rustaco.selections)}${rustaco.threw ? ' threw: ' + rustaco.error : ''}`);
+          + `\n  ferroedit: ${JSON.stringify(ferroedit.value)} ${JSON.stringify(ferroedit.selections)}${ferroedit.threw ? ' threw: ' + ferroedit.error : ''}`);
       }
     }
     console.log(`${selected.length - failed} of ${selected.length} Enter cases match Monaco`);

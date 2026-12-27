@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const esm = path.join(__dirname, '../node_modules/monaco-editor/esm/vs');
-const out = path.join(__dirname, '../crates/rustaco-core/data/themes.json');
+const out = path.join(__dirname, '../crates/ferroedit-core/data/themes.json');
 
 // The constants themes.js imports, with the colour id each one registers. Read from the modules that
 // register them, so a renamed id is picked up rather than copied by hand.

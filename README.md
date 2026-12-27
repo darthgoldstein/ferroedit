@@ -1,4 +1,4 @@
-# Rustaco
+# Ferroedit
 
 A code editor core written in Rust and compiled to WebAssembly, with a JavaScript
 API shaped after [Monaco](https://microsoft.github.io/monaco-editor/).
@@ -13,14 +13,14 @@ with Monaco itself. Milestone 8's pinned components are wired in: codicon glyphs
 
 | Path | Purpose |
 | --- | --- |
-| `crates/rustaco-core` | Pure Rust text model, tokenizer, cursors, typing and editor actions. |
-| `crates/rustaco-wasm` | `wasm-bindgen` layer exposing `RustacoEditor` to JavaScript, and the Rust DOM view (`src/view.rs`, via `web-sys`) with Monaco's CSS copied verbatim (`css/`). |
-| `web/rustaco.js` | Thin browser shell: loads the WASM module, exposes the Monaco-shaped API and the `monaco` namespace, and orchestrates models and events. The DOM is Rust. |
+| `crates/ferroedit-core` | Pure Rust text model, tokenizer, cursors, typing and editor actions. |
+| `crates/ferroedit-wasm` | `wasm-bindgen` layer exposing `FerroeditEditor` to JavaScript, and the Rust DOM view (`src/view.rs`, via `web-sys`) with Monaco's CSS copied verbatim (`css/`). |
+| `web/ferroedit.js` | Thin browser shell: loads the WASM module, exposes the Monaco-shaped API and the `monaco` namespace, and orchestrates models and events. The DOM is Rust. |
 | `web/model.js` | `ITextModel` and the model service. The other files of `web/` have the value classes, enums, events, markers and settings. |
 | `web/index.html` | Demo page. |
 | `scripts/build-wasm.sh` | Builds the wasm module and generates JS bindings. |
 | `tests/js`, `tests/e2e` | Node tests for the bindings and a Chromium check for the demo. |
-| `tests/conformance` | Runs the same cases in Monaco and in Rustaco, and compares the results. |
+| `tests/conformance` | Runs the same cases in Monaco and in Ferroedit, and compares the results. |
 
 ## Build and test
 
@@ -44,7 +44,7 @@ The wasm-bindgen CLI version must match the `wasm-bindgen` crate version exactly
 - **Behaviour comes from Monaco's source.** Each Rust module names the Monaco files that it ports, and keeps their
   quirks. The conformance suite checks the result against the installed `monaco-editor` package.
 - **Rust owns state and the DOM.** The view is Rust via `web-sys`
-  (`crates/rustaco-wasm/src/view.rs`) with Monaco's editor CSS copied verbatim;
+  (`crates/ferroedit-wasm/src/view.rs`) with Monaco's editor CSS copied verbatim;
   JavaScript is the thinnest shell that loads the WASM module and exposes the
   Monaco-shaped API. Caret and selection geometry come from the browser's own
   `Range` APIs, so columns are exact even with proportional fonts and emoji.
@@ -126,10 +126,10 @@ Legend: ✅ implemented and tested · 🟡 partial · ❌ not started
 
 - `ready()` must resolve before `create`. Monaco's `create` is synchronous.
 - There is no `monaco.*` global, no AMD loader, and no `vs/` asset path. Import
-  `web/rustaco.js` as an ES module.
+  `web/ferroedit.js` as an ES module.
 - Options use Monaco's names where they exist, but most options are not implemented.
-- `RustacoEditor` in `web/pkg` is the raw wasm class. Its method names follow
-  Monaco, but it is not the public API. The public API is `web/rustaco.js`.
+- `FerroeditEditor` in `web/pkg` is the raw wasm class. Its method names follow
+  Monaco, but it is not the public API. The public API is `web/ferroedit.js`.
 
 ## Roadmap
 

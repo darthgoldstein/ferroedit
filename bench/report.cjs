@@ -3,7 +3,7 @@
 //   node bench/report.cjs bench/results/run-main.json > bench/RESULTS.md
 //
 // For each metric and size it reports the median and range over repetitions, and
-// the ratio Monaco / Rustaco of the medians with a bootstrap 95% confidence interval.
+// the ratio Monaco / Ferroedit of the medians with a bootstrap 95% confidence interval.
 // A verdict is given only when the whole interval falls on one side of 1.
 const fs = require('node:fs');
 
@@ -70,14 +70,14 @@ function verdict(ratioCi, better) {
   if (better === 'none') return 'sanity check only';
   if (Number.isNaN(ratioCi[0])) return 'no events';
   const [lo, hi] = ratioCi;
-  // ratio = Monaco / Rustaco. Above 1 means Rustaco is lower (better for "lower").
-  if (lo > 1) return better === 'lower' ? 'Rustaco lower' : 'Rustaco higher';
+  // ratio = Monaco / Ferroedit. Above 1 means Ferroedit is lower (better for "lower").
+  if (lo > 1) return better === 'lower' ? 'Ferroedit lower' : 'Ferroedit higher';
   if (hi < 1) return better === 'lower' ? 'Monaco lower' : 'Monaco higher';
   return 'no clear difference';
 }
 
 const out = [];
-out.push('# Rustaco vs Monaco: benchmark results');
+out.push('# Ferroedit vs Monaco: benchmark results');
 out.push('');
 out.push(`Raw data: \`${file}\``);
 out.push('');
@@ -95,7 +95,7 @@ out.push('');
 for (const size of env.sizes) {
   out.push(`## ${size.toLocaleString('en-US')} lines`);
   out.push('');
-  out.push('| Metric | Rustaco median [min–max] | Monaco median [min–max] | Monaco / Rustaco (95% CI) | Verdict |');
+  out.push('| Metric | Ferroedit median [min–max] | Monaco median [min–max] | Monaco / Ferroedit (95% CI) | Verdict |');
   out.push('|---|---|---|---|---|');
   for (const m of METRICS) {
     const scenario = m.scenario ?? 'main';
@@ -103,7 +103,7 @@ for (const size of env.sizes) {
       runs
         .filter((r) => r.editor === editor && r.size === size && r.scenario === scenario && r[m.key] !== undefined)
         .map((r) => r[m.key]);
-    const rs = pick('rustaco');
+    const rs = pick('ferroedit');
     const ms = pick('monaco');
     if (rs.length === 0 || ms.length === 0) continue;
     const a = stats(rs);
@@ -127,7 +127,7 @@ for (const size of env.sizes) {
 out.push('## How to read this');
 out.push('');
 out.push('- Each cell is over independent fresh-browser runs. The bracketed range is min to max across them.');
-out.push('- The ratio is the median of one editor divided by the median of the other, so a value above 1 means Rustaco is lower on a "lower is better" metric.');
+out.push('- The ratio is the median of one editor divided by the median of the other, so a value above 1 means Ferroedit is lower on a "lower is better" metric.');
 out.push('- The confidence interval comes from a bootstrap over repetitions. With few repetitions it is wide. A verdict is given only when the whole interval is on one side of 1.');
 out.push('- "Busy" is Chromium main-thread task time over each window of work, including deferred tasks. The idle overhead measured on the same page is subtracted, using that window\'s own wall time.');
 out.push('- Scroll cost is normalised per 1000 px. Both editors are asked for the same distance, and the distance actually covered is reported so a mismatch is visible.');

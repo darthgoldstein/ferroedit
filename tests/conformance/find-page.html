@@ -2,15 +2,15 @@
 <meta charset="utf-8">
 <title>Find conformance page</title>
 <div id="monaco" style="width:600px;height:300px"></div>
-<div id="rustaco" style="width:600px;height:300px"></div>
+<div id="ferroedit" style="width:600px;height:300px"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Milestone 7 find/replace gates: Monaco and Rustaco on one page
+  // Milestone 7 find/replace gates: Monaco and Ferroedit on one page
   // (find-run.cjs). The snapshot compares the widget DOM (structure,
   // classes, ARIA, input values and focus), the matches count, the model
   // value, the selections, the find decorations and the event trace after
   // scripted steps.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -22,7 +22,7 @@
     const [, monaco] = await window.ready;
     editors[side]?.dispose();
     editors[side] = null;
-    const api = side === 'monaco' ? monaco : rustaco;
+    const api = side === 'monaco' ? monaco : ferroedit;
     const extra = side === 'monaco'
       ? { editContext: false, quickSuggestions: false, wordBasedSuggestions: 'off', suggestOnTriggerCharacters: false, pasteAs: { enabled: false }, minimap: { enabled: false } }
       : { minimap: { enabled: false } };

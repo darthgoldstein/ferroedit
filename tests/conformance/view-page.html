@@ -4,8 +4,8 @@
 <div id="host" style="width:600px;height:300px"></div>
 <script>
   // Milestone 6 view gates: DOM snapshot, pixel screenshot and event trace,
-  // Monaco vs Rustaco (view-run.cjs). Each side loads on its own page
-  // (?side=monaco / ?side=rustaco): both implementations inject
+  // Monaco vs Ferroedit (view-run.cjs). Each side loads on its own page
+  // (?side=monaco / ?side=ferroedit): both implementations inject
   // `.monaco-colors` CSS variables, so sharing a page lets one side's
   // theme variables override the other's and the screenshots compare
   // the contamination, not the editors. Font is pinned to a monospace
@@ -26,9 +26,9 @@
       require(['vs/editor/editor.main'], () => resolve(window.monaco));
     });
   } else {
-    const rustaco = await import('../../web/rustaco.js');
-    await rustaco.ready();
-    api = rustaco.monaco;
+    const ferroedit = await import('../../web/ferroedit.js');
+    await ferroedit.ready();
+    api = ferroedit.monaco;
   }
   let editor = null;
   let trace = [];

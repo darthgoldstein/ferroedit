@@ -9,7 +9,7 @@
 // first language encounter (`languages.onLanguage`), with the
 // language id as selector, in Monaco's registration order, so
 // selector scoring and ordering against user providers match.
-// `initLanguageProviders` is called by web/rustaco.js with the
+// `initLanguageProviders` is called by web/ferroedit.js with the
 // public registration functions, avoiding a circular import.
 
 import { onLanguage } from './languages.js';
@@ -1249,7 +1249,7 @@ function setupJsonMode(defaults) {
       ['documentSymbols', () => api.registerDocumentSymbolProvider(
         languageId, documentSymbolAdapter(worker))],
       // `tokens`: Monaco installs its JSON tokenization support;
-      // Rustaco's core tokenizes JSON with the same ported
+      // Ferroedit's core tokenizes JSON with the same ported
       // tokenizer (json_tokens.rs), so there is nothing to
       // install. Toggling it off is recorded in the plan.
       ['colors', () => api.registerColorProvider(

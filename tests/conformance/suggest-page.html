@@ -2,10 +2,10 @@
 <meta charset="utf-8">
 <title>Suggest conformance page</title>
 <div id="monaco" style="width:600px;height:300px"></div>
-<div id="rustaco" style="width:600px;height:300px"></div>
+<div id="ferroedit" style="width:600px;height:300px"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Milestone 7 suggest gates: Monaco and Rustaco on one page
+  // Milestone 7 suggest gates: Monaco and Ferroedit on one page
   // (suggest-run.cjs). Each case registers the same completion provider
   // (or none, for word-based suggestions), opens both editors with the
   // same value, selections and options, runs the same scripted steps
@@ -13,7 +13,7 @@
   // DOM (classes, rows, highlights, icons, status bar, details pane,
   // geometry), the model value, the selections, the actions and the
   // provider/event trace after every step.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -25,7 +25,7 @@
   window.open = async (side, c) => {
     const [, monaco] = await window.ready;
     window.close(side);
-    const api = side === 'monaco' ? monaco : rustaco;
+    const api = side === 'monaco' ? monaco : ferroedit;
     trace = [];
     if (c.provider) {
       let calls = 0;

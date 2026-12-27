@@ -6,7 +6,7 @@
 
 import { initialize } from './pinned/vs/internal/common/initialize.js';
 import { libFileMap } from './pinned/vs/languages/features/typescript/lib/lib.js';
-import initSyntax, * as syntax from './pkg-ts-syntax/rustaco_ts_wasm_syntax.js';
+import initSyntax, * as syntax from './pkg-ts-syntax/ferroedit_ts_wasm_syntax.js';
 
 const collator = new Intl.Collator(undefined, { usage: 'sort', sensitivity: 'variant', numeric: true });
 const compare = (a, b) => collator.compare(a, b);
@@ -14,7 +14,7 @@ const compare = (a, b) => collator.compare(a, b);
 // The checker is loaded by the first request that needs types.
 let checkerModule = null;
 function loadChecker() {
-  checkerModule ??= import('./pkg-ts/rustaco_ts_wasm.js').then(async (module) => {
+  checkerModule ??= import('./pkg-ts/ferroedit_ts_wasm.js').then(async (module) => {
     await module.default();
     return module;
   });

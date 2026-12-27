@@ -1,0 +1,16 @@
+[package]
+name = "ferroedit-ts-wasm-syntax"
+description = "The parts of the TypeScript service that need no type checker: syntax errors, outline and formatting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ferroedit-ts-syntax = { path = "../ferroedit-ts-syntax" }
+ferroedit-ts-services = { path = "../ferroedit-ts-services" }
+wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"

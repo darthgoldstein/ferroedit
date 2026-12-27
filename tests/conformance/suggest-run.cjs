@@ -1,4 +1,4 @@
-// Milestone 7 suggest conformance: Monaco vs Rustaco on one page
+// Milestone 7 suggest conformance: Monaco vs Ferroedit on one page
 // (suggest-page.html). Each case registers the same completion provider
 // (or none, for word-based suggestions), opens both editors with the same
 // value, selections and options, runs the same scripted steps and
@@ -265,7 +265,7 @@ const cases = [
 function diff(a, b, pathName, out) {
   if (JSON.stringify(a) === JSON.stringify(b)) return;
   if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) {
-    out.push(`${pathName}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+    out.push(`${pathName}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
     return;
   }
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) diff(a[k], b[k], `${pathName}.${k}`, out);
@@ -316,9 +316,9 @@ async function main() {
       if (FILTER && !c.name.includes(FILTER)) continue;
       ran++;
       const monaco = await runCase(page, 'monaco', c);
-      const rustaco = await runCase(page, 'rustaco', c);
+      const ferroedit = await runCase(page, 'ferroedit', c);
       const out = [];
-      monaco.forEach((snap, i) => diff(snap, rustaco[i], `step${i}`, out));
+      monaco.forEach((snap, i) => diff(snap, ferroedit[i], `step${i}`, out));
       if (out.length) {
         failed++;
         console.log(`FAIL ${c.name}`);

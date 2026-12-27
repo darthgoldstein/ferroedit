@@ -1,4 +1,4 @@
-// Typing conformance runner: Monaco (headless Chromium, real editor) against Rustaco (WASM, Node).
+// Typing conformance runner: Monaco (headless Chromium, real editor) against Ferroedit (WASM, Node).
 //
 //   node tests/conformance/type-run.cjs              # exit 1 on any mismatch
 //   node tests/conformance/type-run.cjs --filter=hand
@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const { shard } = require('./shard.cjs');
 const { cases: allCases, LANGUAGES } = require('./type-cases.cjs');
-const { runTypeCase: runRustaco } = require('./type-side.cjs');
+const { runTypeCase: runFerroedit } = require('./type-side.cjs');
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -28,13 +28,13 @@ async function main() {
     await page.goto(`http://localhost:${PORT}/tests/conformance/type-page.html`);
     await page.evaluate((ids) => window.warmUp(ids), LANGUAGES);
     // JSON inside another language has tokens once a JSON model was used, as in the warmed-up page.
-    runRustaco({ initial: '1', modelOptions: {}, language: 'json', options: {}, selections: [[1, 1, 1, 1]], steps: [{ do: 'type', text: '1' }] });
+    runFerroedit({ initial: '1', modelOptions: {}, language: 'json', options: {}, selections: [[1, 1, 1, 1]], steps: [{ do: 'type', text: '1' }] });
     selected.forEach((c, i) => { c.resource = `inmemory://type/${i}`; });
     for (const c of selected) {
       const { steps: monaco, language } = await page.evaluate((cc) => window.runTypeCase(cc), c);
       if (language !== c.language) throw new Error(`${c.language} is not a registered language`);
-      const rustaco = runRustaco(c);
-      const at = monaco.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(rustaco[i]));
+      const ferroedit = runFerroedit(c);
+      const at = monaco.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(ferroedit[i]));
       if (at < 0) continue;
       failed++;
       const before = at ? monaco[at - 1] : { value: c.initial, selections: c.selections };
@@ -42,7 +42,7 @@ async function main() {
         + `\n  steps so far: ${JSON.stringify(c.steps.slice(0, at).map((s) => (s.do === 'type' ? s.text : s)))}`
         + `\n  before:  ${JSON.stringify(before.value)} ${JSON.stringify(before.selections)}`
         + `\n  step:    ${JSON.stringify(c.steps[at])}`
-        + `\n  monaco:  ${JSON.stringify(monaco[at])}\n  rustaco: ${JSON.stringify(rustaco[at])}`);
+        + `\n  monaco:  ${JSON.stringify(monaco[at])}\n  ferroedit: ${JSON.stringify(ferroedit[at])}`);
     }
     console.log(`${selected.length - failed} of ${selected.length} typing cases match Monaco`);
   } finally {

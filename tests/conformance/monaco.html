@@ -3,12 +3,12 @@
 <title>Monaco conformance page</title>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script>
-  // Conformance side for Monaco. Mirrors rustaco-side.cjs exactly: same probe, same result shape.
+  // Conformance side for Monaco. Mirrors ferroedit-side.cjs exactly: same probe, same result shape.
   const range = ([sl, sc, el, ec]) => ({ startLineNumber: sl, startColumn: sc, endLineNumber: el, endColumn: ec });
   const safe = (fn) => { try { return fn(); } catch (e) { return 'threw'; } };
   const normalisePos = (p) => [p.lineNumber, p.column];
 
-  // Exhaustive probe; mirrors probe() in rustaco-side.cjs exactly.
+  // Exhaustive probe; mirrors probe() in ferroedit-side.cjs exactly.
   function probe(m) {
     const value = m.getValue();
     const lineCount = m.getLineCount();

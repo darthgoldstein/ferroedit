@@ -1,5 +1,5 @@
 // Generates tests/fixtures/js-regex/cases.json: random RegExp patterns, flags and subjects, with the result of
-// Node's own RegExp engine for each. The Rust test replays them through rustaco_core::js_regex.
+// Node's own RegExp engine for each. The Rust test replays them through ferroedit_core::js_regex.
 //
 //   node scripts/gen-js-regex-fixture.cjs [count] [seed]
 const fs = require('node:fs');

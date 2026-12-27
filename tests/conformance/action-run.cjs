@@ -1,4 +1,4 @@
-// Editor action conformance runner: Monaco (headless Chromium, real editor) against Rustaco (WASM, Node).
+// Editor action conformance runner: Monaco (headless Chromium, real editor) against Ferroedit (WASM, Node).
 //
 //   node tests/conformance/action-run.cjs              # exit 1 on any mismatch
 //   node tests/conformance/action-run.cjs --filter=hand
@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const { shard } = require('./shard.cjs');
 const { cases: allCases, LANGUAGES } = require('./action-cases.cjs');
-const { runActionCase: runRustaco } = require('./action-side.cjs');
+const { runActionCase: runFerroedit } = require('./action-side.cjs');
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -31,13 +31,13 @@ async function main() {
     await page.goto(`http://localhost:${PORT}/tests/conformance/action-page.html`);
     await page.evaluate((ids) => window.warmUp(ids), LANGUAGES);
     // JSON inside another language has tokens once a JSON model was used, as in the warmed-up page.
-    runRustaco({ initial: '1', modelOptions: {}, language: 'json', options: {}, selections: [[1, 1, 1, 1]], steps: [{ do: 'type', text: '1' }] });
+    runFerroedit({ initial: '1', modelOptions: {}, language: 'json', options: {}, selections: [[1, 1, 1, 1]], steps: [{ do: 'type', text: '1' }] });
     selected.forEach((c, i) => { c.resource = `inmemory://action/${i}`; });
     for (const c of selected) {
       const { steps: monaco, language } = await page.evaluate((cc) => window.runActionCase(cc), c);
       if (language !== c.language) throw new Error(`${c.language} is not a registered language`);
-      const rustaco = runRustaco(c);
-      const at = monaco.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(rustaco[i]));
+      const ferroedit = runFerroedit(c);
+      const at = monaco.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(ferroedit[i]));
       const errors = messages.splice(0);
       if (at < 0) continue;
       failed++;
@@ -46,7 +46,7 @@ async function main() {
         + `\n  steps so far: ${JSON.stringify(c.steps.slice(0, at).map(label))}`
         + `\n  before:  ${JSON.stringify(before.value)} ${JSON.stringify(before.selections)}`
         + `\n  step:    ${JSON.stringify(label(c.steps[at]))}`
-        + `\n  monaco:  ${JSON.stringify(monaco[at])}\n  rustaco: ${JSON.stringify(rustaco[at])}${errors.length ? `\n  errors: ${JSON.stringify(errors)}` : ''}`);
+        + `\n  monaco:  ${JSON.stringify(monaco[at])}\n  ferroedit: ${JSON.stringify(ferroedit[at])}${errors.length ? `\n  errors: ${JSON.stringify(errors)}` : ''}`);
     }
     console.log(`${selected.length - failed} of ${selected.length} action cases match Monaco`);
   } finally {

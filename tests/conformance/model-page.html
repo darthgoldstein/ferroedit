@@ -56,24 +56,24 @@
 </script>
 <script src="/node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Runs the cases of model-cases.js on one of the two editors: `?side=monaco` or `?side=rustaco`.
+  // Runs the cases of model-cases.js on one of the two editors: `?side=monaco` or `?side=ferroedit`.
   import { cases } from './model-cases.js';
 
   // The cases compare the numbers of the models, so both sides start with as many.
   const LANGUAGES = ['javascript', 'html', 'css', 'python', 'json', 'yaml', 'go'];
 
   async function load() {
-    if (new URLSearchParams(location.search).get('side') === 'rustaco') {
-      const rustaco = await import('/web/rustaco.js');
-      await rustaco.ready();
+    if (new URLSearchParams(location.search).get('side') === 'ferroedit') {
+      const ferroedit = await import('/web/ferroedit.js');
+      await ferroedit.ready();
       // As on the Monaco side below: the language services set markers
       // of their own, which are no part of this.
-      const { css, html, json, typescript } = rustaco.monaco.languages;
+      const { css, html, json, typescript } = ferroedit.monaco.languages;
       for (const defaults of [css?.cssDefaults, css?.lessDefaults, css?.scssDefaults, html?.htmlDefaults, html?.handlebarDefaults,
         html?.razorDefaults, typescript?.typescriptDefaults, typescript?.javascriptDefaults]) defaults?.setModeConfiguration({});
       json?.jsonDefaults?.setModeConfiguration({ tokens: true });
-      for (const id of LANGUAGES) rustaco.monaco.editor.createModel('x', id).dispose();
-      return rustaco.monaco;
+      for (const id of LANGUAGES) ferroedit.monaco.editor.createModel('x', id).dispose();
+      return ferroedit.monaco;
     }
     require.config({ paths: { vs: '/node_modules/monaco-editor/min/vs' } });
     await new Promise((resolve) => require(['vs/editor/editor.main'], resolve));

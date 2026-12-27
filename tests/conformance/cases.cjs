@@ -1,4 +1,4 @@
-// Operation scripts shared by the Monaco and Rustaco sides of the conformance harness.
+// Operation scripts shared by the Monaco and Ferroedit sides of the conformance harness.
 //
 // A case is { name, initial, steps }. Each step is one of:
 //   { do: 'setValue', text }

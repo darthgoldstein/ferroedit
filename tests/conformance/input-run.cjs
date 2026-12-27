@@ -1,5 +1,5 @@
-// Browser input conformance runner: real keyboard, input-method and clipboard events, sent to Monaco and to Rustaco
-// on one page. It checks the browser layer (web/rustaco.js); the other runners check the core.
+// Browser input conformance runner: real keyboard, input-method and clipboard events, sent to Monaco and to Ferroedit
+// on one page. It checks the browser layer (web/ferroedit.js); the other runners check the core.
 //
 //   node tests/conformance/input-run.cjs              # exit 1 on any mismatch
 const path = require('node:path');
@@ -84,11 +84,11 @@ async function main() {
 
     for (const c of cases) {
       const monaco = await run('monaco', c);
-      const rustaco = await run('rustaco', c);
-      const at = monaco.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(rustaco[i]));
+      const ferroedit = await run('ferroedit', c);
+      const at = monaco.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(ferroedit[i]));
       if (at < 0) continue;
       failed++;
-      console.log(`FAIL ${c.name}, step ${at + 1} ${JSON.stringify(c.steps[at])}\n  monaco:  ${JSON.stringify(monaco[at])}\n  rustaco: ${JSON.stringify(rustaco[at])}`);
+      console.log(`FAIL ${c.name}, step ${at + 1} ${JSON.stringify(c.steps[at])}\n  monaco:  ${JSON.stringify(monaco[at])}\n  ferroedit: ${JSON.stringify(ferroedit[at])}`);
     }
     console.log(`${cases.length - failed} of ${cases.length} input cases match Monaco`);
   } finally {

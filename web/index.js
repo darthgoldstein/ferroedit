@@ -1,12 +1,12 @@
 // Monaco's `vs/index.js` aggregate entry: importing it registers
 // every basic language, the css/html/json/typescript features and
 // every editor contribution, and exports the standalone API
-// namespaces. Rustaco's shell (rustaco.js) registers all of
+// namespaces. Ferroedit's shell (ferroedit.js) registers all of
 // those; this entry re-exports the API in Monaco's shape. The
 // `lsp` export is Monaco's AMD-only extra (the pinned
 // monaco-lsp-client), not part of the editor API port.
 import './register.all.js';
-import { monaco, ready } from './rustaco.js';
+import { monaco, ready } from './ferroedit.js';
 
 export { ready };
 export const editor = monaco.editor;

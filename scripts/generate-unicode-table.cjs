@@ -1,4 +1,4 @@
-// Generates crates/rustaco-core/src/unicode_table.rs from Monaco
+// Generates crates/ferroedit-core/src/unicode_table.rs from Monaco
 // 0.58.0's AmbiguousCharacters / InvisibleCharacters data
 // (base/common/strings.js), the tables the unicode highlighter
 // reads. Run: node scripts/generate-unicode-table.cjs
@@ -49,6 +49,6 @@ pub const INVISIBLE_CODE_POINTS: &[u32] = &[${[...new Set(Object.values(invisibl
 `;
 
 fs.writeFileSync(
-  path.join(__dirname, '..', 'crates', 'rustaco-core', 'src', 'unicode_table.rs'),
+  path.join(__dirname, '..', 'crates', 'ferroedit-core', 'src', 'unicode_table.rs'),
   out);
 console.log('wrote unicode_table.rs', out.length, 'bytes');

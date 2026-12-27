@@ -328,7 +328,7 @@ export function resolveKeybinding(keybinding) {
 // Monaco's `StandaloneServices.initialize(overrides)` runs once:
 // the first create (or other API call that touches the services)
 // fixes the overrides, later ones are ignored. Each override
-// replaces the standalone service of that id where Rustaco has a
+// replaces the standalone service of that id where Ferroedit has a
 // service to replace (dialog, notification); unknown ids are
 // accepted and ignored, as Monaco accepts them.
 

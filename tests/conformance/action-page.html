@@ -92,7 +92,7 @@
         else if (step.do === 'idle') {
           // Monaco creates its BeforeFirstInteraction contributions, `AutoIndentOnPaste` among them, in an idle
           // callback with no timeout, so a busy machine can starve it past any fixed sleep. The step means the
-          // idle time has come, as `contributionsReady` does on the Rustaco side, so wait for the contributions
+          // idle time has come, as `contributionsReady` does on the Ferroedit side, so wait for the contributions
           // themselves (index 2 is BeforeFirstInteraction) instead of guessing a duration.
           await sleep(300);
           while (!editor._contributions._finishedInstantiation[2]) await sleep(5);

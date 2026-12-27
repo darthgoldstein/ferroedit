@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Milestone 7 semantic tokens gate: same providers and scripted
-// steps in Monaco and Rustaco (semantic-page.html); token spans and
+// steps in Monaco and Ferroedit (semantic-page.html); token spans and
 // colours, colorizeModelLine and trace must match. Exit 1 on mismatch.
 const { spawn } = require('node:child_process');
 const path = require('node:path');
@@ -220,7 +220,7 @@ function diff(a, b, at = '') {
     }
     return out;
   }
-  out.push(`${at}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+  out.push(`${at}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
   return out;
 }
 
@@ -272,8 +272,8 @@ async function main() {
     for (const c of CASES) {
       if (only && !c.name.includes(only)) continue;
       const monaco = await runCase(page, 'monaco', c);
-      const rustaco = await runCase(page, 'rustaco', c);
-      const diffs = diff(monaco, rustaco);
+      const ferroedit = await runCase(page, 'ferroedit', c);
+      const diffs = diff(monaco, ferroedit);
       if (diffs.length) {
         failures++;
         console.log(`FAIL ${c.name}`);

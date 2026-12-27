@@ -33,9 +33,9 @@
       require(['vs/editor/editor.main'], () => resolve(window.monaco));
     });
   } else {
-    const rustaco = await import('../../web/rustaco.js');
-    await rustaco.ready();
-    api = rustaco.monaco;
+    const ferroedit = await import('../../web/ferroedit.js');
+    await ferroedit.ready();
+    api = ferroedit.monaco;
   }
   window.api = api;
   window.run = async () => {

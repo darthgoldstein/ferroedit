@@ -1,0 +1,12 @@
+[package]
+name = "ferroedit-ts-checker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+ferroedit-ts-syntax = { path = "../ferroedit-ts-syntax" }
+ferroedit-ts-binder = { path = "../ferroedit-ts-binder" }
+ferroedit-ts-services = { path = "../ferroedit-ts-services" }
+indexmap = "2"

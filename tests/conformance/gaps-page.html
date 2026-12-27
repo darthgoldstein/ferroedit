@@ -3,14 +3,14 @@
 <title>Workspace edit and remaining-gaps conformance page</title>
 <div id="monaco" style="position:absolute;top:0;left:0;width:800px;height:500px"></div>
 <div id="monaco2" style="position:absolute;top:500px;left:0;width:800px;height:300px"></div>
-<div id="rustaco" style="position:absolute;top:0;left:0;width:800px;height:500px;display:none"></div>
-<div id="rustaco2" style="position:absolute;top:500px;left:0;width:800px;height:300px;display:none"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:800px;height:500px;display:none"></div>
+<div id="ferroedit2" style="position:absolute;top:500px;left:0;width:800px;height:300px;display:none"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
   // Milestone 7 slice 4 gate: the remaining declarations and the
   // closable per-feature gaps, scripted against Monaco. Traces must
   // match; timings are normalised to their shape.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -31,7 +31,7 @@
   });
 
   function show(side) {
-    for (const id of ['monaco', 'monaco2', 'rustaco', 'rustaco2']) {
+    for (const id of ['monaco', 'monaco2', 'ferroedit', 'ferroedit2']) {
       document.getElementById(id).style.display =
         id.startsWith(side) ? '' : 'none';
     }
@@ -636,7 +636,7 @@
   window.caseNames = Object.keys(CASES);
   window.runCase = async (side, name) => {
     const [, monaco] = await window.ready;
-    const api = side === 'monaco' ? monaco : rustaco;
+    const api = side === 'monaco' ? monaco : ferroedit;
     return CASES[name](side, api);
   };
 </script>

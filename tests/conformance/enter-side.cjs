@@ -1,9 +1,9 @@
-// Runs Enter cases against the Rustaco WASM editor (Node build), in the same result shape as enter-page.html.
+// Runs Enter cases against the Ferroedit WASM editor (Node build), in the same result shape as enter-page.html.
 const path = require('node:path');
-const { RustacoEditor } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { FerroeditEditor } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 
 function runEnterCase(c) {
-  const e = new RustacoEditor(c.initial);
+  const e = new FerroeditEditor(c.initial);
   e.setLayout(600, 19);
   e.setLanguage(c.language);
   e.updateModelOptions({ tabSize: 4, indentSize: 4, insertSpaces: true });

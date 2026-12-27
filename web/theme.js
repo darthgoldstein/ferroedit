@@ -20,7 +20,7 @@ import {
   setColorMap as coreSetColorMap,
   setTheme as coreSetTheme,
   tokenizeToString as coreTokenizeToString,
-} from './pkg/rustaco_wasm.js';
+} from './pkg/ferroedit_wasm.js';
 
 const styleElements = new Set();
 const listeners = new Set();

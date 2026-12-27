@@ -1,4 +1,4 @@
-// Milestone 7 formatting conformance: Monaco vs Rustaco on one page
+// Milestone 7 formatting conformance: Monaco vs Ferroedit on one page
 // (format-page.html). Each case registers the same document, range
 // and on-type formatting providers, opens both editors with the
 // same value and selections, runs the same scripted steps (the
@@ -290,7 +290,7 @@ function diff(a, b, where, out) {
     for (const key of keys) diff(a[key], b[key], `${where}.${key}`, out);
     return;
   }
-  out.push(`${where}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+  out.push(`${where}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
 }
 
 async function runCase(page, side, c) {
@@ -367,9 +367,9 @@ async function main() {
       if (FILTER && !c.name.includes(FILTER)) continue;
       ran++;
       const monaco = await runCase(page, 'monaco', c);
-      const rustaco = await runCase(page, 'rustaco', c);
+      const ferroedit = await runCase(page, 'ferroedit', c);
       const out = [];
-      monaco.forEach((snap, i) => diff(snap, rustaco[i], `step${i}`, out));
+      monaco.forEach((snap, i) => diff(snap, ferroedit[i], `step${i}`, out));
       if (out.length) {
         failed++;
         console.log(`FAIL ${c.name}`);

@@ -1,4 +1,4 @@
-// Milestone 7 quick-access conformance: Monaco vs Rustaco on one
+// Milestone 7 quick-access conformance: Monaco vs Ferroedit on one
 // page (quickaccess-page.html). Each case opens both editors over
 // the same model with the same document-symbol provider, runs the
 // same scripted steps (the F1 command palette, help, go to
@@ -138,7 +138,7 @@ function diff(a, b, where, out) {
     for (const key of keys) diff(a[key], b[key], `${where}.${key}`, out);
     return;
   }
-  out.push(`${where}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+  out.push(`${where}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
 }
 
 async function runCase(page, side, c) {
@@ -206,9 +206,9 @@ async function main() {
       if (FILTER && !c.name.includes(FILTER)) continue;
       ran++;
       const monaco = await runCase(page, 'monaco', c);
-      const rustaco = await runCase(page, 'rustaco', c);
+      const ferroedit = await runCase(page, 'ferroedit', c);
       const out = [];
-      monaco.forEach((snap, i) => diff(snap, rustaco[i], `step${i}`, out));
+      monaco.forEach((snap, i) => diff(snap, ferroedit[i], `step${i}`, out));
       if (out.length) {
         failed++;
         console.log(`FAIL ${c.name}`);

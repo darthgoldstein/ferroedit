@@ -1,6 +1,6 @@
-// Runs cursor cases against the Rustaco WASM editor (Node build), in the same result shape as cursor-page.html.
+// Runs cursor cases against the Ferroedit WASM editor (Node build), in the same result shape as cursor-page.html.
 const path = require('node:path');
-const { RustacoEditor } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { FerroeditEditor } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 
 const selectionsOf = (e) => (e.isAttachedToEditor() ? e.getSelections().map((s) => [
   s.selectionStartLineNumber, s.selectionStartColumn, s.positionLineNumber, s.positionColumn,
@@ -15,7 +15,7 @@ const copyOf = (e) => (e.isAttachedToEditor() ? [false, true].map((crlf) => {
 }) : null);
 
 function runCursorCase(c) {
-  const e = new RustacoEditor(c.initial);
+  const e = new FerroeditEditor(c.initial);
   if (!c.detectOptions) e.updateModelOptions({ tabSize: 4, insertSpaces: true, ...(c.modelOptions || {}) });
   // The layout the Monaco harness page uses: a 600 px high editor with a 19 px line height.
   e.setLayout(600, 19);

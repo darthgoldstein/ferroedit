@@ -1,4 +1,4 @@
-// Conformance runner: runs every case through Monaco (headless Chromium) and Rustaco (WASM, Node),
+// Conformance runner: runs every case through Monaco (headless Chromium) and Ferroedit (WASM, Node),
 // then compares the recorded results field by field.
 //
 //   node tests/conformance/run.cjs            # report, exit 1 on any mismatch
@@ -14,7 +14,7 @@ const { cases: fixedCases, randomCases } = require('./cases.cjs');
 const RANDOM_SEED = 20240601;
 const RANDOM_COUNT = 300;
 const cases = [...fixedCases, ...randomCases(RANDOM_SEED, RANDOM_COUNT)];
-const { runCase: runRustaco } = require('./rustaco-side.cjs');
+const { runCase: runFerroedit } = require('./ferroedit-side.cjs');
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -39,10 +39,10 @@ function describeStateDiff(a, b) {
       x.forEach((item, i) => {
         if (JSON.stringify(item) !== JSON.stringify(y[i])) bad.push(i);
       });
-      const sample = bad.slice(0, 3).map((i) => `#${i}: monaco=${JSON.stringify(x[i])} rustaco=${JSON.stringify(y[i])}`);
+      const sample = bad.slice(0, 3).map((i) => `#${i}: monaco=${JSON.stringify(x[i])} ferroedit=${JSON.stringify(y[i])}`);
       out.push(`${k}: ${bad.length}/${x.length} entries differ; ${sample.join(' | ')}`);
     } else {
-      out.push(`${k}: monaco=${JSON.stringify(x).slice(0, 200)} rustaco=${JSON.stringify(y).slice(0, 200)}`);
+      out.push(`${k}: monaco=${JSON.stringify(x).slice(0, 200)} ferroedit=${JSON.stringify(y).slice(0, 200)}`);
     }
   }
   return out;
@@ -62,20 +62,20 @@ async function main() {
     selected.forEach((c, i) => { c.resource = `inmemory://test/${i}`; });
     for (const c of selected) {
       const monaco = await page.evaluate((cc) => window.runCase(cc), c);
-      const rustaco = runRustaco(c);
+      const ferroedit = runFerroedit(c);
       const problems = [];
-      if (JSON.stringify(monaco.initial) !== JSON.stringify(rustaco.initial)) {
-        problems.push({ at: 'initial', detail: describeStateDiff(monaco.initial, rustaco.initial) });
+      if (JSON.stringify(monaco.initial) !== JSON.stringify(ferroedit.initial)) {
+        problems.push({ at: 'initial', detail: describeStateDiff(monaco.initial, ferroedit.initial) });
       }
       for (let i = 0; i < monaco.steps.length; i++) {
         const a = monaco.steps[i];
-        const b = rustaco.steps[i];
+        const b = ferroedit.steps[i];
         const keys = diffKeys(a, b);
         if (keys.length) {
           const detail = [];
-          if (keys.includes('threw')) detail.push(`threw: monaco=${a.threw} rustaco=${b.threw}`);
+          if (keys.includes('threw')) detail.push(`threw: monaco=${a.threw} ferroedit=${b.threw}`);
           if (keys.includes('changes')) {
-            detail.push(`changes: monaco=${JSON.stringify(a.changes)} rustaco=${JSON.stringify(b.changes)}`);
+            detail.push(`changes: monaco=${JSON.stringify(a.changes)} ferroedit=${JSON.stringify(b.changes)}`);
           }
           if (keys.includes('state')) detail.push(...describeStateDiff(a.state, b.state));
           problems.push({ at: `step ${i + 1} (${a.step})`, detail });

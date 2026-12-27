@@ -1,4 +1,4 @@
-// Cursor conformance runner: Monaco (headless Chromium, real editor) against Rustaco (WASM, Node).
+// Cursor conformance runner: Monaco (headless Chromium, real editor) against Ferroedit (WASM, Node).
 //
 //   node tests/conformance/cursor-run.cjs              # exit 1 on any mismatch
 //   node tests/conformance/cursor-run.cjs --filter=left
@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const { cursorCases, randomCursorCases, randomSegmenterCases } = require('./cursor-cases.cjs');
-const { runCursorCase: runRustaco } = require('./cursor-side.cjs');
+const { runCursorCase: runFerroedit } = require('./cursor-side.cjs');
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -34,25 +34,25 @@ async function main() {
     for (const c of selected) {
       c.resource = `inmemory://cursor/${cases.indexOf(c)}`;
       const monaco = await page.evaluate((cc) => window.runCursorCase(cc), c);
-      const rustaco = runRustaco(c);
+      const ferroedit = runFerroedit(c);
       const problems = [];
-      if (JSON.stringify(monaco.initial) !== JSON.stringify(rustaco.initial)) {
-        problems.push(`initial: monaco=${JSON.stringify(monaco.initial)} rustaco=${JSON.stringify(rustaco.initial)}`);
+      if (JSON.stringify(monaco.initial) !== JSON.stringify(ferroedit.initial)) {
+        problems.push(`initial: monaco=${JSON.stringify(monaco.initial)} ferroedit=${JSON.stringify(ferroedit.initial)}`);
       }
-      if (monaco.willDispose !== rustaco.willDispose) {
-        problems.push(`willDispose: monaco=${monaco.willDispose} rustaco=${rustaco.willDispose}`);
+      if (monaco.willDispose !== ferroedit.willDispose) {
+        problems.push(`willDispose: monaco=${monaco.willDispose} ferroedit=${ferroedit.willDispose}`);
       }
       for (let i = 0; i < monaco.steps.length; i++) {
         const a = monaco.steps[i];
-        const b = rustaco.steps[i];
+        const b = ferroedit.steps[i];
         const same = JSON.stringify(a.selections) === JSON.stringify(b.selections) && a.threw === b.threw
           && a.value === b.value && JSON.stringify(a.attachEvents) === JSON.stringify(b.attachEvents) && a.attached === b.attached
           && JSON.stringify(a.copy) === JSON.stringify(b.copy)
           && JSON.stringify(a.modelChanges) === JSON.stringify(b.modelChanges);
         if (!same) {
-          const what = a.value !== b.value ? `value: monaco=${JSON.stringify(a.value)} rustaco=${JSON.stringify(b.value)}` : '';
-          if (JSON.stringify(a.copy) !== JSON.stringify(b.copy)) problems.push(`copy: monaco=${JSON.stringify(a.copy)} rustaco=${JSON.stringify(b.copy)}`);
-          problems.push(`step ${i + 1} (${a.step}): monaco=${JSON.stringify(a.selections)} rustaco=${JSON.stringify(b.selections)} ${what}${a.threw || b.threw ? ` threw monaco=${a.threw} rustaco=${b.threw}` : ''}`);
+          const what = a.value !== b.value ? `value: monaco=${JSON.stringify(a.value)} ferroedit=${JSON.stringify(b.value)}` : '';
+          if (JSON.stringify(a.copy) !== JSON.stringify(b.copy)) problems.push(`copy: monaco=${JSON.stringify(a.copy)} ferroedit=${JSON.stringify(b.copy)}`);
+          problems.push(`step ${i + 1} (${a.step}): monaco=${JSON.stringify(a.selections)} ferroedit=${JSON.stringify(b.selections)} ${what}${a.threw || b.threw ? ` threw monaco=${a.threw} ferroedit=${b.threw}` : ''}`);
           break;
         }
       }

@@ -2,11 +2,11 @@
 <meta charset="utf-8">
 <title>Input conformance page</title>
 <div id="monaco" style="width:600px;height:300px"></div>
-<div id="rustaco" style="width:600px;height:300px"></div>
+<div id="ferroedit" style="width:600px;height:300px"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
   // Both editors on one page, so that both get the same browser events (input-run.cjs).
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
 
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
@@ -19,7 +19,7 @@
   window.open = async (side, c) => {
     const [, monaco] = await window.ready;
     editors[side]?.dispose();
-    const api = side === 'monaco' ? monaco : rustaco;
+    const api = side === 'monaco' ? monaco : ferroedit;
     const extra = side === 'monaco'
       ? { editContext: false, quickSuggestions: false, wordBasedSuggestions: 'off', suggestOnTriggerCharacters: false, pasteAs: { enabled: false } }
       : {};

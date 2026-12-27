@@ -1,5 +1,5 @@
 // Theme conformance runner: defineTheme, setTheme, colorize, colorizeModelLine, colorizeElement, the encoded
-// line tokens of models, the token CSS and the drawn token spans, Monaco against Rustaco. The same steps run
+// line tokens of models, the token CSS and the drawn token spans, Monaco against Ferroedit. The same steps run
 // in both pages, in the same order, because the theme is global and the JSON tokenizer arrives with the first
 // JSON model.
 //
@@ -251,26 +251,26 @@ async function main() {
   let compared = 0;
   try {
     const pages = {};
-    for (const [side, file] of [['monaco', 'theme-page.html'], ['rustaco', 'theme-rustaco-page.html']]) {
+    for (const [side, file] of [['monaco', 'theme-page.html'], ['ferroedit', 'theme-ferroedit-page.html']]) {
       const page = await browser.newPage();
       page.on('pageerror', (e) => console.error(`${side} page error:`, e.message));
       await page.goto(`http://localhost:${PORT}/tests/conformance/${file}`);
       pages[side] = await page.evaluate(steps);
       await page.close();
     }
-    const rustaco = new Map(pages.rustaco);
+    const ferroedit = new Map(pages.ferroedit);
     for (const [name, expected] of pages.monaco) {
       compared++;
-      const actual = rustaco.get(name);
+      const actual = ferroedit.get(name);
       if (JSON.stringify(actual) !== JSON.stringify(expected)) {
         failed++;
-        console.log(`FAIL ${name}\n  monaco:  ${JSON.stringify(expected).slice(0, 3000)}\n  rustaco: ${JSON.stringify(actual).slice(0, 3000)}`);
+        console.log(`FAIL ${name}\n  monaco:  ${JSON.stringify(expected).slice(0, 3000)}\n  ferroedit: ${JSON.stringify(actual).slice(0, 3000)}`);
       }
     }
-    for (const [name] of pages.rustaco) {
+    for (const [name] of pages.ferroedit) {
       if (!pages.monaco.some(([other]) => other === name)) {
         failed++;
-        console.log(`FAIL ${name}: only on the rustaco side`);
+        console.log(`FAIL ${name}: only on the ferroedit side`);
       }
     }
   } finally {

@@ -1,6 +1,6 @@
 // Milestone 8 codicon conformance: every generated `.codicon-*:before`
 // rule, the :root icon variables and the loaded pinned font, Monaco against
-// Rustaco in separate pages (so Monaco's stylesheet cannot mask Rustaco's).
+// Ferroedit in separate pages (so Monaco's stylesheet cannot mask Ferroedit's).
 //
 //   node tests/conformance/codicon-run.cjs
 const fs = require('node:fs');
@@ -11,7 +11,7 @@ const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
 const PORT = Number(process.env.PORT || 8794);
-const css = fs.readFileSync(path.join(ROOT, 'crates/rustaco-wasm/css/codicons.css'), 'utf8');
+const css = fs.readFileSync(path.join(ROOT, 'crates/ferroedit-wasm/css/codicons.css'), 'utf8');
 const ids = [...css.matchAll(/^\.codicon-([a-z0-9-]+):before/gm)].map((m) => m[1]);
 
 async function main() {
@@ -21,7 +21,7 @@ async function main() {
   let failed = 0;
   try {
     const measured = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 1 });
       page.on('pageerror', (e) => { failed++; console.error('page error:', side, e.message); });
       await page.goto(`http://localhost:${PORT}/tests/conformance/codicon-page.html?side=${side}`);
@@ -30,12 +30,12 @@ async function main() {
       await page.close();
     }
     const problems = [];
-    if (measured.monaco.__fontLoaded !== measured.rustaco.__fontLoaded) {
-      problems.push(`font loaded: monaco=${measured.monaco.__fontLoaded} rustaco=${measured.rustaco.__fontLoaded}`);
+    if (measured.monaco.__fontLoaded !== measured.ferroedit.__fontLoaded) {
+      problems.push(`font loaded: monaco=${measured.monaco.__fontLoaded} ferroedit=${measured.ferroedit.__fontLoaded}`);
     }
     for (const id of ids) {
-      if (JSON.stringify(measured.monaco[id]) !== JSON.stringify(measured.rustaco[id])) {
-        problems.push(`${id}: monaco=${JSON.stringify(measured.monaco[id])} rustaco=${JSON.stringify(measured.rustaco[id])}`);
+      if (JSON.stringify(measured.monaco[id]) !== JSON.stringify(measured.ferroedit[id])) {
+        problems.push(`${id}: monaco=${JSON.stringify(measured.monaco[id])} ferroedit=${JSON.stringify(measured.ferroedit[id])}`);
       }
     }
     if (problems.length) {

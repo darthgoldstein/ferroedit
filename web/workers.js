@@ -8,7 +8,7 @@
 // textModelSync.impl.js) and MonacoWebWorkerImpl
 // (editor/standalone/browser/standaloneWebWorker.js): the worker code
 // itself is Monaco's, byte for byte; only this RPC/model-sync glue is
-// Rustaco's, as with the rest of the shell.
+// Ferroedit's, as with the rest of the shell.
 
 import { modelService } from './model.js';
 import { createTrustedTypesPolicy } from './trusted-types.js';
@@ -210,7 +210,7 @@ class WorkerClient {
   }
 }
 
-/** Monaco's WorkerTextModelSyncClient, over Rustaco's model service. */
+/** Monaco's WorkerTextModelSyncClient, over Ferroedit's model service. */
 class ModelSync {
   constructor(proxy, keepIdleModels) {
     this._proxy = proxy;

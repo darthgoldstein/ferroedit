@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { RustacoEditor } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { FerroeditEditor } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 
 const sel = (sl, sc, pl, pc) => ({
   selectionStartLineNumber: sl,
@@ -13,14 +13,14 @@ const sel = (sl, sc, pl, pc) => ({
 const rng = (sl, sc, el, ec) => ({ startLineNumber: sl, startColumn: sc, endLineNumber: el, endColumn: ec });
 
 test('reads lines and reports Monaco-style columns', () => {
-  const e = new RustacoEditor('hello\nworld');
+  const e = new FerroeditEditor('hello\nworld');
   assert.equal(e.getLineCount(), 2);
   assert.equal(e.getLineMaxColumn(2), 6);
   assert.equal(e.getLineContent(3), undefined);
 });
 
 test('typing returns Monaco-shaped content changes', () => {
-  const e = new RustacoEditor('abc');
+  const e = new FerroeditEditor('abc');
   e.setSelections([sel(1, 2, 1, 2)]);
   const changes = e.typeText('XY');
   assert.equal(e.getValue(), 'aXYbc');
@@ -31,7 +31,7 @@ test('typing returns Monaco-shaped content changes', () => {
 });
 
 test('keyboard typing is one edit per character, and a line break is Enter', () => {
-  const e = new RustacoEditor('abc');
+  const e = new FerroeditEditor('abc');
   e.setSelections([sel(1, 2, 1, 2)]);
   const changes = e.typeKeyboard('XY');
   assert.equal(e.getValue(), 'aXYbc');
@@ -41,7 +41,7 @@ test('keyboard typing is one edit per character, and a line break is Enter', () 
 });
 
 test('executeEdits accepts Monaco edit operations and end cursor state', () => {
-  const e = new RustacoEditor('one\ntwo');
+  const e = new FerroeditEditor('one\ntwo');
   e.executeEdits(
     [{ range: rng(1, 1, 1, 4), text: 'ONE' }, { range: rng(2, 1, 2, 4), text: 'TWO' }],
     [sel(2, 4, 2, 4)],
@@ -52,7 +52,7 @@ test('executeEdits accepts Monaco edit operations and end cursor state', () => {
 });
 
 test('undo and redo return change lists and return undefined when empty', () => {
-  const e = new RustacoEditor('');
+  const e = new FerroeditEditor('');
   assert.equal(e.undo(), undefined);
   e.typeText('a');
   e.pushUndoStop();
@@ -65,21 +65,21 @@ test('undo and redo return change lists and return undefined when empty', () => 
 });
 
 test('read-only editors reject edits with an error', () => {
-  const e = new RustacoEditor('x');
+  const e = new FerroeditEditor('x');
   e.setReadOnly(true);
   assert.throws(() => e.typeText('y'), /read-only/);
   assert.equal(e.getValue(), 'x');
 });
 
 test('offsets and positions convert in UTF-16 units', () => {
-  const e = new RustacoEditor('a😀b\nc');
+  const e = new FerroeditEditor('a😀b\nc');
   assert.equal(e.getLineMaxColumn(1), 5);
   assert.equal(e.getOffsetAt({ lineNumber: 1, column: 4 }), 3);
   assert.deepEqual(e.getPositionAt(5), { lineNumber: 2, column: 1 });
 });
 
 test('setValue replaces the document and clears undo history', () => {
-  const e = new RustacoEditor('a');
+  const e = new FerroeditEditor('a');
   e.typeText('b');
   e.setValue('fresh');
   assert.equal(e.getValue(), 'fresh');
@@ -87,7 +87,7 @@ test('setValue replaces the document and clears undo history', () => {
 });
 
 test('tab indents a multi-line selection and outdent reverses it', () => {
-  const e = new RustacoEditor('one\ntwo');
+  const e = new FerroeditEditor('one\ntwo');
   e.setSelections([sel(1, 1, 2, 4)]);
   const changes = e.tab();
   assert.equal(e.getValue(), '    one\n    two');
@@ -97,7 +97,7 @@ test('tab indents a multi-line selection and outdent reverses it', () => {
 });
 
 test('cursorMove takes Monaco arguments, ignores unknown directions, and refuses viewport moves', () => {
-  const e = new RustacoEditor('abcdefghij\nxy\nlast');
+  const e = new FerroeditEditor('abcdefghij\nxy\nlast');
   e.setSelections([sel(1, 8, 1, 8)]);
   e.cursorMove({ to: 'right', value: 5 });
   assert.equal(e.getSelections()[0].positionLineNumber, 2);
@@ -111,7 +111,7 @@ test('cursorMove takes Monaco arguments, ignores unknown directions, and refuses
 });
 
 test('cursorMove with select keeps the anchor and moves the position', () => {
-  const e = new RustacoEditor('abcdef');
+  const e = new FerroeditEditor('abcdef');
   e.setSelections([sel(1, 2, 1, 2)]);
   e.cursorMove({ to: 'right', by: 'character', value: 3, select: true });
   const [s] = e.getSelections();

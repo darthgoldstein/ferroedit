@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/rustaco-core", "crates/rustaco-ts-syntax", "crates/rustaco-ts-binder", "crates/rustaco-ts-services", "crates/rustaco-ts-checker", "crates/rustaco-wasm", "crates/rustaco-ts-wasm", "crates/rustaco-ts-wasm-syntax"]
+members = ["crates/ferroedit-core", "crates/ferroedit-ts-syntax", "crates/ferroedit-ts-binder", "crates/ferroedit-ts-services", "crates/ferroedit-ts-checker", "crates/ferroedit-wasm", "crates/ferroedit-ts-wasm", "crates/ferroedit-ts-wasm-syntax"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/darthgoldstein/rustaco-editor"
+repository = "https://github.com/darthgoldstein/ferroedit"
 
 [profile.release]
 opt-level = "s"

@@ -18,7 +18,7 @@ async function main() {
   let compared = 0;
   try {
     const pages = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage({ viewport: { width: 800, height: 500 } });
       page.on('pageerror', (e) => console.error(`${side} page error:`, e.message));
       await page.goto(`http://localhost:${PORT}/tests/conformance/minimap-page.html?side=${side}`);
@@ -26,17 +26,17 @@ async function main() {
       pages[side] = await page.evaluate(() => window.run());
       await page.close();
     }
-    const rustaco = new Map(pages.rustaco);
+    const ferroedit = new Map(pages.ferroedit);
     for (const [name, expected] of pages.monaco) {
       compared++;
-      const actual = rustaco.get(name);
+      const actual = ferroedit.get(name);
       if (JSON.stringify(actual) === JSON.stringify(expected)) {
         console.log(`ok ${name}`);
       } else {
         failed++;
         console.log(`FAIL ${name}`);
         console.log('  monaco:  ' + JSON.stringify(expected).slice(0, 500));
-        console.log('  rustaco: ' + JSON.stringify(actual).slice(0, 500));
+        console.log('  ferroedit: ' + JSON.stringify(actual).slice(0, 500));
       }
     }
     console.log(`minimap: ${compared - failed} of ${compared} cases match Monaco`);

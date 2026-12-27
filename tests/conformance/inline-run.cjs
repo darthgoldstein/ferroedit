@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Milestone 7 inline completions gate: same providers and scripted
-// steps in Monaco and Rustaco (inline-page.html); value, selections,
+// steps in Monaco and Ferroedit (inline-page.html); value, selections,
 // ghost text, additional lines, toolbar, suggest state and provider
 // trace must match. Exit 1 on mismatch.
 const { spawn } = require('node:child_process');
@@ -412,7 +412,7 @@ function diff(a, b, at = '') {
     }
     return out;
   }
-  out.push(`${at}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+  out.push(`${at}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
   return out;
 }
 
@@ -474,8 +474,8 @@ async function main() {
       if (only && !c.name.includes(only)) continue;
       ran++;
       const monaco = await runCase(page, 'monaco', c);
-      const rustaco = await runCase(page, 'rustaco', c);
-      const diffs = diff(monaco, rustaco);
+      const ferroedit = await runCase(page, 'ferroedit', c);
+      const diffs = diff(monaco, ferroedit);
       if (diffs.length) {
         failures++;
         console.log(`FAIL ${c.name}`);

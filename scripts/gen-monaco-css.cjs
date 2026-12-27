@@ -1,4 +1,4 @@
-// Extracts Monaco 0.58.0 editor CSS verbatim into crates/rustaco-wasm/css/.
+// Extracts Monaco 0.58.0 editor CSS verbatim into crates/ferroedit-wasm/css/.
 // Owner ruling (2026-12-24): copy Monaco's editor CSS verbatim as pinned
 // assets (MIT). Each file keeps its Microsoft copyright header; the
 // concatenation order follows editor.main.js import order for the files
@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'node_modules/monaco-editor/esm/vs');
-const OUT = path.join(ROOT, 'crates/rustaco-wasm/css');
+const OUT = path.join(ROOT, 'crates/ferroedit-wasm/css');
 const FILES = [
   'base/browser/ui/aria/aria.css',
   'base/browser/ui/scrollbar/media/scrollbars.css',

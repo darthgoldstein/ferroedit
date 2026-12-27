@@ -1,11 +1,11 @@
 // Snapshot conformance: Monaco's createSnapshot chunks and the piece tree's getNearestChunk (headless Chromium)
-// against the Rustaco piece tree (WASM, Node), after each edit of a fixed-seed corpus. Exit 1 on any mismatch.
+// against the Ferroedit piece tree (WASM, Node), after each edit of a fixed-seed corpus. Exit 1 on any mismatch.
 //
 //   node tests/conformance/snapshot-run.cjs [cases]     # default 150 cases
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
-const { RustacoModelRegistry } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { FerroeditModelRegistry } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -73,7 +73,7 @@ function makeEdits(r, value) {
 }
 
 function runRustCase(c, edits) {
-  const reg = new RustacoModelRegistry();
+  const reg = new FerroeditModelRegistry();
   reg.createModel(c.resource, c.text, 'plaintext');
   const snapshot = (step) => {
     const value = reg.modelValue(c.resource);
@@ -122,12 +122,12 @@ async function main() {
         else {
           for (let o = 0; o < m.nearest.length; o++) {
             if (JSON.stringify(m.nearest[o]) !== JSON.stringify(r.nearest[o])) {
-              problems.push(`nearest(${o}) monaco=${JSON.stringify(m.nearest[o])} rustaco=${JSON.stringify(r.nearest[o])}`);
+              problems.push(`nearest(${o}) monaco=${JSON.stringify(m.nearest[o])} ferroedit=${JSON.stringify(r.nearest[o])}`);
               break;
             }
           }
         }
-        if (JSON.stringify(m.chunks) !== JSON.stringify(r.chunks)) problems.push(`chunks monaco=${JSON.stringify(m.chunks)} rustaco=${JSON.stringify(r.chunks)}`);
+        if (JSON.stringify(m.chunks) !== JSON.stringify(r.chunks)) problems.push(`chunks monaco=${JSON.stringify(m.chunks)} ferroedit=${JSON.stringify(r.chunks)}`);
         if (problems.length) {
           failed++;
           if (failed <= 10) console.error(`${base.name} step ${k}: ${problems.join('; ')}\n  text ${JSON.stringify(c.text)} edits ${JSON.stringify(edits.slice(0, k))}`);

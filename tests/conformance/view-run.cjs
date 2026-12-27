@@ -1,5 +1,5 @@
 // Milestone 6 view conformance: DOM snapshot + pixel + event-trace gates
-// (PORT_PLAN section 4). Monaco and Rustaco render the same cases, each
+// (PORT_PLAN section 4). Monaco and Ferroedit render the same cases, each
 // on its own page (both inject `.monaco-colors` variables; a shared
 // page contaminates the theme comparison); the snapshot compares
 // observable structure (root classes/role, rendered line text and
@@ -73,7 +73,7 @@ async function pixelDiff(page, a, b) {
 function diff(a, b, pathName, out) {
   if (JSON.stringify(a) === JSON.stringify(b)) return;
   if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) {
-    out.push(`${pathName}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`);
+    out.push(`${pathName}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`);
     return;
   }
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) diff(a[k], b[k], `${pathName}.${k}`, out);
@@ -87,7 +87,7 @@ async function main() {
   let pixelExact = 0;
   try {
     const pages = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage({ viewport: { width: 700, height: 700 }, deviceScaleFactor: 1 });
       page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.error('console', side, m.type(), m.text()); });
       page.on('pageerror', (e) => { failed++; console.error('page error:', side, e.message); });
@@ -101,7 +101,7 @@ async function main() {
     for (const c of cases) {
       const snaps = {};
       const shots = {};
-      for (const side of ['monaco', 'rustaco']) {
+      for (const side of ['monaco', 'ferroedit']) {
         const page = pages[side];
         await page.evaluate((cc) => window.open(cc), c);
         await page.waitForTimeout(250);
@@ -152,8 +152,8 @@ async function main() {
         lines: snap.lines.filter((l) => l.text !== '' || true),
       });
       const problems = [];
-      diff(norm(snaps.monaco), norm(snaps.rustaco), c.name, problems);
-      const differing = await pixelDiff(pages.monaco, shots.monaco, shots.rustaco);
+      diff(norm(snaps.monaco), norm(snaps.ferroedit), c.name, problems);
+      const differing = await pixelDiff(pages.monaco, shots.monaco, shots.ferroedit);
       const samePixels = differing === 0;
       if (samePixels) pixelExact++;
       if (PIXEL_EXACT_CASES.has(c.name) && !samePixels) {
@@ -171,7 +171,7 @@ async function main() {
     // Event trace: keyboard + mouse steps on both sides.
     const traceCase = { name: 'event trace', value: 'hello world\nsecond line here', selections: [[1, 1, 1, 1]] };
     const traces = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = pages[side];
       await page.evaluate((cc) => window.open(cc), traceCase);
       await page.waitForTimeout(200);
@@ -187,7 +187,7 @@ async function main() {
     }
     const problems = [];
     diff({ value: traces.monaco.value, sels: traces.monaco.sels, trace: traces.monaco.trace },
-         { value: traces.rustaco.value, sels: traces.rustaco.sels, trace: traces.rustaco.trace },
+         { value: traces.ferroedit.value, sels: traces.ferroedit.sels, trace: traces.ferroedit.trace },
          'event trace', problems);
     if (problems.length) {
       failed++;
@@ -201,7 +201,7 @@ async function main() {
     // encounter/focus), and supported actions keep Monaco's
     // registration order.
     const jsFlags = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = pages[side];
       await page.evaluate(() => window.open({
         value: 'const x = 1;\nconsole.log(x);', language: 'javascript',
@@ -223,11 +223,11 @@ async function main() {
         };
       });
     }
-    if (JSON.stringify(jsFlags.monaco) !== JSON.stringify(jsFlags.rustaco)) {
+    if (JSON.stringify(jsFlags.monaco) !== JSON.stringify(jsFlags.ferroedit)) {
       failed++;
       console.log('FAIL javascript code-action actions');
       console.log('  monaco=' + JSON.stringify(jsFlags.monaco)
-        + ' rustaco=' + JSON.stringify(jsFlags.rustaco));
+        + ' ferroedit=' + JSON.stringify(jsFlags.ferroedit));
     } else console.log('ok javascript code-action actions');
     // Aggregate entry points and locale data: web/index.js and
     // web/register.all.js expose Monaco's vs/index.js shape
@@ -243,7 +243,7 @@ async function main() {
           .map((k) => typeof api[k]),
       };
     });
-    aggregate.rustaco = await pages.rustaco.evaluate(async () => {
+    aggregate.ferroedit = await pages.ferroedit.evaluate(async () => {
       const api = await window.ready;
       const host = document.createElement('div');
       host.style.cssText = 'width:600px;height:300px';
@@ -273,22 +273,22 @@ async function main() {
     });
     const aggregateProblems = [];
     diff(aggregate.monaco, {
-      keys: aggregate.rustaco.keys,
-      languages: aggregate.rustaco.languages,
-      namespaces: aggregate.rustaco.namespaces,
+      keys: aggregate.ferroedit.keys,
+      languages: aggregate.ferroedit.languages,
+      namespaces: aggregate.ferroedit.namespaces,
     }, 'aggregate', aggregateProblems);
-    if (JSON.stringify(aggregate.rustaco.registerKeys)
+    if (JSON.stringify(aggregate.ferroedit.registerKeys)
         !== JSON.stringify(['css', 'html', 'json', 'typescript'])) {
       aggregateProblems.push('register.all keys: '
-        + JSON.stringify(aggregate.rustaco.registerKeys));
+        + JSON.stringify(aggregate.ferroedit.registerKeys));
     }
-    if (aggregate.rustaco.localized !== aggregate.rustaco.actions) {
+    if (aggregate.ferroedit.localized !== aggregate.ferroedit.actions) {
       aggregateProblems.push(`german labels localized `
-        + `${aggregate.rustaco.localized} of ${aggregate.rustaco.actions}`);
+        + `${aggregate.ferroedit.localized} of ${aggregate.ferroedit.actions}`);
     }
-    if (aggregate.rustaco.refactor !== 'Refactoring durchführen...') {
+    if (aggregate.ferroedit.refactor !== 'Refactoring durchführen...') {
       aggregateProblems.push('german refactor label: '
-        + aggregate.rustaco.refactor);
+        + aggregate.ferroedit.refactor);
     }
     if (aggregateProblems.length) {
       failed++;

@@ -585,7 +585,7 @@
    "kind": "interface",
    "owner": 6,
    "status": "not ported",
-   "note": "accepted as an inline-completion warning/command icon, but Monaco standalone itself does not render its id/color (oracle probe: warning message and command title render, no codicon for the supplied icon); Rustaco matches that accepted-and-unrendered behaviour, so there is no rendering surface to port"
+   "note": "accepted as an inline-completion warning/command icon, but Monaco standalone itself does not render its id/color (oracle probe: warning message and command title render, no codicon for the supplied icon); Ferroedit matches that accepted-and-unrendered behaviour, so there is no rendering surface to port"
   },
   {
    "path": "editor.ISingleEditOperation",
@@ -1539,7 +1539,7 @@
    "kind": "interface",
    "owner": 6,
    "status": "not ported",
-   "note": "not produced: points over the overview ruler/minimap/scrollbar answer SCROLLBAR in Monaco standalone (oracle probe), which Rustaco now matches; no standalone geometry produces OVERVIEW_RULER"
+   "note": "not produced: points over the overview ruler/minimap/scrollbar answer SCROLLBAR in Monaco standalone (oracle probe), which Ferroedit now matches; no standalone geometry produces OVERVIEW_RULER"
   },
   {
    "path": "editor.IMouseTargetOutsideEditor",
@@ -2160,7 +2160,7 @@
    "kind": "interface",
    "owner": 7,
    "status": "not ported",
-   "note": "provider field accepted (api-full m10RuledDeclarations) but never consumed in Monaco 0.58.0: the inline-edit gutter menu's model options are a hardcoded empty list and modelInfo/setModelId are stored in the menu data and never read (milestone 10 audit of gutterIndicatorMenu.js/gutterIndicatorView.js); Rustaco accepts the field and likewise does not consume it"
+   "note": "provider field accepted (api-full m10RuledDeclarations) but never consumed in Monaco 0.58.0: the inline-edit gutter menu's model options are a hardcoded empty list and modelInfo/setModelId are stored in the menu data and never read (milestone 10 audit of gutterIndicatorMenu.js/gutterIndicatorView.js); Ferroedit accepts the field and likewise does not consume it"
   },
   {
    "path": "languages.IInlineCompletionModel",
@@ -2174,7 +2174,7 @@
    "kind": "interface",
    "owner": 7,
    "status": "not ported",
-   "note": "provider field accepted but never read anywhere in the Monaco 0.58.0 package (milestone 10 audit: no providerOptions/setProviderOption consumption in esm/vs outside quick-input's unrelated option); Rustaco accepts it and likewise does not consume it"
+   "note": "provider field accepted but never read anywhere in the Monaco 0.58.0 package (milestone 10 audit: no providerOptions/setProviderOption consumption in esm/vs outside quick-input's unrelated option); Ferroedit accepts it and likewise does not consume it"
   },
   {
    "path": "languages.IInlineCompletionProviderOptionValue",

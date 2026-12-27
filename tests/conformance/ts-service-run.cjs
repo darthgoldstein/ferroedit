@@ -1,4 +1,4 @@
-// Conformance of the Rust port of TypeScript's language service (crates/rustaco-ts-services) with the
+// Conformance of the Rust port of TypeScript's language service (crates/ferroedit-ts-services) with the
 // pinned typescriptServices.js that Monaco's TypeScript worker runs: the same file is given to both
 // and each feature's result must be equal.
 //
@@ -311,7 +311,7 @@ async function runFeature(ts, binary, name, feature, sources) {
 }
 
 async function main() {
-  execFileSync('cargo', ['build', '--release', '-q', '-p', 'rustaco-ts-services', '--bin', 'ts-service-dump'], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ferroedit-ts-services', '--bin', 'ts-service-dump'], { cwd: ROOT, stdio: 'inherit' });
   const binary = path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'release/ts-service-dump');
   const ts = await load();
 

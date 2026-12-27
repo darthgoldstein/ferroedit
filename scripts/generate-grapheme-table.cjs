@@ -1,4 +1,4 @@
-// Generates crates/rustaco-core/src/grapheme_table.rs from the grapheme break data embedded in Monaco's
+// Generates crates/ferroedit-core/src/grapheme_table.rs from the grapheme break data embedded in Monaco's
 // base/common/strings.js (getGraphemeBreakRawData). The data is copied exactly; nothing is retyped.
 // Usage: node scripts/generate-grapheme-table.cjs
 const fs = require('node:fs');
@@ -24,5 +24,5 @@ pub(crate) static GRAPHEME_BREAK_TABLE: [u32; ${values.length}] = [
 ${rows.join('\n')}
 ];
 `;
-fs.writeFileSync(path.join(root, 'crates/rustaco-core/src/grapheme_table.rs'), out);
+fs.writeFileSync(path.join(root, 'crates/ferroedit-core/src/grapheme_table.rs'), out);
 console.log(`wrote ${values.length / 3} ranges`);

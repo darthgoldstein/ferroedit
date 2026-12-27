@@ -1,5 +1,5 @@
 // Milestone 8 markdown conformance: pinned marked+DOMPurify rendering
-// through the hover widget, Monaco against Rustaco in separate pages.
+// through the hover widget, Monaco against Ferroedit in separate pages.
 //
 //   node tests/conformance/markdown-run.cjs
 const path = require('node:path');
@@ -35,7 +35,7 @@ async function main() {
   let failed = 0;
   try {
     const pages = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage({ viewport: { width: 800, height: 500 }, deviceScaleFactor: 1 });
       page.on('pageerror', (e) => { failed++; console.error('page error:', side, e.message); });
       await page.goto(`http://localhost:${PORT}/tests/conformance/markdown-page.html?side=${side}`);
@@ -44,16 +44,16 @@ async function main() {
     }
     for (const c of cases) {
       const results = {};
-      for (const side of ['monaco', 'rustaco']) {
+      for (const side of ['monaco', 'ferroedit']) {
         results[side] = await pages[side].evaluate((md) => window.show(md), c.markdown);
       }
-      if (JSON.stringify(results.monaco) === JSON.stringify(results.rustaco)) {
+      if (JSON.stringify(results.monaco) === JSON.stringify(results.ferroedit)) {
         console.log(`ok ${c.name}`);
       } else {
         failed++;
         console.log(`FAIL ${c.name}`);
         console.log('  monaco:  ' + JSON.stringify(results.monaco).slice(0, 600));
-        console.log('  rustaco: ' + JSON.stringify(results.rustaco).slice(0, 600));
+        console.log('  ferroedit: ' + JSON.stringify(results.ferroedit).slice(0, 600));
       }
     }
     console.log(`markdown: ${cases.length - failed} of ${cases.length} cases match Monaco`);

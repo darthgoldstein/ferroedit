@@ -13,9 +13,9 @@
   }
 </script>
 <script type="module">
-  const rustaco = await import('../../web/rustaco.js');
-  await rustaco.ready();
-  const api = rustaco.monaco;
+  const ferroedit = await import('../../web/ferroedit.js');
+  await ferroedit.ready();
+  const api = ferroedit.monaco;
 
   // What Monaco's adapters read of each answer.
   const flat = (m, indent = 0) => (typeof m === 'string' ? m

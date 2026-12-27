@@ -1,5 +1,5 @@
 // Milestone 8 workers conformance: pinned language workers and
-// createWebWorker, Monaco against Rustaco in separate pages.
+// createWebWorker, Monaco against Ferroedit in separate pages.
 //
 //   node tests/conformance/workers-run.cjs
 const path = require('node:path');
@@ -21,7 +21,7 @@ async function main() {
     const context = await browser.newContext({
       permissions: ['clipboard-read', 'clipboard-write'],
     });
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await context.newPage();
       page.on('pageerror', (e) => console.error(`${side} page error:`, e.message, (e.stack || '').slice(0, 300)));
       page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.error(`${side} console:`, m.text().slice(0,300)); });
@@ -30,17 +30,17 @@ async function main() {
       pages[side] = await page.evaluate(() => window.run());
       await page.close();
     }
-    const rustaco = new Map(pages.rustaco);
+    const ferroedit = new Map(pages.ferroedit);
     for (const [name, expected] of pages.monaco) {
       compared++;
-      const actual = rustaco.get(name);
+      const actual = ferroedit.get(name);
       if (JSON.stringify(actual) === JSON.stringify(expected)) {
         console.log(`ok ${name}`);
       } else {
         failed++;
         console.log(`FAIL ${name}`);
         console.log('  monaco:  ' + JSON.stringify(expected).slice(0, 800));
-        console.log('  rustaco: ' + JSON.stringify(actual).slice(0, 800));
+        console.log('  ferroedit: ' + JSON.stringify(actual).slice(0, 800));
       }
     }
     console.log(`workers: ${compared - failed} of ${compared} cases match Monaco`);

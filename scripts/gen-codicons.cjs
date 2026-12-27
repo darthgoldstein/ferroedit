@@ -1,4 +1,4 @@
-// Generates the codicon stylesheet Rustaco injects with Monaco's editor CSS.
+// Generates the codicon stylesheet Ferroedit injects with Monaco's editor CSS.
 //
 // Monaco does not ship one static file containing every `.codicon-*:before`
 // rule: `platform/theme/browser/iconsStyleSheet.js` builds those rules at
@@ -15,7 +15,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const VS = path.join(ROOT, 'node_modules/monaco-editor/esm/vs');
-const OUT = path.join(ROOT, 'crates/rustaco-wasm/css');
+const OUT = path.join(ROOT, 'crates/ferroedit-wasm/css');
 const read = (rel) => fs.readFileSync(path.join(VS, rel), 'utf8');
 
 // id -> code point, in registry insertion order.

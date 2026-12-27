@@ -5,7 +5,7 @@
 import { ModelDecorationOptions, coreOptions } from './decorations.js';
 import { Emitter, onUnexpectedError } from './events.js';
 import { MarkerDecorations, MarkerService } from './markers.js';
-import { RustacoModelDefaults, detectLanguage, isRegisteredLanguage, languageOfMimeType, requestRichLanguage } from './pkg/rustaco_wasm.js';
+import { FerroeditModelDefaults, detectLanguage, isRegisteredLanguage, languageOfMimeType, requestRichLanguage } from './pkg/ferroedit_wasm.js';
 import { SETTINGS } from './settings.js';
 import { Position, Range, Selection, URI, isWindows } from './types.js';
 
@@ -1177,7 +1177,7 @@ class ModelService {
   }
 
   #core() {
-    this.#defaults ??= new RustacoModelDefaults(this.#modelSettings());
+    this.#defaults ??= new FerroeditModelDefaults(this.#modelSettings());
     return this.#defaults;
   }
 

@@ -2,13 +2,13 @@
 <meta charset="utf-8">
 <title>Semantic tokens conformance page</title>
 <div id="monaco" style="position:absolute;top:0;left:0;width:800px;height:500px"></div>
-<div id="rustaco" style="position:absolute;top:0;left:0;width:800px;height:500px;display:none"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:800px;height:500px;display:none"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Milestone 7 semantic tokens gate: Monaco and Rustaco on one page
+  // Milestone 7 semantic tokens gate: Monaco and Ferroedit on one page
   // (semantic-run.cjs). Same providers and scripted steps; value,
   // token spans and colours, colorizeModelLine and trace must match.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -93,8 +93,8 @@
     const [, monaco] = await window.ready;
     window.close(side);
     document.getElementById('monaco').style.display = side === 'monaco' ? 'block' : 'none';
-    document.getElementById('rustaco').style.display = side === 'rustaco' ? 'block' : 'none';
-    const api = side === 'monaco' ? monaco : rustaco;
+    document.getElementById('ferroedit').style.display = side === 'ferroedit' ? 'block' : 'none';
+    const api = side === 'monaco' ? monaco : ferroedit;
     apis[side] = api;
     trace = [];
     disposables[side] = [];

@@ -1,4 +1,4 @@
-// Generates crates/rustaco-core/data/color-defaults.json from the pinned
+// Generates crates/ferroedit-core/data/color-defaults.json from the pinned
 // monaco-editor 0.58.0 ESM tree: every registerColor(id, defaults, ...)
 // in the modules the standalone editor loads, with the defaults expression
 // evaluated against stubs for Monaco's colour-transform helpers
@@ -15,7 +15,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const VS = path.join(ROOT, 'node_modules/monaco-editor/esm/vs');
-const OUT = path.join(ROOT, 'crates/rustaco-core/data/color-defaults.json');
+const OUT = path.join(ROOT, 'crates/ferroedit-core/data/color-defaults.json');
 
 const COLOR_MODULES = [
   'baseColors', 'chartsColors', 'confettiColors', 'editorColors',

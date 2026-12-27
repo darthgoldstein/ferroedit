@@ -1,4 +1,4 @@
-// Milestone 8 diff editor conformance: Monaco against Rustaco in
+// Milestone 8 diff editor conformance: Monaco against Ferroedit in
 // separate pages (DOM structure/classes/text, line changes, events).
 //
 //   node tests/conformance/diff-run.cjs
@@ -13,14 +13,14 @@ const PORT = Number(process.env.PORT || 8812);
 function firstDiff(a, b, at = '') {
   if (JSON.stringify(a) === JSON.stringify(b)) return null;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
-    return `${at}: monaco=${JSON.stringify(a)} rustaco=${JSON.stringify(b)}`;
+    return `${at}: monaco=${JSON.stringify(a)} ferroedit=${JSON.stringify(b)}`;
   }
   const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
   for (const key of keys) {
     const diff = firstDiff(a[key], b[key], at ? `${at}.${key}` : key);
     if (diff) return diff;
   }
-  return `${at}: monaco=${JSON.stringify(a).slice(0, 200)} rustaco=${JSON.stringify(b).slice(0, 200)}`;
+  return `${at}: monaco=${JSON.stringify(a).slice(0, 200)} ferroedit=${JSON.stringify(b).slice(0, 200)}`;
 }
 
 async function main() {
@@ -31,7 +31,7 @@ async function main() {
   let total = 0;
   try {
     const pages = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 });
       page.on('pageerror', (e) => { failed++; console.error('page error:', side, e.message); });
       await page.goto(`http://localhost:${PORT}/tests/conformance/diff-page.html?side=${side}`);
@@ -42,10 +42,10 @@ async function main() {
     for (const name of caseNames) {
       total++;
       const results = {};
-      for (const side of ['monaco', 'rustaco']) {
+      for (const side of ['monaco', 'ferroedit']) {
         results[side] = await pages[side].evaluate((n) => window.runCase(n), name);
       }
-      const diff = firstDiff(results.monaco, results.rustaco);
+      const diff = firstDiff(results.monaco, results.ferroedit);
       if (!diff) {
         console.log(`ok ${name}`);
       } else {

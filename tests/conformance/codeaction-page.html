@@ -2,10 +2,10 @@
 <meta charset="utf-8">
 <title>Code action conformance page</title>
 <div id="monaco" style="position:absolute;top:0;left:0;width:600px;height:300px"></div>
-<div id="rustaco" style="position:absolute;top:0;left:0;width:600px;height:300px;display:none"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:600px;height:300px;display:none"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Milestone 7 code-action gates: Monaco and Rustaco on one page
+  // Milestone 7 code-action gates: Monaco and Ferroedit on one page
   // (codeaction-run.cjs). Each case registers the same code action
   // providers (with metadata, documentation, resolve behaviour and
   // test commands), markers and options, opens both editors with the
@@ -15,7 +15,7 @@
   // lightbulb, menu and message DOM (classes, rows, ARIA, geometry),
   // the gutter/highlight decorations, focus, the actions, the
   // lightbulb option and the provider/event trace after every step.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -45,8 +45,8 @@
     const [, monaco] = await window.ready;
     window.close(side);
     document.getElementById('monaco').style.display = side === 'monaco' ? 'block' : 'none';
-    document.getElementById('rustaco').style.display = side === 'rustaco' ? 'block' : 'none';
-    const api = side === 'monaco' ? monaco : rustaco;
+    document.getElementById('ferroedit').style.display = side === 'ferroedit' ? 'block' : 'none';
+    const api = side === 'monaco' ? monaco : ferroedit;
     apis[side] = api;
     trace = [];
     disposables[side] = [];
@@ -293,7 +293,7 @@
         .map((el) => [classes(el), el.textContent.replace(/\u00a0/g, ' '),
           [...el.querySelectorAll('*')].map((child) => classes(child))]) : null,
       contextMenuItems: [...document.querySelectorAll(
-        '.rustaco-context-menu .monaco-menu-item, .monaco-menu .action-label')]
+        '.ferroedit-context-menu .monaco-menu-item, .monaco-menu .action-label')]
         .map((el) => el.textContent.trim()).filter(Boolean),
       focused: active && root.contains(active)
         ? classes(active) || active.tagName.toLowerCase() : null,

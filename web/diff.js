@@ -1,6 +1,6 @@
 // The diff editor (`createDiffEditor`, `createMultiFileDiffEditor`),
 // Monaco 0.58.0's `DiffEditorWidget` and friends ported to plain JS
-// glue around two Rustaco editors. The diff computation runs in
+// glue around two Ferroedit editors. The diff computation runs in
 // the pinned editor worker (web/editor-worker.js), as Monaco's
 // does; everything
 // observable here — DOM structure and classes, layout arithmetic,
@@ -9,7 +9,7 @@
 //
 // The hide-unchanged widget's breadcrumbs come from the document-
 // symbol outline model of the modified model
-// (`diffEditorBreadcrumbs`), injected by `web/rustaco.js`. The
+// (`diffEditorBreadcrumbs`), injected by `web/ferroedit.js`. The
 // multi-file editor matches Monaco's standalone wrapper exactly:
 // it exposes only `dispose` and renders the loading placeholder,
 // because the wrapper offers no way to set models.
@@ -19,11 +19,11 @@ import { Position, Range } from './types.js';
 import { applyThemeOptions, onDidChangeTheme, registerEditorContainer, themeColor } from './theme.js';
 import { computeDiffInWorker } from './editor-worker.js';
 
-// The inner-editor factory, injected by `web/rustaco.js` to avoid a
+// The inner-editor factory, injected by `web/ferroedit.js` to avoid a
 // circular import: `(container, options) => StandaloneEditor`.
 let createInnerEditor = null;
 // The breadcrumbs outline source: `{ symbols(model), icon(kind),
-// onDidChange(listener) }`, injected by `web/rustaco.js` (which owns
+// onDidChange(listener) }`, injected by `web/ferroedit.js` (which owns
 // the document-symbol provider registry).
 let outlineSource = null;
 export function initDiffEditor(factory, outline) {
@@ -3445,7 +3445,7 @@ export function createDiffEditor(domElement, options, override) {
 // set models, so it renders the loading placeholder forever. The
 // virtualised scrolling, header actions and binary-file handling of
 // the full widget are therefore not reachable standalone, and
-// Rustaco matches the wrapper exactly rather than inventing a
+// Ferroedit matches the wrapper exactly rather than inventing a
 // content API.
 
 class MultiFileDiffEditor {

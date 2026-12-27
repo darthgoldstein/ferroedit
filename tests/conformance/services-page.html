@@ -12,9 +12,9 @@
       require(['vs/editor/editor.main'], () => resolve(window.monaco));
     });
   } else {
-    const rustaco = await import('../../web/rustaco.js');
-    await rustaco.ready();
-    api = rustaco.monaco;
+    const ferroedit = await import('../../web/ferroedit.js');
+    await ferroedit.ready();
+    api = ferroedit.monaco;
   }
   const extra = side === 'monaco'
     ? { editContext: false, pasteAs: { enabled: false }, minimap: { enabled: false } }
@@ -50,11 +50,11 @@
     await sleep(50);
     record('addCommand dispatched', [...calls]);
 
-    const gate = editor.createContextKey('rustacoTestGate', false);
+    const gate = editor.createContextKey('ferroeditTestGate', false);
     editor.addCommand(
       api.KeyMod.CtrlCmd | api.KeyCode.KeyU,
       () => calls.push('gated'),
-      'rustacoTestGate',
+      'ferroeditTestGate',
     );
     await key({ key: 'u', code: 'KeyU', ctrlKey: true });
     await sleep(50);
@@ -70,15 +70,15 @@
 
     // addKeybindingRule with commandArgs + when, then removal rule.
     const argCalls = [];
-    const disposable = api.editor.registerCommand('rustacoTest.echo', (accessor, arg) => {
+    const disposable = api.editor.registerCommand('ferroeditTest.echo', (accessor, arg) => {
       argCalls.push(arg);
       return `echo:${arg}`;
     });
     const rule = api.editor.addKeybindingRule({
       keybinding: api.KeyMod.CtrlCmd | api.KeyCode.KeyY,
-      command: 'rustacoTest.echo',
+      command: 'ferroeditTest.echo',
       commandArgs: 'from-key',
-      when: 'rustacoTestGate',
+      when: 'ferroeditTestGate',
     });
     await key({ key: 'y', code: 'KeyY', ctrlKey: true });
     await sleep(50);
@@ -94,16 +94,16 @@
 
     // Command stack: second registration wins, dispose reveals first.
     const stackCalls = [];
-    const first = api.editor.registerCommand('rustacoTest.stack', () => stackCalls.push('first'));
-    const second = api.editor.registerCommand('rustacoTest.stack', () => stackCalls.push('second'));
+    const first = api.editor.registerCommand('ferroeditTest.stack', () => stackCalls.push('first'));
+    const second = api.editor.registerCommand('ferroeditTest.stack', () => stackCalls.push('second'));
     await attempt('command stack top', async () => {
-      editor.trigger('test', 'rustacoTest.stack');
+      editor.trigger('test', 'ferroeditTest.stack');
       await sleep(20);
       return [...stackCalls];
     });
     second.dispose();
     await attempt('command stack revealed', async () => {
-      editor.trigger('test', 'rustacoTest.stack');
+      editor.trigger('test', 'ferroeditTest.stack');
       await sleep(20);
       return [...stackCalls];
     });

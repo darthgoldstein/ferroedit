@@ -1,11 +1,11 @@
 // Search conformance: Monaco's findMatches, findNextMatch and findPreviousMatch (headless Chromium) against the
-// Rustaco search (WASM, Node) on the same models, for a fixed-seed fuzz corpus. Exit 1 on any mismatch.
+// Ferroedit search (WASM, Node) on the same models, for a fixed-seed fuzz corpus. Exit 1 on any mismatch.
 //
 //   node tests/conformance/search-run.cjs [cases]     # default 400 cases
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
-const { RustacoModelRegistry } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { FerroeditModelRegistry } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -90,7 +90,7 @@ function makeCase(index) {
 
 // The Rust side of one case: the same operations on a model in the registry.
 function runRustCase(c) {
-  const reg = new RustacoModelRegistry();
+  const reg = new FerroeditModelRegistry();
   reg.createModel(c.resource, c.text, 'plaintext');
   const results = [];
   try {
@@ -135,7 +135,7 @@ async function main() {
           const key = `${c.ops[k].op} ${JSON.stringify(c.ops[k].search)} regex=${c.ops[k].isRegex} eol=${c.text.includes('\r\n') ? 'CRLF' : 'LF'}`;
           failingBy.set(key, (failingBy.get(key) || 0) + 1);
           if (failed <= 10) {
-            console.error(`${c.name} op ${k} ${JSON.stringify(c.ops[k])}\n  text ${JSON.stringify(c.text)}\n  monaco  ${m}\n  rustaco ${r}`);
+            console.error(`${c.name} op ${k} ${JSON.stringify(c.ops[k])}\n  text ${JSON.stringify(c.text)}\n  monaco  ${m}\n  ferroedit ${r}`);
           }
         }
       }

@@ -1,4 +1,4 @@
-// Compares the model API with Monaco's: every case of model-cases.js runs in a page with Monaco and in one with Rustaco,
+// Compares the model API with Monaco's: every case of model-cases.js runs in a page with Monaco and in one with Ferroedit,
 // and both have to log the same results and events.
 //
 //   NODE_PATH=$(npm root -g) node tests/conformance/model-run.cjs [part of a case name] [--show]
@@ -42,7 +42,7 @@ async function main() {
       await page.waitForFunction(() => window.runCase);
       return page;
     };
-    const [monaco, rustaco] = await Promise.all([open('monaco'), open('rustaco')]);
+    const [monaco, ferroedit] = await Promise.all([open('monaco'), open('ferroedit')]);
     const names = await monaco.evaluate(() => window.caseNames);
     let same = 0;
     let total = 0;
@@ -50,7 +50,7 @@ async function main() {
     for (let i = 0; i < names.length; i++) {
       // The random cases do not depend on the ones before them. The others may, by the numbers of the models.
       if (wanted.startsWith('random') && !names[i].startsWith(wanted)) continue;
-      const [a, b] = await Promise.all([monaco, rustaco].map((page) => page.evaluate((n) => window.runCase(n), i)));
+      const [a, b] = await Promise.all([monaco, ferroedit].map((page) => page.evaluate((n) => window.runCase(n), i)));
       if (!names[i].includes(wanted)) continue;
       if (names[i].startsWith('random') && a.some((l) => l.includes('Invalid array length'))) {
         console.log(`not compared, because Monaco's bracket parser fails: ${names[i]}`);
@@ -65,14 +65,14 @@ async function main() {
       }
       console.log(`differs: ${names[i]}`);
       if (show) {
-        console.log(JSON.stringify({ monaco: a, rustaco: b }));
+        console.log(JSON.stringify({ monaco: a, ferroedit: b }));
         continue;
       }
       let shown = 0;
       for (let line = 0; line < Math.max(a.length, b.length) && shown < 4; line++) {
         if (a[line] === b[line]) continue;
         shown++;
-        console.log(`  line ${line}\n    monaco:  ${(a[line] ?? '<end>').slice(0, 700)}\n    rustaco: ${(b[line] ?? '<end>').slice(0, 700)}`);
+        console.log(`  line ${line}\n    monaco:  ${(a[line] ?? '<end>').slice(0, 700)}\n    ferroedit: ${(b[line] ?? '<end>').slice(0, 700)}`);
       }
     }
     console.log(`model: ${same}/${total} cases match`);

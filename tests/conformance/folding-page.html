@@ -2,16 +2,16 @@
 <meta charset="utf-8">
 <title>Folding conformance page</title>
 <div id="monaco" style="width:600px;height:300px"></div>
-<div id="rustaco" style="width:600px;height:300px"></div>
+<div id="ferroedit" style="width:600px;height:300px"></div>
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // Milestone 7 folding gates: Monaco and Rustaco on one page
+  // Milestone 7 folding gates: Monaco and Ferroedit on one page
   // (folding-run.cjs). The snapshot compares the visible DOM lines and line
   // numbers, the gutter folding controls, the collapsed ellipsis, the
   // folding decorations, the visible ranges and scroll position, the model
   // value, the selections, the folding actions and the event trace after
   // scripted steps. Both sides wait out the 200ms folding debounce.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
   const loaded = new Promise((resolve) => {
     require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
     require(['vs/editor/editor.main'], () => resolve(window.monaco));
@@ -23,7 +23,7 @@
   window.open = async (side, c) => {
     const [, monaco] = await window.ready;
     window.close(side);
-    const api = side === 'monaco' ? monaco : rustaco;
+    const api = side === 'monaco' ? monaco : ferroedit;
     if (c.provider) {
       disposables[side] = api.languages.registerFoldingRangeProvider(
         c.provider.selector ?? (c.language ?? 'plaintext'), {

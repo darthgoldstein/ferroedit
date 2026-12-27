@@ -63,7 +63,7 @@ async function main() {
   await new Promise((resolve) => server.listen(0, resolve));
   const browser = await chromium.launch();
   try {
-    const [monaco, rustaco] = await Promise.all(['monaco', 'rustaco'].map(async (side) => {
+    const [monaco, ferroedit] = await Promise.all(['monaco', 'ferroedit'].map(async (side) => {
       const page = await browser.newPage();
       await page.goto(`http://localhost:${server.address().port}/tests/conformance/model-page.html?side=${side}`);
       await page.waitForFunction(() => window.runCase);
@@ -73,18 +73,18 @@ async function main() {
     let same = 0;
     let open = 0;
     for (const [name, value] of Object.entries(monaco)) {
-      if (rustaco[name] === value) same++;
+      if (ferroedit[name] === value) same++;
       else if ([...known].some((k) => name === k || name.startsWith(`${k}.`))) open++;
       else {
         process.exitCode = 1;
-        console.log(`differs: ${name}\n  monaco:  ${value}\n  rustaco: ${rustaco[name]}`);
+        console.log(`differs: ${name}\n  monaco:  ${value}\n  ferroedit: ${ferroedit[name]}`);
       }
     }
     console.log(`api: ${same}/${Object.keys(monaco).length} declarations and members match, ${open} of those that are not ported yet differ`);
     // The full-API audit (milestone 9): the remaining declarations
     // exercised against the oracle, compared key by key.
     const full = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage();
       await page.addInitScript(() => {
         window.MonacoEnvironment = { globalAPI: true };
@@ -105,13 +105,13 @@ async function main() {
     let fullSame = 0;
     for (const name of Object.keys(full.monaco)) {
       const a = canonical(full.monaco[name]);
-      const b = canonical(full.rustaco[name]);
+      const b = canonical(full.ferroedit[name]);
       if (a === b) fullSame++;
       else if (knownFull.has(name)) {
         console.log(`known difference: ${name}`);
       } else {
         process.exitCode = 1;
-        console.log(`full differs: ${name}\n  monaco:  ${a}\n  rustaco: ${b}`);
+        console.log(`full differs: ${name}\n  monaco:  ${a}\n  ferroedit: ${b}`);
       }
     }
     console.log(`api full: ${fullSame}/${Object.keys(full.monaco).length} audit cases match`);

@@ -1,4 +1,4 @@
-// Tokens conformance runner: monaco.editor.tokenize (headless Chromium, real Monaco) against the Rustaco Monarch
+// Tokens conformance runner: monaco.editor.tokenize (headless Chromium, real Monaco) against the Ferroedit Monarch
 // port (WASM, Node). Every Monarch language is tokenized over each corpus file, line by line: once before there is a
 // JSON model, when Monaco has no JSON tokenizer yet, and once with one.
 //
@@ -11,7 +11,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const { shard } = require('./shard.cjs');
-const { monarchTokenize, RustacoModelRegistry } = require(path.join(__dirname, '../../target/pkg-node/rustaco_wasm.js'));
+const { monarchTokenize, FerroeditModelRegistry } = require(path.join(__dirname, '../../target/pkg-node/ferroedit_wasm.js'));
 const { serverReady } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -27,7 +27,7 @@ const CORPUS = [
   'tests/conformance/cursor-page.html',
   'tests/conformance/tokens-page.html',
   'docs/PORT_PLAN.md',
-  'crates/rustaco-core/src/monarch.rs',
+  'crates/ferroedit-core/src/monarch.rs',
   'Cargo.toml',
   'scripts/build-wasm.sh',
   'scripts/gen-monarch-definitions.cjs',
@@ -36,7 +36,7 @@ const CORPUS = [
 ];
 
 const LANGUAGES = [
-  ...JSON.parse(fs.readFileSync(path.join(ROOT, 'crates/rustaco-core/data/monarch-definitions.json'), 'utf8')).map((e) => e.id),
+  ...JSON.parse(fs.readFileSync(path.join(ROOT, 'crates/ferroedit-core/data/monarch-definitions.json'), 'utf8')).map((e) => e.id),
   'plaintext',
 ];
 
@@ -63,35 +63,35 @@ async function main() {
     for (const jsonModel of [false, true]) {
       if (jsonModel) {
         await page.evaluate(() => window.createJsonModel());
-        new RustacoModelRegistry().createModel('inmemory://json', '1', 'json');
+        new FerroeditModelRegistry().createModel('inmemory://json', '1', 'json');
       }
       for (const languageId of selectedLanguages) {
         for (const sample of samples) {
           const monaco = await page.evaluate(([id, text]) => window.tokenizeCase(id, text), [languageId, sample.text]);
           compared++;
-          let rustaco;
+          let ferroedit;
           try {
-            rustaco = { lines: normalizeTokens(monarchTokenize(languageId, sample.text)) };
+            ferroedit = { lines: normalizeTokens(monarchTokenize(languageId, sample.text)) };
           } catch (e) {
-            rustaco = { threw: true, message: String(e && e.message !== undefined ? e.message : e) };
+            ferroedit = { threw: true, message: String(e && e.message !== undefined ? e.message : e) };
           }
-          if (monaco.threw || rustaco.threw) {
-            if (monaco.threw !== rustaco.threw) {
+          if (monaco.threw || ferroedit.threw) {
+            if (monaco.threw !== ferroedit.threw) {
               failed++;
-              console.error(`${languageId} ${sample.file}: threw monaco=${monaco.threw ? monaco.message : 'no'} rustaco=${rustaco.threw ? rustaco.message : 'no'}`);
+              console.error(`${languageId} ${sample.file}: threw monaco=${monaco.threw ? monaco.message : 'no'} ferroedit=${ferroedit.threw ? ferroedit.message : 'no'}`);
             }
             continue;
           }
           const a = JSON.stringify(monaco.lines);
-          const b = JSON.stringify(rustaco.lines);
+          const b = JSON.stringify(ferroedit.lines);
           if (a !== b) {
             failed++;
             if (failed <= 10) {
               const mLines = monaco.lines;
-              const rLines = rustaco.lines;
+              const rLines = ferroedit.lines;
               let line = 0;
               while (line < Math.max(mLines.length, rLines.length) && JSON.stringify(mLines[line]) === JSON.stringify(rLines[line])) line++;
-              console.error(`${languageId} ${sample.file} line ${line + 1}:\n  monaco  ${JSON.stringify(mLines[line])}\n  rustaco ${JSON.stringify(rLines[line])}`);
+              console.error(`${languageId} ${sample.file} line ${line + 1}:\n  monaco  ${JSON.stringify(mLines[line])}\n  ferroedit ${JSON.stringify(rLines[line])}`);
             }
           }
         }

@@ -34,7 +34,7 @@ import {
   setTokensProvider as coreSetTokensProvider,
   takeLanguageEvents,
   tokensProviderFactoryToResolve,
-} from './pkg/rustaco_wasm.js';
+} from './pkg/ferroedit_wasm.js';
 import { setColorMap as themeSetColorMap } from './theme.js';
 
 const basicListeners = new Map();

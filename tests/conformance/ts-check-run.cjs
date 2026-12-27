@@ -1,4 +1,4 @@
-// Conformance of the Rust port of TypeScript's checker (crates/rustaco-ts-checker) with the pinned
+// Conformance of the Rust port of TypeScript's checker (crates/ferroedit-ts-checker) with the pinned
 // typescriptServices.js that Monaco's TypeScript worker runs: the same files and options are given
 // to a language service that hosts them as the worker does, and to the port.
 //
@@ -493,7 +493,7 @@ async function runPort(binary, lines) {
 }
 
 async function main() {
-  execFileSync('cargo', ['build', '--release', '-q', '-p', 'rustaco-ts-checker', '--bin', 'ts-check-dump'], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ferroedit-ts-checker', '--bin', 'ts-check-dump'], { cwd: ROOT, stdio: 'inherit' });
   const binary = path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'release/ts-check-dump');
   const ts = await load();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-check-'));

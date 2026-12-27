@@ -1,0 +1,8 @@
+[package]
+name = "ferroedit-ts-binder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferroedit-ts-syntax = { path = "../ferroedit-ts-syntax" }

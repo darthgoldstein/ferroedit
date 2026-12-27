@@ -1,4 +1,4 @@
-# Benchmark: Rustaco vs Monaco
+# Benchmark: Ferroedit vs Monaco
 
 Headless Chromium, same fixtures and the same input for both editors.
 
@@ -14,9 +14,9 @@ The runner starts its own static server on port 8771.
 ## Files
 
 - `shared.js`: deterministic fixture generator, frame recorder, key timing. Loaded by both pages.
-- `rustaco.html`, `monaco.html`: the two editors, each exposing the same `adapter` interface.
+- `ferroedit.html`, `monaco.html`: the two editors, each exposing the same `adapter` interface.
 - `run.cjs`: runs every scenario, alternating editor order between repetitions. Writes raw JSON.
-- `report.cjs`: medians, min-max ranges, and bootstrap 95% CIs for Monaco/Rustaco ratios.
+- `report.cjs`: medians, min-max ranges, and bootstrap 95% CIs for Monaco/Ferroedit ratios.
 - `results/`: raw data. `RESULTS.md`: the generated report.
 
 ## What is measured
@@ -41,6 +41,6 @@ resources loaded for the editor.
 
 - Software rendering only (SwiftShader). Raster work happens off the main thread and is not
   counted in busy time, so frame-drop counts can hide raster cost.
-- Plain text, with Monaco's extra features turned off. Rustaco has fewer features, so this compares
+- Plain text, with Monaco's extra features turned off. Ferroedit has fewer features, so this compares
   editor cores under the same workload, not feature sets.
 - Monaco's default `stopRenderingLineAfter` (10,000 characters) is left on.

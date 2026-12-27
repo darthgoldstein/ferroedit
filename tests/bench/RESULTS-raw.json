@@ -6,9 +6,9 @@
   "scrollSteps": 120,
   "scrollStepPx": 400,
   "runs": {
-    "rustaco": [
+    "ferroedit": [
       {
-        "side": "rustaco",
+        "side": "ferroedit",
         "errors": [],
         "meta": {
           "loadMs": 141.09999999962747,
@@ -389,7 +389,7 @@
         }
       },
       {
-        "side": "rustaco",
+        "side": "ferroedit",
         "errors": [],
         "meta": {
           "loadMs": 154.90000000037253,
@@ -770,7 +770,7 @@
         }
       },
       {
-        "side": "rustaco",
+        "side": "ferroedit",
         "errors": [],
         "meta": {
           "loadMs": 133.5,
@@ -1151,7 +1151,7 @@
         }
       },
       {
-        "side": "rustaco",
+        "side": "ferroedit",
         "errors": [],
         "meta": {
           "loadMs": 120.20000000018626,
@@ -1532,7 +1532,7 @@
         }
       },
       {
-        "side": "rustaco",
+        "side": "ferroedit",
         "errors": [],
         "meta": {
           "loadMs": 138.20000000018626,

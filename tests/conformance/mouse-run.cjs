@@ -238,16 +238,16 @@ async function main() {
   const browser = await chromium.launch();
   try {
     const monaco = await runSide(browser, port, 'monaco');
-    const rustaco = await runSide(browser, port, 'rustaco');
+    const ferroedit = await runSide(browser, port, 'ferroedit');
     let same = 0;
     const names = Object.keys(monaco);
     for (const name of names) {
       const a = JSON.stringify(monaco[name]);
-      const b = JSON.stringify(rustaco[name]);
+      const b = JSON.stringify(ferroedit[name]);
       if (a === b) same++;
       else {
         process.exitCode = 1;
-        console.log(`differs: ${name}\n  monaco:  ${a}\n  rustaco: ${b}`);
+        console.log(`differs: ${name}\n  monaco:  ${a}\n  ferroedit: ${b}`);
       }
     }
     console.log(`mouse: ${same}/${names.length} drag cases match Monaco`);

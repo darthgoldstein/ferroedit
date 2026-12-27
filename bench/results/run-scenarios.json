@@ -22,7 +22,7 @@
   "results": [
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "lines": 1000,
       "loadMs": 30.0999999998603,
@@ -56,7 +56,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "loadMs": 18.399999999906868,
       "longLineBusy": 6.31567048352689,
@@ -160,7 +160,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "lines": 1000,
       "loadMs": 27.800000000046566,
@@ -194,7 +194,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "loadMs": 24.800000000046566,
       "longLineBusy": 6.142702445950567,
@@ -206,7 +206,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "lines": 1000,
       "loadMs": 20.4000000001397,
@@ -240,7 +240,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "loadMs": 23.899999999906868,
       "longLineBusy": 6.216884262961619,
@@ -344,7 +344,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "lines": 1000,
       "loadMs": 15.699999999953434,
@@ -378,7 +378,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "loadMs": 26.100000000093132,
       "longLineBusy": 6.206586857559017,
@@ -390,7 +390,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "lines": 1000,
       "loadMs": 32,
@@ -424,7 +424,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 1000,
       "loadMs": 29.100000000093132,
       "longLineBusy": 6.168993227409123,
@@ -482,7 +482,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "lines": 10000,
       "loadMs": 18.100000000093132,
@@ -516,7 +516,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "loadMs": 23.0999999998603,
       "longLineBusy": 6.08856587181034,
@@ -620,7 +620,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "lines": 10000,
       "loadMs": 18.100000000093132,
@@ -654,7 +654,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "loadMs": 23,
       "longLineBusy": 6.218430763509109,
@@ -666,7 +666,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "lines": 10000,
       "loadMs": 20.699999999953434,
@@ -700,7 +700,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "loadMs": 23.300000000046566,
       "longLineBusy": 6.062345974642906,
@@ -804,7 +804,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "lines": 10000,
       "loadMs": 17.800000000046566,
@@ -838,7 +838,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "loadMs": 23.399999999906868,
       "longLineBusy": 6.066893729126508,
@@ -850,7 +850,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "lines": 10000,
       "loadMs": 17.299999999813735,
@@ -884,7 +884,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 10000,
       "loadMs": 23.200000000186265,
       "longLineBusy": 6.0493357913934585,
@@ -942,7 +942,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "lines": 100000,
       "loadMs": 59.5,
@@ -976,7 +976,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "loadMs": 61.59999999962747,
       "longLineBusy": 6.249746301347047,
@@ -1080,7 +1080,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "lines": 100000,
       "loadMs": 56.10000000009313,
@@ -1114,7 +1114,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "loadMs": 59.5,
       "longLineBusy": 5.825439522938225,
@@ -1126,7 +1126,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "lines": 100000,
       "loadMs": 57.5,
@@ -1160,7 +1160,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "loadMs": 62.700000000186265,
       "longLineBusy": 5.894350725404595,
@@ -1264,7 +1264,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "lines": 100000,
       "loadMs": 56.90000000037253,
@@ -1298,7 +1298,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "loadMs": 60.299999999813735,
       "longLineBusy": 6.207716802622978,
@@ -1310,7 +1310,7 @@
     },
     {
       "scenario": "main",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "lines": 100000,
       "loadMs": 58.200000000186265,
@@ -1344,7 +1344,7 @@
     },
     {
       "scenario": "longline",
-      "editor": "rustaco",
+      "editor": "ferroedit",
       "size": 100000,
       "loadMs": 62.10000000009313,
       "longLineBusy": 6.222275909814159,

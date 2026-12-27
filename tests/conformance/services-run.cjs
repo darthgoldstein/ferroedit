@@ -1,5 +1,5 @@
 // Milestone 8 services conformance: context keys, when expressions,
-// command stack, keybinding rules, Monaco against Rustaco.
+// command stack, keybinding rules, Monaco against Ferroedit.
 //
 //   node tests/conformance/services-run.cjs
 const path = require('node:path');
@@ -18,7 +18,7 @@ async function main() {
   let compared = 0;
   try {
     const pages = {};
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage();
       page.on('pageerror', (e) => console.error(`${side} page error:`, e.message));
       page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.error(`${side} console:`, m.text().slice(0,300)); });
@@ -33,7 +33,7 @@ async function main() {
     }
     // The override page gets a fresh page per side: the first
     // create fixes the service overrides.
-    for (const side of ['monaco', 'rustaco']) {
+    for (const side of ['monaco', 'ferroedit']) {
       const page = await browser.newPage();
       page.on('pageerror', (e) => console.error(`${side} page error:`, e.message));
       await page.goto(`http://localhost:${PORT}/tests/conformance/override-page.html?side=${side}`);
@@ -41,17 +41,17 @@ async function main() {
       pages[side] = pages[side].concat(await page.evaluate(() => window.run()));
       await page.close();
     }
-    const rustaco = new Map(pages.rustaco);
+    const ferroedit = new Map(pages.ferroedit);
     for (const [name, expected] of pages.monaco) {
       compared++;
-      const actual = rustaco.get(name);
+      const actual = ferroedit.get(name);
       if (JSON.stringify(actual) === JSON.stringify(expected)) {
         console.log(`ok ${name}`);
       } else {
         failed++;
         console.log(`FAIL ${name}`);
         console.log('  monaco:  ' + JSON.stringify(expected).slice(0, 500));
-        console.log('  rustaco: ' + JSON.stringify(actual).slice(0, 500));
+        console.log('  ferroedit: ' + JSON.stringify(actual).slice(0, 500));
       }
     }
     console.log(`services: ${compared - failed} of ${compared} cases match Monaco`);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Rustaco editor demo</title>
+  <title>Ferroedit editor demo</title>
   <style>
     html, body { height: 100%; margin: 0; }
     body { display: flex; flex-direction: column; background: #1e1e1e; color: #d4d4d4; font-family: system-ui, sans-serif; }
@@ -16,7 +16,7 @@
 </head>
 <body>
   <header>
-    <strong>Rustaco</strong>
+    <strong>Ferroedit</strong>
     <button id="undo" type="button">Undo</button>
     <button id="redo" type="button">Redo</button>
     <span id="status">loading WebAssembly…</span>
@@ -24,7 +24,7 @@
   <div id="editor"></div>
 
   <script type="module">
-    import { ready, monaco } from './rustaco.js';
+    import { ready, monaco } from './ferroedit.js';
 
     const SAMPLE = [
       '// Type here. Click to place the cursor, drag to select.',

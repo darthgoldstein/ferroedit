@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
-<title>View bench: Rustaco M9 vs Monaco 0.58.0</title>
+<title>View bench: Ferroedit M9 vs Monaco 0.58.0</title>
 <style>
   html, body { margin: 0; background: #1e1e1e; }
   /* Same editor box for both editors; the runner sets the same viewport. */
@@ -13,15 +13,15 @@
      earlier runs. Defaults spawn the real workers on both sides. -->
 <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 <script type="module">
-  // One page, one editor per load: ?side=monaco|rustaco. The runner loads
+  // One page, one editor per load: ?side=monaco|ferroedit. The runner loads
   // this page fresh (new browser context) for every repetition and runs the
   // two editors strictly sequentially, so neither editor's DOM, workers or
   // JIT state can contaminate the other. Methodology follows bench/
   // (deterministic fixture, CDP busy time minus idle, frame recorder,
   // keydown handler timing); there is no spike/RESULTS.md to reuse.
-  import { ready, monaco as rustaco } from '../../web/rustaco.js';
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
 
-  const side = new URLSearchParams(location.search).get('side') || 'rustaco';
+  const side = new URLSearchParams(location.search).get('side') || 'ferroedit';
 
   // Deterministic fixture: identical bytes for both editors and every rep.
   // JavaScript-shaped lines so both editors tokenize/highlight for real.
@@ -103,7 +103,7 @@
     });
   } else {
     await ready(); // WASM init; excluded from initial-render timing, reported separately
-    api = rustaco;
+    api = ferroedit;
   }
   const loadMs = performance.now() - tLoad0;
 

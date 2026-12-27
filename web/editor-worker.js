@@ -7,7 +7,7 @@
 // model syncing, the too-large-for-syncing guards, the 1000ms
 // minimal-edits timeout and the five-minute idle stop. Monaco's
 // editor worker has no tokenization method: tokenization runs on
-// the main thread in Monaco, and in Rustaco's core here.
+// the main thread in Monaco, and in Ferroedit's core here.
 
 import { modelService } from './model.js';
 import { MonacoWebWorker } from './workers.js';

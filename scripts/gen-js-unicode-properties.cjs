@@ -1,4 +1,4 @@
-// Writes crates/rustaco-core/src/unicode_props.rs: the code point ranges of the Unicode properties that js_regex
+// Writes crates/ferroedit-core/src/unicode_props.rs: the code point ranges of the Unicode properties that js_regex
 // supports in `\p{...}`, read from Node's own RegExp (`\p{Name}` with the `u` flag). Names Node does not know are
 // left out. Scripts and other properties are not in the table; js_regex rejects them.
 //
@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const out = path.join(__dirname, '../crates/rustaco-core/src/unicode_props.rs');
+const out = path.join(__dirname, '../crates/ferroedit-core/src/unicode_props.rs');
 
 const GENERAL_CATEGORY = [
   'L', 'Letter', 'LC', 'Cased_Letter', 'Lu', 'Uppercase_Letter', 'Ll', 'Lowercase_Letter', 'Lt', 'Titlecase_Letter',

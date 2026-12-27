@@ -20,7 +20,7 @@ function source() {
 
 async function load() {
   const text = source();
-  const file = path.join(os.tmpdir(), `rustaco-pinned-ts-${crypto.createHash('sha1').update(text).digest('hex')}.mjs`);
+  const file = path.join(os.tmpdir(), `ferroedit-pinned-ts-${crypto.createHash('sha1').update(text).digest('hex')}.mjs`);
   if (!fs.existsSync(file)) fs.writeFileSync(file, text);
   return (await import(pathToFileURL(file).href)).typescript;
 }

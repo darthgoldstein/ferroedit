@@ -1,4 +1,4 @@
-// Conformance of the Rust port of TypeScript's parser (crates/rustaco-ts-syntax) with the pinned
+// Conformance of the Rust port of TypeScript's parser (crates/ferroedit-ts-syntax) with the pinned
 // typescriptServices.js that Monaco's TypeScript worker runs: every node (kind, range, flags, text,
 // properties and doc comments), every node array, and every diagnostic of the same source must be
 // equal.
@@ -150,7 +150,7 @@ function firstDifference(ts, schema, expected, actual) {
 }
 
 async function main() {
-  execFileSync('cargo', ['build', '--release', '-q', '-p', 'rustaco-ts-syntax', '--bin', 'ts-dump'], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('cargo', ['build', '--release', '-q', '-p', 'ferroedit-ts-syntax', '--bin', 'ts-dump'], { cwd: ROOT, stdio: 'inherit' });
   const binary = path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'release/ts-dump');
   const ts = await load();
   const schema = childSchema(pinnedSource());

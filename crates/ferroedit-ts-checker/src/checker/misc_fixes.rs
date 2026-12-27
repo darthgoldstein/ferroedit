@@ -56,6 +56,81 @@ pub(crate) fn answers(code: u32) -> bool {
 }
 
 impl<'p> Checker<'p> {
+    /// `invalidImportSyntax`: a namespace import that is called or passed on where the module's
+    /// default export was meant.
+    pub(crate) fn fix_invalid_import(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        const NAME: &str = "invalidImportSyntax";
+        let token = self.token_for(fixes, start);
+        let mut node = if token.written { token.node } else { self.token_parent(token) };
+        let calls = code == d::This_expression_is_not_callable.code;
+        let expression = if calls || code == d::This_expression_is_not_constructable.code {
+            let wanted = if calls { k::CALL_EXPRESSION } else { k::NEW_EXPRESSION };
+            while node.is_some() && self.kind(node) != wanted {
+                node = self.parent(node);
+            }
+            if node.is_none() {
+                return;
+            }
+            self.expression(node)
+        } else {
+            while node.is_some() && !(self.fix_start(node) == start && self.end(node) == start + length) {
+                node = self.parent(node);
+            }
+            if node.is_none() {
+                return;
+            }
+            node
+        };
+        let t = self.get_type_of_node(expression);
+        let symbol = self.ty(t).symbol;
+        if symbol == 0 || self.symbol(symbol).flags & sf::TRANSIENT == 0 {
+            return;
+        }
+        let import = self.links(symbol).originating_import;
+        if import.is_none() {
+            return;
+        }
+        let is_call = self.kind(import) == k::CALL_EXPRESSION;
+        if !is_call && import.file == fixes.file {
+            // The name the whole module is bound to, and what it comes from.
+            let (name, specifier) = match self.kind(import) {
+                k::IMPORT_DECLARATION => {
+                    let clause = self.child(import, F::ImportClause);
+                    let bindings = if clause.is_some() { self.child(clause, F::NamedBindings) } else { Node::NONE };
+                    if bindings.is_none() || self.kind(bindings) != k::NAMESPACE_IMPORT {
+                        (Node::NONE, Node::NONE)
+                    } else {
+                        (self.name(bindings), self.child(import, F::ModuleSpecifier))
+                    }
+                }
+                k::IMPORT_EQUALS_DECLARATION => {
+                    let reference = self.child(import, F::ModuleReference);
+                    (self.name(import), self.expression(reference))
+                }
+                _ => (Node::NONE, Node::NONE),
+            };
+            if name.is_some() && specifier.is_some() {
+                let (name, specifier) = (self.node_text(name), self.node_text(specifier));
+                let semicolon = if self.probably_uses_semicolons(fixes.file) { ";" } else { "" };
+                let mut written = vec![[units("import "), name.clone(), units(" from "), specifier.clone(), units(semicolon)].concat()];
+                if self.program.options.emit_module_kind() == 1 {
+                    written.push([units("import "), name, units("=require("), specifier, units(")"), units(semicolon)].concat());
+                }
+                for text in written {
+                    let mut tracker = Tracker::default();
+                    self.replace(&mut tracker, import, text.clone());
+                    self.fix(fixes, tracker, NAME, description(d::Replace_import_with_0, &[&text]), out);
+                }
+            }
+        }
+        if u::is_expression(self.tree(expression), expression.id) && self.name_of_declaration(self.parent(expression)) != expression {
+            let mut tracker = Tracker::default();
+            let text = [self.node_text(expression), units(".default")].concat();
+            self.replace(&mut tracker, expression, text);
+            self.fix(fixes, tracker, NAME, description(d::Use_synthetic_default_member, &[]), out);
+        }
+    }
+
     /// `fixImplicitThis`: a nested function that uses `this` becomes an arrow function.
     pub(crate) fn fix_implicit_this(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
         const NAME: &str = "fixImplicitThis";

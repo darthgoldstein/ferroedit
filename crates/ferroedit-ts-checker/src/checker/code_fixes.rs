@@ -264,6 +264,23 @@ impl<'p> Checker<'p> {
         if let Some(implements) = super::class_fixes::answers(code) {
             self.fix_class_members(fixes, start, implements, out);
         }
+        if is(&[
+            d::This_expression_is_not_callable,
+            d::This_expression_is_not_constructable,
+            d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1,
+            d::Type_0_does_not_satisfy_the_constraint_1,
+            d::Type_0_is_not_assignable_to_type_1,
+            d::Type_0_is_not_assignable_to_type_1_Two_different_types_with_this_name_exist_but_they_are_unrelated,
+            d::Type_predicate_0_is_not_assignable_to_1,
+            d::Property_0_of_type_1_is_not_assignable_to_2_index_type_3,
+            d::_0_index_type_1_is_not_assignable_to_2_index_type_3,
+            d::Property_0_in_type_1_is_not_assignable_to_the_same_property_in_base_type_2,
+            d::Property_0_in_type_1_is_not_assignable_to_type_2,
+            d::Property_0_of_JSX_spread_attribute_is_not_assignable_to_target_property,
+            d::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1,
+        ]) {
+            self.fix_invalid_import(fixes, code, start, length, out);
+        }
         if super::misc_fixes::answers(code) {
             self.fix_misc(fixes, code, start, length, out);
         }

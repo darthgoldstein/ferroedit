@@ -16,7 +16,7 @@ const NO_TRUNCATION: u32 = 1;
 
 /// What a new node's text parses inside.
 #[derive(Clone, Copy)]
-enum Wrapper {
+pub(crate) enum Wrapper {
     Class,
     Interface,
     Object,
@@ -25,7 +25,7 @@ enum Wrapper {
 }
 
 /// A line of a new declaration, and how deep it is inside it.
-type Line = (i64, Vec<u16>);
+pub(crate) type Line = (i64, Vec<u16>);
 
 fn join(parts: &[&[u16]]) -> Vec<u16> {
     parts.concat()
@@ -485,7 +485,7 @@ impl<'p> Checker<'p> {
         (join(&[&asterisk, name, &type_parameters, &units("("), &parameters, &units(")")]), returned)
     }
 
-    fn stub(&self, fixes: &Fixes, header: Vec<u16>, message: &str) -> Vec<Line> {
+    pub(crate) fn stub(&self, fixes: &Fixes, header: Vec<u16>, message: &str) -> Vec<Line> {
         let message = self.string_literal(fixes, &units(message));
         vec![
             (0, join(&[&header, &units(" {")])),
@@ -825,7 +825,7 @@ impl<'p> Checker<'p> {
         out
     }
 
-    fn wrapper_of(&self, container: Node) -> Wrapper {
+    pub(crate) fn wrapper_of(&self, container: Node) -> Wrapper {
         match self.kind(container) {
             k::CLASS_DECLARATION | k::CLASS_EXPRESSION => Wrapper::Class,
             k::INTERFACE_DECLARATION | k::TYPE_LITERAL => Wrapper::Interface,
@@ -850,6 +850,10 @@ impl<'p> Checker<'p> {
 
     /// `insertMemberAtStart` and `finishClassesWithNodesInsertedAtStart`.
     fn insert_member_at_start(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, n: Node, lines: &[Line]) {
+        self.insert_at_start(fixes, tracker, n, &[lines]);
+    }
+
+    pub(crate) fn insert_at_start(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, n: Node, inserted: &[&[Line]]) {
         let Some(open) = self.open_brace_end(fixes, n) else { return };
         let members = self.elements(n, F::Members);
         let mut guessed: Option<i64> = None;
@@ -871,12 +875,15 @@ impl<'p> Checker<'p> {
         let start = self.fix_start(n);
         let base = guessed.unwrap_or_else(|| self.column_of_line(fixes, start) + fixes.options.indent_size);
         let interface = self.kind(n) == k::INTERFACE_DECLARATION;
-        let suffix = if interface && members.is_empty() && lines.last().is_some_and(|l| l.1.last() != Some(&u16::from(b';'))) {
-            units(";")
-        } else {
-            Vec::new()
-        };
-        let text = self.inserted(fixes, self.wrapper_of(n), &units("\n"), lines, base, &suffix, true);
+        let mut texts = Vec::new();
+        for lines in inserted {
+            let suffix = if interface && members.is_empty() && lines.last().is_some_and(|l| l.1.last() != Some(&u16::from(b';'))) {
+                units(";")
+            } else {
+                Vec::new()
+            };
+            texts.push(self.inserted(fixes, self.wrapper_of(n), &units("\n"), lines, base, &suffix, true));
+        }
         let close = self.end(n) - 1;
         let single_line = line_start(fixes.text, open as usize) == line_start(fixes.text, close as usize);
         // Braces the parser did not find are left alone.
@@ -885,14 +892,16 @@ impl<'p> Checker<'p> {
         if members.is_empty() && single_line && open != close {
             tracker.changes.push((fixes.file, open, close, Vec::new()));
         }
-        tracker.changes.push((fixes.file, open, open, text));
+        for text in texts {
+            tracker.changes.push((fixes.file, open, open, text));
+        }
         if single_line {
             tracker.changes.push((fixes.file, close, close, vec![10]));
         }
     }
 
     /// `insertNodeAfter` for a class element or a statement.
-    fn insert_after_member(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, after: Node, lines: &[Line]) {
+    pub(crate) fn insert_after_member(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, after: Node, lines: &[Line]) {
         let at = self.adjusted_end(after, false);
         let block = matches!(self.kind(after), k::CLASS_DECLARATION | k::MODULE_DECLARATION);
         let statement = !matches!(
@@ -906,7 +915,14 @@ impl<'p> Checker<'p> {
         } else {
             Vec::new()
         };
-        let base = self.column_of_line(fixes, self.fix_start(after));
+        // `SmartIndenter` takes a member's own indentation after a `;`, and counts from the
+        // braces around it after a `}`.
+        let end = self.end(after) as usize;
+        let base = if end > 0 && fixes.text[end - 1] == u16::from(b'}') && !statement {
+            self.column_of_line(fixes, self.fix_start(self.parent(after))) + fixes.options.indent_size
+        } else {
+            self.column_of_line(fixes, self.fix_start(after))
+        };
         let keep = !prefix.is_empty() || line_start(fixes.text, at as usize) == at as usize;
         let wrapper = self.wrapper_of(self.parent(after));
         let text = self.inserted(fixes, wrapper, &prefix, lines, base, &units("\n"), keep);

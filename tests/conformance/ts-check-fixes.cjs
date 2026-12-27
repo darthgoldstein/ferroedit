@@ -336,6 +336,7 @@ export class A {
     'lib.js': "exports.a = 1;\n",
   }),
   one('jsdoc-ts', `/** @type {number} */\nlet a;\n/** @param {string} b\n * @returns {void} */\nfunction f(b) {}\n`),
+  one('implements-more', `interface A { a: string; m(x?: number, ...y: string[]): void; o?: () => Promise<this>; [n: number]: string }\ninterface B<T> { get(): T; set(value: T): void; readonly list: T[]; }\nclass C implements A, B<number> {\n  constructor(public z: number) {}\n}\nclass D implements B<string> {\n  own = 1;\n}\ndeclare class E { static s: number; private p; protected q: string; r(): any }\nclass F implements E {}\nabstract class G<T> { protected abstract get v(): T; abstract set v(x: T); public abstract f<U extends T>(u: U): U; }\nclass H extends G<string> { }\nconst I = class extends G<number> {};\n`),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

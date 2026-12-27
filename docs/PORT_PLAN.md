@@ -1536,11 +1536,13 @@ divergences.
     (`checker/infer_fixes.rs`), an empty export, a missing `super`
     call, an async function's return type, `void` in a resolved
     `Promise`, JSDoc types in TypeScript and missing constraints
-    (`checker/misc_fixes.rs`). Text the printer writes is formatted
+    (`checker/misc_fixes.rs`), and the members a class lacks of an
+    interface it implements or an abstract class it extends
+    (`checker/class_fixes.rs`; overloaded methods are not ported). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 237 of 237
-    cases, and 772 of 779 broken-code cases with
-    `WIDE=1` (the other seven differ only on files with syntax errors: how
+    `ts-check-run.cjs --feature=codefixes` compares those: 238 of 238
+    cases, and 771 of 779 broken-code cases with
+    `WIDE=1` (the other eight differ only on files with syntax errors: how
     deeply an insertion at the end is indented, and one missing fix). It also lists the pinned compiler's other fixes by how
     often it offered them.
     Gaps: the other quick fixes (missing JSX attributes, missing members

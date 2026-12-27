@@ -222,6 +222,9 @@ impl<'p> Checker<'p> {
         ]) {
             self.fix_missing_member(fixes, code, start, out);
         }
+        if let Some(implements) = super::class_fixes::answers(code) {
+            self.fix_class_members(fixes, start, implements, out);
+        }
         if super::misc_fixes::answers(code) {
             self.fix_misc(fixes, code, start, length, out);
         }

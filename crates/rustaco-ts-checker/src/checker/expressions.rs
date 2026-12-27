@@ -357,7 +357,7 @@ impl<'p> Checker<'p> {
             self.check_grammar_type_arguments(node);
         }
         if self.program.options.emit_script_target() < 2 {
-            self.check_external_emit_helpers(node);
+            self.check_external_emit_helpers(node, 262144);
         }
         let signature = self.get_resolved_signature(node);
         self.check_deprecated_signature(signature, node);
@@ -982,7 +982,12 @@ impl<'p> Checker<'p> {
                 || self.program.options.emit_script_target() < 99
                 || !self.program.options.use_define_for_class_fields())
         {
-            self.check_external_emit_helpers(node);
+            if assignment != 0 {
+                self.check_external_emit_helpers(node, 1048576);
+            }
+            if assignment != 1 {
+                self.check_external_emit_helpers(node, 524288);
+            }
         }
         // The member the name stands for, from the classes around it.
         let mut lexical = 0;

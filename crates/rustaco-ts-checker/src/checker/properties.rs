@@ -726,7 +726,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `escapeLeadingUnderscores`.
-    fn escaped_name(&mut self, text: Vec<u16>) -> Atom {
+    pub(crate) fn escaped_name(&mut self, text: Vec<u16>) -> Atom {
         if text.starts_with(&[u16::from(b'_'), u16::from(b'_')]) {
             let mut escaped = vec![u16::from(b'_')];
             escaped.extend(text);

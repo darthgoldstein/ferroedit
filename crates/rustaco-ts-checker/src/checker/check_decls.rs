@@ -308,8 +308,14 @@ impl<'p> Checker<'p> {
         if flags & function_flags::INVALID == 0 {
             let target = self.program.options.emit_script_target();
             let both = function_flags::ASYNC | function_flags::GENERATOR;
-            if flags & both == both && target < 5 || flags & both == function_flags::ASYNC && target < 4 || flags & both != 0 && target < 2 {
-                self.check_external_emit_helpers(node);
+            if flags & both == both && target < 5 {
+                self.check_external_emit_helpers(node, 6144);
+            }
+            if flags & both == function_flags::ASYNC && target < 4 {
+                self.check_external_emit_helpers(node, 64);
+            }
+            if flags & both != 0 && target < 2 {
+                self.check_external_emit_helpers(node, 128);
             }
         }
         let type_parameters = self.get_effective_type_parameter_declarations(node);
@@ -2377,9 +2383,98 @@ impl<'p> Checker<'p> {
         false
     }
 
-    pub(crate) fn check_external_emit_helpers(&mut self, _location: Node) {
-        if self.program.options.import_helpers {
-            self.unported("external emit helpers");
+    /// `checkExternalEmitHelpers`: what `importHelpers` asks of `tslib` for syntax that needs it.
+    pub(crate) fn check_external_emit_helpers(&mut self, location: Node, helpers: u32) {
+        if !self.program.options.import_helpers {
+            return;
+        }
+        let tree = self.tree(location);
+        let common_js = matches!(self.program.options.emit_module_kind(), 1 | 100..=199);
+        let effective_module = tree.external_module_indicator != 0
+            || common_js && self.program.files[location.file as usize].bound.common_js_module_indicator != 0;
+        if !effective_module || self.node_flags(location) & node_flags::AMBIENT != 0 {
+            return;
+        }
+        let module = match self.helpers_modules.get(&location.file) {
+            Some(&module) => module,
+            None => {
+                let message = d::This_syntax_requires_an_imported_helper_but_module_0_cannot_be_found;
+                let found = self.resolve_external_module(location, &utf16("tslib"), message, location);
+                let module = if found == 0 { self.unknown_symbol } else { found };
+                self.helpers_modules.insert(location.file, module);
+                module
+            }
+        };
+        if module == self.unknown_symbol {
+            return;
+        }
+        let requested = self.requested_helpers.get(&module).copied().unwrap_or(0);
+        if requested & helpers == helpers {
+            return;
+        }
+        let unchecked = helpers & !requested;
+        for bit in 0..25 {
+            let helper = unchecked & (1 << bit);
+            if helper == 0 {
+                continue;
+            }
+            for &name in self.helper_names(helper) {
+                let exports = self.get_exports_of_module(module);
+                let atom = self.escaped_name(utf16(name));
+                let found = self.get_symbol(exports, atom, sf::VALUE);
+                let symbol = self.resolve_symbol(found);
+                let library = utf16("tslib");
+                if symbol == 0 {
+                    let message = d::This_syntax_requires_an_imported_helper_named_1_which_does_not_exist_in_0_Consider_upgrading_your_version_of_0;
+                    self.error(location, message, &[&library, &utf16(name)]);
+                    continue;
+                }
+                let parameters = match helper {
+                    524288 => 4,
+                    1048576 => 5,
+                    1024 => 3,
+                    _ => continue,
+                };
+                let signatures = self.get_signatures_of_symbol(symbol);
+                if !signatures.iter().any(|&s| self.get_parameter_count(s) >= parameters) {
+                    let message = d::This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0;
+                    let count = utf16(&parameters.to_string());
+                    self.error(location, message, &[&library, &utf16(name), &count]);
+                }
+            }
+        }
+        *self.requested_helpers.entry(module).or_insert(0) |= helpers;
+    }
+
+    fn helper_names(&self, helper: u32) -> &'static [&'static str] {
+        match helper {
+            1 => &["__extends"],
+            2 => &["__assign"],
+            4 => &["__rest"],
+            8 if self.program.options.experimental_decorators => &["__decorate"],
+            8 => &["__esDecorate", "__runInitializers"],
+            16 => &["__metadata"],
+            32 => &["__param"],
+            64 => &["__awaiter"],
+            128 => &["__generator"],
+            256 => &["__values"],
+            512 => &["__read"],
+            1024 => &["__spreadArray"],
+            2048 => &["__await"],
+            4096 => &["__asyncGenerator"],
+            8192 => &["__asyncDelegator"],
+            16384 => &["__asyncValues"],
+            32768 => &["__exportStar"],
+            65536 => &["__importStar"],
+            131072 => &["__importDefault"],
+            262144 => &["__makeTemplateObject"],
+            524288 => &["__classPrivateFieldGet"],
+            1048576 => &["__classPrivateFieldSet"],
+            2097152 => &["__classPrivateFieldIn"],
+            4194304 => &["__setFunctionName"],
+            8388608 => &["__propKey"],
+            16777216 => &["__addDisposableResource", "__disposeResources"],
+            _ => &[],
         }
     }
 

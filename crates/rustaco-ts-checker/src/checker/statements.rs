@@ -254,11 +254,11 @@ impl<'p> Checker<'p> {
             } else {
                 let flags = self.function_flags(container);
                 if flags & 6 == 2 && self.program.options.emit_script_target() < 5 {
-                    self.check_external_emit_helpers(node);
+                    self.check_external_emit_helpers(node, 16384);
                 }
             }
         } else if self.program.options.downlevel_iteration && self.program.options.emit_script_target() < 2 {
-            self.check_external_emit_helpers(node);
+            self.check_external_emit_helpers(node, 256);
         }
         let initializer = self.initializer(node);
         if self.kind(initializer) == k::VARIABLE_DECLARATION_LIST {

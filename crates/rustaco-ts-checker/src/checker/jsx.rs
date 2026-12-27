@@ -42,7 +42,7 @@ impl<'p> Checker<'p> {
 
     fn jsx_pragma(&self, location: Node, name: &str) -> Option<Vec<u16>> {
         let tree = self.tree(location);
-        tree.jsx_pragmas.iter().find(|p| p.0 == name).and_then(|p| p.1.clone())
+        tree.jsx_pragmas.iter().rfind(|p| p.0 == name).and_then(|p| p.1.clone())
     }
 
     fn is_jsx_opening_fragment(&self, node: Node) -> bool {

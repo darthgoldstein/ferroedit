@@ -28,11 +28,154 @@ impl<'p> Checker<'p> {
     pub(crate) fn check_class_expression(&mut self, node: Node) -> TypeId {
         self.check_class_like_declaration(node);
         self.check_node_deferred(node);
-        if self.name(node).is_none() && self.program.options.emit_script_target() < 9 {
-            self.check_external_emit_helpers(node);
-        }
+        self.check_class_expression_external_helpers(node);
         let symbol = self.get_symbol_of_declaration(node);
         self.get_type_of_symbol(symbol)
+    }
+
+    /// `checkClassExpressionExternalHelpers`: a class expression that takes its name from where it
+    /// is put, when the emitted code has to set that name.
+    fn check_class_expression_external_helpers(&mut self, node: Node) {
+        if self.name(node).is_some() || !self.program.options.import_helpers {
+            return;
+        }
+        let mut parent = self.parent(node);
+        while matches!(
+            self.kind(parent),
+            k::PARENTHESIZED_EXPRESSION
+                | k::TYPE_ASSERTION_EXPRESSION
+                | k::AS_EXPRESSION
+                | k::SATISFIES_EXPRESSION
+                | k::EXPRESSION_WITH_TYPE_ARGUMENTS
+                | k::NON_NULL_EXPRESSION
+                | k::PARTIALLY_EMITTED_EXPRESSION
+        ) {
+            parent = self.parent(parent);
+        }
+        if !self.is_named_evaluation_source(parent) {
+            return;
+        }
+        let transforms_decorators = !self.program.options.experimental_decorators && self.program.options.emit_script_target() < 99;
+        let location = if transforms_decorators && self.class_or_constructor_parameter_is_decorated(node) {
+            self.first_decorator(node).unwrap_or(node)
+        } else {
+            self.first_transformable_static_class_element(node)
+        };
+        if location.is_none() {
+            return;
+        }
+        self.check_external_emit_helpers(location, 4194304);
+        if matches!(self.kind(parent), k::PROPERTY_ASSIGNMENT | k::PROPERTY_DECLARATION | k::BINDING_ELEMENT) {
+            let name = self.name(parent);
+            if self.kind(name) == k::COMPUTED_PROPERTY_NAME {
+                self.check_external_emit_helpers(location, 8388608);
+            }
+        }
+    }
+
+    fn is_named_evaluation_source(&mut self, node: Node) -> bool {
+        match self.kind(node) {
+            k::PROPERTY_ASSIGNMENT => {
+                let name = self.name(node);
+                !(matches!(self.kind(name), k::IDENTIFIER | k::STRING_LITERAL)
+                    && String::from_utf16_lossy(&self.written_text(name).to_vec()).trim_matches(['\'', '"']) == "__proto__")
+            }
+            k::SHORTHAND_PROPERTY_ASSIGNMENT => self.child(node, F::ObjectAssignmentInitializer).is_some(),
+            k::VARIABLE_DECLARATION => self.kind(self.name(node)) == k::IDENTIFIER && self.initializer(node).is_some(),
+            k::PARAMETER | k::BINDING_ELEMENT => {
+                self.kind(self.name(node)) == k::IDENTIFIER
+                    && self.initializer(node).is_some()
+                    && self.child(node, F::DotDotDotToken).is_none()
+            }
+            k::PROPERTY_DECLARATION => self.initializer(node).is_some(),
+            k::BINARY_EXPRESSION => {
+                let operator = self.child(node, F::OperatorToken);
+                matches!(
+                    self.kind(operator),
+                    k::EQUALS_TOKEN | k::BAR_BAR_EQUALS_TOKEN | k::AMPERSAND_AMPERSAND_EQUALS_TOKEN | k::QUESTION_QUESTION_EQUALS_TOKEN
+                ) && self.kind(self.child(node, F::Left)) == k::IDENTIFIER
+            }
+            k::EXPORT_ASSIGNMENT => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn first_decorator(&self, node: Node) -> Option<Node> {
+        self.elements(node, F::Modifiers).iter().copied().find(|&m| self.kind(m) == k::DECORATOR)
+    }
+
+    /// `nodeIsDecorated`, for the standard decorators.
+    fn node_is_decorated(&mut self, node: Node) -> bool {
+        self.first_decorator(node).is_some() && self.node_can_be_decorated(node)
+    }
+
+    fn class_or_constructor_parameter_is_decorated(&mut self, class: Node) -> bool {
+        if self.node_is_decorated(class) {
+            return true;
+        }
+        let members = self.elements(class, F::Members);
+        let constructor = members.iter().copied().find(|&m| self.kind(m) == k::CONSTRUCTOR && self.child(m, F::Body).is_some());
+        let Some(constructor) = constructor else { return false };
+        let parameters = self.elements(constructor, F::Parameters);
+        parameters.iter().any(|&p| self.node_is_decorated(p))
+    }
+
+    /// `classElementOrClassElementParameterIsDecorated`.
+    fn class_element_is_decorated(&mut self, member: Node, class: Node) -> bool {
+        let mut parameters = Vec::new();
+        match self.kind(member) {
+            k::GET_ACCESSOR | k::SET_ACCESSOR => {
+                let name = self.name(member);
+                let name = self.written_text(name).to_vec();
+                let is_static = u::is_static(self.tree(member), member.id);
+                let mut pair = Vec::new();
+                for other in self.elements(class, F::Members) {
+                    if matches!(self.kind(other), k::GET_ACCESSOR | k::SET_ACCESSOR) && u::is_static(self.tree(other), other.id) == is_static {
+                        let other_name = self.name(other);
+                        if self.written_text(other_name) == name.as_slice() {
+                            pair.push(other);
+                        }
+                    }
+                }
+                if pair.iter().copied().find(|&a| self.first_decorator(a).is_some()) != Some(member) {
+                    return false;
+                }
+                if let Some(&setter) = pair.iter().find(|&&a| self.kind(a) == k::SET_ACCESSOR) {
+                    parameters = self.elements(setter, F::Parameters);
+                }
+            }
+            k::METHOD_DECLARATION => parameters = self.elements(member, F::Parameters),
+            _ => {}
+        }
+        self.node_is_decorated(member)
+            || parameters.iter().any(|&p| !self.is_this_parameter(p) && self.node_is_decorated(p))
+    }
+
+    /// `getFirstTransformableStaticClassElement`.
+    pub(crate) fn first_transformable_static_class_element(&mut self, class: Node) -> Node {
+        let target = self.program.options.emit_script_target();
+        let decorated = !self.program.options.experimental_decorators && target < 99 && self.class_or_constructor_parameter_is_decorated(class);
+        let private = target < 99;
+        let initializers = !(self.program.options.use_define_for_class_fields != Some(false) && target >= 9);
+        if !decorated && !private {
+            return Node::NONE;
+        }
+        for member in self.elements(class, F::Members) {
+            if decorated && self.class_element_is_decorated(member, class) {
+                return self.first_decorator(class).unwrap_or(class);
+            } else if private {
+                if self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION {
+                    return member;
+                }
+                if u::is_static(self.tree(member), member.id)
+                    && (self.is_private_identifier_class_element_declaration(member)
+                        || initializers && self.kind(member) == k::PROPERTY_DECLARATION && self.initializer(member).is_some())
+                {
+                    return member;
+                }
+            }
+        }
+        Node::NONE
     }
 
     pub(crate) fn check_class_expression_deferred(&mut self, node: Node) {
@@ -102,7 +245,7 @@ impl<'p> Checker<'p> {
             }
             if self.program.options.emit_script_target() < 2 {
                 let parent = self.parent(base_type_node);
-                self.check_external_emit_helpers(parent);
+                self.check_external_emit_helpers(parent, 1);
             }
             let base_types = self.get_base_types(t);
             if let Some(&base_type) = base_types.first() {

@@ -194,7 +194,7 @@ impl<'p> Checker<'p> {
     /// The type of the elements a spread of `node` adds.
     pub(crate) fn check_spread_expression(&mut self, node: Node, mode: u32) -> TypeId {
         if self.program.options.emit_script_target() < 2 {
-            self.check_external_emit_helpers(node);
+            self.check_external_emit_helpers(node, if self.program.options.downlevel_iteration { 1536 } else { 1024 });
         }
         let expression = self.expression(node);
         let spread = self.check_expression(expression, mode);
@@ -993,10 +993,10 @@ impl<'p> Checker<'p> {
         let target = self.program.options.emit_script_target();
         if delegating {
             if is_async && target < 5 {
-                self.check_external_emit_helpers(node);
+                self.check_external_emit_helpers(node, 26624);
             }
             if !is_async && target < 2 && self.program.options.downlevel_iteration {
-                self.check_external_emit_helpers(node);
+                self.check_external_emit_helpers(node, 256);
             }
         }
         let mut return_type = self.get_return_type_from_annotation(function);

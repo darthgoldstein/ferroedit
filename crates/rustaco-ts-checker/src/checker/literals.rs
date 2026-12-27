@@ -181,7 +181,7 @@ impl<'p> Checker<'p> {
                 }
             } else if kind == k::SPREAD_ASSIGNMENT {
                 if self.program.options.emit_script_target() < 2 {
-                    self.check_external_emit_helpers(declaration);
+                    self.check_external_emit_helpers(declaration, 2);
                 }
                 if !gathered.properties.is_empty() {
                     let literal = self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring, js_object_literal);
@@ -499,7 +499,7 @@ impl<'p> Checker<'p> {
         for &e in &elements {
             if self.kind(e) == k::SPREAD_ELEMENT {
                 if self.program.options.emit_script_target() < 2 {
-                    self.check_external_emit_helpers(e);
+                    self.check_external_emit_helpers(e, if self.program.options.downlevel_iteration { 1536 } else { 1024 });
                 }
                 let expression = self.expression(e);
                 let spread = self.check_expression_force_tuple(expression, mode, force_tuple);

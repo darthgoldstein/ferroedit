@@ -689,7 +689,7 @@ impl<'p> Checker<'p> {
     pub(crate) fn check_variable_declaration_list(&mut self, node: Node) {
         let block_scope = self.combined_node_flags(node) & 7;
         if (block_scope == 4 || block_scope == 6) && self.program.options.emit_script_target() < 99 {
-            self.check_external_emit_helpers(node);
+            self.check_external_emit_helpers(node, 16777216);
         }
         for declaration in self.elements(node, F::Declarations) {
             self.check_source_element(declaration);
@@ -779,7 +779,7 @@ impl<'p> Checker<'p> {
                 && self.child(node, F::DotDotDotToken).is_some()
                 && self.program.options.emit_script_target() < 5
             {
-                self.check_external_emit_helpers(node);
+                self.check_external_emit_helpers(node, 4);
             }
             if property_name.is_some() && self.kind(property_name) == k::COMPUTED_PROPERTY_NAME {
                 self.check_computed_property_name(property_name);
@@ -810,7 +810,7 @@ impl<'p> Checker<'p> {
                 && self.program.options.emit_script_target() < 2
                 && self.program.options.downlevel_iteration
             {
-                self.check_external_emit_helpers(node);
+                self.check_external_emit_helpers(node, 512);
             }
             for element in self.elements(name, F::Elements) {
                 self.check_source_element(element);

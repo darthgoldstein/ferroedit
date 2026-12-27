@@ -964,7 +964,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `node.text`: a name as written, without the underscore its escaped form adds.
-    fn written_text(&self, node: Node) -> &'p [u16] {
+    pub(crate) fn written_text(&self, node: Node) -> &'p [u16] {
         let text = self.text_u16(node);
         if matches!(self.kind(node), k::IDENTIFIER | k::PRIVATE_IDENTIFIER) && text.starts_with(&[95, 95, 95]) {
             &text[1..]

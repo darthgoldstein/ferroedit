@@ -774,7 +774,7 @@ impl<'p> Checker<'p> {
         }
         if self.kind(left) == k::PRIVATE_IDENTIFIER {
             if self.program.options.emit_script_target() < 9 || !self.program.options.use_define_for_class_fields() {
-                self.check_external_emit_helpers(left);
+                self.check_external_emit_helpers(left, 2097152);
             }
             if self.node_links(left).resolved_symbol.is_none() && self.containing_class(left).is_some() {
                 let right_symbol = self.ty(right_type).symbol;

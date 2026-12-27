@@ -391,7 +391,20 @@ impl Builder<'_> {
         let imports = file.imports.clone();
         let module_names: Vec<Vec<u16>> = imports.iter().map(|&n| file.tree.text(n).to_vec()).collect();
         let is_js = file.tree.flags(file.tree.root) & flags::JAVASCRIPT_FILE != 0;
-        let in_jsdoc: Vec<bool> = imports.iter().map(|&n| file.tree.flags(n) & flags::JSDOC != 0).collect();
+        let mut in_jsdoc: Vec<bool> = imports.iter().map(|&n| file.tree.flags(n) & flags::JSDOC != 0).collect();
+        // The helper library and the JSX runtime are imported without being written.
+        let mut module_names = module_names;
+        if is_js || !file.tree.is_declaration_file && (self.options.isolated_modules() || file.tree.external_module_indicator != 0) {
+            let mut synthesized = Vec::new();
+            if self.options.import_helpers {
+                synthesized.push("tslib".to_string());
+            }
+            synthesized.extend(jsx_runtime_import(&file.tree, self.options));
+            for name in synthesized.into_iter().rev() {
+                module_names.insert(0, name.encode_utf16().collect());
+                in_jsdoc.insert(0, false);
+            }
+        }
 
         let mut checker_refs = Vec::new();
         let mut reference_errors = Vec::new();
@@ -635,6 +648,28 @@ pub fn script_kind_of(file_name: &str, options: &CompilerOptions) -> u8 {
         _ if options.allow_js() => SCRIPT_KIND_JS,
         _ => SCRIPT_KIND_TS,
     }
+}
+
+/// `getJSXRuntimeImport` of `getJSXImplicitImportBase`.
+fn jsx_runtime_import(tree: &Tree, options: &CompilerOptions) -> Option<String> {
+    let pragma = |name: &str| {
+        tree.jsx_pragmas.iter().rfind(|p| p.0 == name).and_then(|p| p.1.as_ref()).map(|v| String::from_utf16_lossy(v))
+    };
+    let (source, runtime) = (pragma("jsximportsource"), pragma("jsxruntime"));
+    if runtime.as_deref() == Some("classic") {
+        return None;
+    }
+    let dev = options.jsx == Some(crate::options::JSX_REACT_JSXDEV);
+    let automatic = dev
+        || options.jsx == Some(crate::options::JSX_REACT_JSX)
+        || options.jsx_import_source.as_ref().is_some_and(|s| !s.is_empty())
+        || source.is_some()
+        || runtime.as_deref() == Some("automatic");
+    if !automatic {
+        return None;
+    }
+    let base = source.or_else(|| options.jsx_import_source.clone()).unwrap_or_else(|| "react".to_string());
+    Some(format!("{base}/{}", if dev { "jsx-dev-runtime" } else { "jsx-runtime" }))
 }
 
 /// `collectExternalModuleReferences`.

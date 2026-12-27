@@ -21,13 +21,36 @@ impl<'p> Checker<'p> {
         let modifiers = self.elements(node, F::Modifiers);
         let Some(&first) = modifiers.iter().find(|&&m| self.kind(m) == k::DECORATOR) else { return };
         if self.program.options.experimental_decorators {
-            self.check_external_emit_helpers(first);
+            self.check_external_emit_helpers(first, 8);
+            if self.kind(node) == k::PARAMETER {
+                self.check_external_emit_helpers(first, 32);
+            }
+            let ambient = self.node_flags(node) & rustaco_ts_syntax::ast::flags::AMBIENT != 0 && self.kind(node) != k::PROPERTY_DECLARATION;
+            if self.program.options.emit_decorator_metadata && !self.program.options.verbatim_module_syntax && !ambient {
+                self.check_external_emit_helpers(first, 16);
+            }
             // Metadata only reports anything when each file is compiled on its own.
             if self.program.options.emit_decorator_metadata && self.program.options.isolated_modules() {
                 self.check_decorator_metadata_types(node);
             }
         } else if self.program.options.emit_script_target() < 99 {
-            self.check_external_emit_helpers(first);
+            self.check_external_emit_helpers(first, 8);
+            let kind = self.kind(node);
+            if kind == k::CLASS_DECLARATION {
+                if self.name(node).is_none() || self.first_transformable_static_class_element(node).is_some() {
+                    self.check_external_emit_helpers(first, 4194304);
+                }
+            } else if kind != k::CLASS_EXPRESSION {
+                let name = self.name(node);
+                let named_member = matches!(kind, k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR)
+                    || kind == k::PROPERTY_DECLARATION && rustaco_ts_syntax::utilities::has_syntactic_modifier(self.tree(node), node.id, mf::ACCESSOR);
+                if self.kind(name) == k::PRIVATE_IDENTIFIER && named_member {
+                    self.check_external_emit_helpers(first, 4194304);
+                }
+                if self.kind(name) == k::COMPUTED_PROPERTY_NAME {
+                    self.check_external_emit_helpers(first, 8388608);
+                }
+            }
         }
         for modifier in modifiers {
             if self.kind(modifier) == k::DECORATOR {

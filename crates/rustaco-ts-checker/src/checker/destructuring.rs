@@ -560,7 +560,7 @@ impl<'p> Checker<'p> {
                     self.error(property, d::A_rest_element_must_be_last_in_a_destructuring_pattern, &[]);
                 } else {
                     if self.program.options.emit_script_target() < 5 {
-                        self.check_external_emit_helpers(property);
+                        self.check_external_emit_helpers(property, 4);
                     }
                     let mut names = Vec::new();
                     for &other in properties {
@@ -588,7 +588,7 @@ impl<'p> Checker<'p> {
     fn check_array_literal_assignment(&mut self, node: Node, source: TypeId, mode: u32) -> TypeId {
         let elements = self.elements(node, F::Elements);
         if self.program.options.emit_script_target() < 2 && self.program.options.downlevel_iteration {
-            self.check_external_emit_helpers(node);
+            self.check_external_emit_helpers(node, 512);
         }
         let undefined = self.intrinsics.undefined;
         let base_use = iu::ALLOWS_SYNC_ITERABLES | iu::DESTRUCTURING;
@@ -684,7 +684,7 @@ impl<'p> Checker<'p> {
             let name = self.name(target);
             if self.kind(name) == k::PRIVATE_IDENTIFIER {
                 let parent = self.parent(target);
-                self.check_external_emit_helpers(parent);
+                self.check_external_emit_helpers(parent, 1048576);
             }
         }
         source

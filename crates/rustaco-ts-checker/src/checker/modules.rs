@@ -1839,9 +1839,9 @@ impl<'p> Checker<'p> {
             let target = if property.is_some() { property } else { name };
             if self.text_u16(target) == utf16("default").as_slice()
                 && self.program.options.es_module_interop()
-                && self.program.options.emit_module_kind() < 4
+                && self.emit_module_format(node.file) < 4
             {
-                self.check_external_emit_helpers(node);
+                self.check_external_emit_helpers(node, 131072);
             }
         }
     }
@@ -1865,8 +1865,8 @@ impl<'p> Checker<'p> {
                     if bindings.is_some() {
                         if self.kind(bindings) == k::NAMESPACE_IMPORT {
                             self.check_import_binding(bindings);
-                            if self.program.options.emit_module_kind() < 4 && self.program.options.es_module_interop() {
-                                self.check_external_emit_helpers(node);
+                            if self.emit_module_format(node.file) < 4 && self.program.options.es_module_interop() {
+                                self.check_external_emit_helpers(node, 65536);
                             }
                         } else {
                             let specifier = self.child(node, F::ModuleSpecifier);
@@ -2033,8 +2033,12 @@ impl<'p> Checker<'p> {
                     let name = self.name(clause);
                     self.check_module_export_name(name, true);
                 }
-                if self.program.options.emit_module_kind() < 4 {
-                    self.check_external_emit_helpers(node);
+                if self.emit_module_format(node.file) < 4 {
+                    if clause.is_none() {
+                        self.check_external_emit_helpers(node, 32768);
+                    } else if self.program.options.es_module_interop() {
+                        self.check_external_emit_helpers(node, 65536);
+                    }
                 }
             }
         }
@@ -2069,10 +2073,10 @@ impl<'p> Checker<'p> {
                 }
             }
         } else if self.program.options.es_module_interop()
-            && self.program.options.emit_module_kind() < 4
+            && self.emit_module_format(node.file) < 4
             && self.text_u16(exported) == utf16("default").as_slice()
         {
-            self.check_external_emit_helpers(node);
+            self.check_external_emit_helpers(node, 131072);
         }
     }
 

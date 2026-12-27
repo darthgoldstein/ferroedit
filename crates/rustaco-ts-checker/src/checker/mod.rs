@@ -202,6 +202,9 @@ pub struct Checker<'p> {
     /// Modules that pass a symbol on: by the file asking and the symbol, and over all files.
     pub(crate) reexport_containers: HashMap<(u32, SymbolId), Vec<SymbolId>>,
     pub(crate) extended_containers: HashMap<SymbolId, Vec<SymbolId>>,
+    /// `tslib` as each file finds it, and the helpers asked of it so far.
+    pub(crate) helpers_modules: HashMap<u32, SymbolId>,
+    pub(crate) requested_helpers: HashMap<SymbolId, u32>,
     /// The types a JSON module has to an `import()` that can only take its default.
     pub(crate) default_only_types: HashMap<TypeId, TypeId>,
     pub(crate) enum_literal_types: HashMap<(SymbolId, bool, u64), TypeId>,
@@ -485,6 +488,8 @@ impl<'p> Checker<'p> {
             type_only_export_stars: Default::default(),
             reexport_containers: Default::default(),
             extended_containers: Default::default(),
+            helpers_modules: Default::default(),
+            requested_helpers: Default::default(),
             default_only_types: Default::default(),
             diagnostics: Vec::new(),
         };

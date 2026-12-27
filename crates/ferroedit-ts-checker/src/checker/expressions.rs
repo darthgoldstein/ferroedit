@@ -20,6 +20,18 @@ use crate::generated::flags::{
 };
 
 impl<'p> Checker<'p> {
+    /// A reference inside the same destructuring that declares the name.
+    fn is_same_scoped_binding_element(&self, node: Node, declaration: Node) -> bool {
+        if self.kind(declaration) != k::BINDING_ELEMENT {
+            return false;
+        }
+        let mut element = node;
+        while element.is_some() && self.kind(element) != k::BINDING_ELEMENT {
+            element = self.parent(element);
+        }
+        element.is_some() && u::root_declaration(self.tree(element), element.id) == u::root_declaration(self.tree(declaration), declaration.id) && element.file == declaration.file
+    }
+
     pub(crate) fn check_expression(&mut self, node: Node, mode: u32) -> TypeId {
         self.check_expression_force_tuple(node, mode, false)
     }
@@ -544,6 +556,7 @@ impl<'p> Checker<'p> {
             || is_outer_variable && !never_initialized
             || spread_target
             || is_module_exports
+            || self.is_same_scoped_binding_element(node, declaration)
             || t != self.intrinsics.auto
                 && t != self.auto_array_type
                 && (!self.strict_null_checks()

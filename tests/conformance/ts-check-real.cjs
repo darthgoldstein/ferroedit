@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 module.exports = () => {
+  // More sources on the machine, listed by a file of cases.
+  if (process.env.MORE_CASES) return require(process.env.MORE_CASES)();
   const dir = path.resolve(__dirname, '../../node_modules/dompurify/src');
   if (!fs.existsSync(dir)) return [];
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts')).sort()

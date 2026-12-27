@@ -469,4 +469,5 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
     'generated/views/template.ts': 'export const t = 1;\n',
   }, { strict: true, module: 99, moduleResolution: 100, rootDirs: ['file:///src', 'file:///generated'] }),
   one('paths-specifiers', `import {} from '';\nimport {} from '@';\nimport {} from '@lib/';\nimport {} from '@lib/sub/';\nimport {} from 'e';\nimport {} from './';\nimport {} from 'file:///';\ndeclare module 'ambient' {}\ndeclare module 'exact' {}\n`, { strict: true, module: 99, moduleResolution: 100, baseUrl: 'file:///', paths: { '@lib/*': ['lib/*'], '@lib/sub/*': ['sub/*'], '@lib/b': ['b'], exact: ['e'], 'extra/': ['x'], 'pre*suf': ['y'], '@other/x/*': ['z'] } }),
+  one('binding-default-earlier', `declare const args: number[];\nfunction f() {\n  const [sx, sy = sx] = args;\n  const { a, b = a } = { a: 1 } as { a: number; b?: number };\n  let [x, y = x, z = y + x] = args;\n  for (const [p, q = p] of [args]) { q; }\n  const [[m], n = m] = [args, 1];\n  const [u = u] = args;\n  const { c = d, d } = {} as any;\n  return [sy, b, y, z, n];\n}\nconst [g, h = g] = args;\nfunction k([r, t = r]: number[]) { return t; }\n`),
 ];

@@ -120,13 +120,13 @@ fn diagnostic(program: &Program, d: &Diagnostic, out: &mut String) {
 /// The semantic or suggestion diagnostics of each root file.
 fn diagnostics(program: &Program, roots: &[String], suggestions: bool) -> String {
     let mut out = String::from("[");
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push('[');
         if let Some(file) = program.file_index(root) {
-            let mut checker = Checker::new(program);
             let list = if suggestions {
                 checker.suggestion_diagnostics_of(file)
             } else {
@@ -148,13 +148,13 @@ fn diagnostics(program: &Program, roots: &[String], suggestions: bool) -> String
 /// The quick fixes of each diagnostic of each root file.
 fn code_fixes(program: &Program, roots: &[String]) -> String {
     let mut out = String::from("[");
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push('[');
         if let Some(file) = program.file_index(root) {
-            let mut checker = Checker::new(program);
             let source = &program.files[file];
             let syntactic = ferroedit_ts_services::syntactic::syntactic_diagnostics(&source.tree, &source.text, program.options.experimental_decorators);
             let mut list: Vec<(u32, u32, u32)> = syntactic.iter().map(|d| (d.start, d.length, d.code)).collect();
@@ -193,13 +193,14 @@ fn code_fixes(program: &Program, roots: &[String]) -> String {
 
 fn locations(program: &Program, roots: &[String]) -> String {
     let mut out = String::from("[");
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push('[');
         if let Some(file) = program.file_index(root) {
-            for (j, line) in Checker::new(program).describe_locations(file).iter().enumerate() {
+            for (j, line) in checker.describe_locations(file).iter().enumerate() {
                 if j > 0 {
                     out.push(',');
                 }
@@ -360,13 +361,13 @@ fn signature_positions(text: &[u16]) -> Vec<(usize, Option<char>)> {
 
 fn signature_help(program: &Program, roots: &[String]) -> String {
     let mut out = String::from("[");
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push('[');
         if let Some(file) = program.file_index(root) {
-            let mut checker = Checker::new(program);
             checker.semantic_diagnostics(file);
             for (j, (position, typed)) in signature_positions(&program.files[file].text).into_iter().enumerate() {
                 if j > 0 {
@@ -422,6 +423,7 @@ fn completions(program: &Program, roots: &[String], positions: &str) -> String {
     let full = std::env::var_os("FULL").is_some();
     let mut groups = positions.split('/');
     let mut out = String::from("[");
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -429,7 +431,6 @@ fn completions(program: &Program, roots: &[String], positions: &str) -> String {
         out.push('[');
         let group = groups.next().unwrap_or("");
         if let Some(file) = program.file_index(root) {
-            let mut checker = Checker::new(program);
             checker.semantic_diagnostics(file);
             let mut first = true;
             let mut push = |line: Vec<u16>, out: &mut String| {

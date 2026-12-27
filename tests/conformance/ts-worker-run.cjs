@@ -124,7 +124,7 @@ const PORTED = ['addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImp
   'fixClassIncorrectlyImplementsInterface', 'fixClassDoesntImplementInheritedAbstractMember',
   'addMissingParam', 'addOptionalParam', 'annotateWithTypeFromJSDoc',
   'requireInTs', 'convertTypedefToType', 'addOptionalPropertyUndefined',
-  'fixMissingAttributes', 'useDefaultImport', 'wrapJsxInFragment', 'fixInvalidJsxCharacters_htmlEntity', 'fixInvalidJsxCharacters_expression'];
+  'fixMissingAttributes', 'useDefaultImport', 'wrapJsxInFragment', 'fixInvalidJsxCharacters_htmlEntity', 'fixInvalidJsxCharacters_expression', 'convertToTypeOnlyExport', 'convertToTypeOnlyImport', 'splitTypeOnlyImport'];
 for (const c of cases) c.ported = PORTED;
 
 async function main() {

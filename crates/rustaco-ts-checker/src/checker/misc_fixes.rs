@@ -37,6 +37,10 @@ pub(crate) fn answers(code: u32) -> bool {
         d::Unexpected_token_Did_you_mean_or_gt,
         d::Unexpected_token_Did_you_mean_or_rbrace,
         d::Import_may_be_converted_to_a_default_import,
+        d::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type,
+        d::_0_is_a_type_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled,
+        d::_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled,
+        d::A_type_only_import_can_specify_a_default_import_or_named_bindings_but_not_both,
     ]
     .iter()
     .any(|m| m.code == code)
@@ -44,7 +48,15 @@ pub(crate) fn answers(code: u32) -> bool {
 
 impl<'p> Checker<'p> {
     pub(crate) fn fix_misc(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
-        if code == d::JSX_expressions_must_have_one_parent_element.code {
+        if code == d::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type.code {
+            self.fix_type_only_export(fixes, code, start, out);
+        } else if code == d::_0_is_a_type_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled.code
+            || code == d::_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled.code
+        {
+            self.fix_type_only_import(fixes, start, out);
+        } else if code == d::A_type_only_import_can_specify_a_default_import_or_named_bindings_but_not_both.code {
+            self.fix_split_type_only_import(fixes, start, out);
+        } else if code == d::JSX_expressions_must_have_one_parent_element.code {
             self.fix_wrap_jsx(fixes, start, out);
         } else if code == d::Unexpected_token_Did_you_mean_or_gt.code || code == d::Unexpected_token_Did_you_mean_or_rbrace.code {
             self.fix_jsx_character(fixes, start, out);
@@ -74,6 +86,246 @@ impl<'p> Checker<'p> {
         } else {
             self.fix_missing_constraint(fixes, start, length, out);
         }
+    }
+
+    fn source_of(&self, fixes: &Fixes, node: Node) -> Vec<u16> {
+        fixes.text[self.fix_start(node) as usize..self.end(node) as usize].to_vec()
+    }
+
+    /// An import or export specifier as the printer writes it, without its `type`.
+    fn specifier_text(&self, fixes: &Fixes, specifier: Node) -> Vec<u16> {
+        let property = self.child(specifier, F::PropertyName);
+        let first = if property.is_some() { property } else { self.name(specifier) };
+        fixes.text[self.fix_start(first) as usize..self.end(specifier) as usize].to_vec()
+    }
+
+    fn braced(&self, fixes: &Fixes, specifiers: &[Node]) -> Vec<u16> {
+        let mut text = units("{ ");
+        for (i, &specifier) in specifiers.iter().enumerate() {
+            if i > 0 {
+                // Printed text is formatted with the request's settings.
+                text.extend(units(if fixes.options.insert_space_after_comma_delimiter == Some(true) { ", " } else { "," }));
+            }
+            text.extend(self.specifier_text(fixes, specifier));
+        }
+        text.extend(units(" }"));
+        text
+    }
+
+    /// `import` or `export`, its clause, and the module it names.
+    fn module_statement(&mut self, fixes: &Fixes, head: &str, clause: &[u16], specifier: Node) -> Vec<u16> {
+        let mut text = units(head);
+        text.extend_from_slice(clause);
+        if specifier.is_some() {
+            text.extend(units(" from "));
+            text.extend(self.source_of(fixes, specifier));
+        }
+        if self.probably_uses_semicolons(fixes.file) {
+            text.push(u16::from(b';'));
+        }
+        text
+    }
+
+    /// Writes one statement over another and a second on the line after.
+    fn replace_then_add(&self, fixes: &mut Fixes, tracker: &mut Tracker, statement: Node, mut first: Vec<u16>, mut second: Vec<u16>) {
+        let end = self.end(statement);
+        let start = self.fix_start(statement);
+        // Text written at the start of a line takes the indentation the formatter would give it there.
+        let indentation = {
+            let options = fixes.options.clone();
+            let mut cst = rustaco_ts_services::cst::Cst::new(&mut fixes.tree, fixes.text);
+            let keep = start == 0 || fixes.text[start as usize - 1] == 10;
+            rustaco_ts_services::formatting::indentation_at(&mut cst, start as usize, keep, &options)
+        };
+        if indentation > 0 {
+            let options = &fixes.options;
+            let width = indentation as usize;
+            let mut leading = if options.convert_tabs_to_spaces {
+                vec![32; width]
+            } else {
+                let tab = options.tab_size.max(1) as usize;
+                let mut leading = vec![9; width / tab];
+                leading.extend(std::iter::repeat_n(32, width % tab));
+                leading
+            };
+            leading.extend(first);
+            first = leading;
+        }
+        tracker.changes.push((fixes.file, start, end, first));
+        let mut at = end as usize;
+        while matches!(fixes.text.get(at), Some(9 | 32 | 13)) {
+            at += 1;
+        }
+        if fixes.text.get(at) == Some(&10) {
+            second.push(10);
+            at += 1;
+        } else {
+            second.insert(0, 10);
+            at = end as usize;
+        }
+        tracker.changes.push((fixes.file, at as u32, at as u32, second));
+    }
+
+    /// `convertToTypeOnlyExport`
+    fn fix_type_only_export(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let specifier = if token.written { self.parent(token.node) } else { token.node };
+        if specifier.is_none() || self.kind(specifier) != k::EXPORT_SPECIFIER {
+            return;
+        }
+        let clause = self.parent(specifier);
+        let declaration = self.parent(clause);
+        let elements = self.elements(clause, F::Elements);
+        let types: Vec<Node> = elements
+            .iter()
+            .copied()
+            .filter(|&element| {
+                let (from, to) = (self.fix_start(element), self.end(element));
+                elements.len() == 1
+                    || element == specifier
+                    || self.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code() == code && diagnostic.file == Some(fixes.file as usize) && diagnostic.start >= from && diagnostic.start + diagnostic.length <= to
+                    })
+            })
+            .collect();
+        let mut tracker = Tracker::default();
+        if types.len() == elements.len() {
+            let at = self.fix_start(clause);
+            tracker.changes.push((fixes.file, at, at, units("type ")));
+        } else {
+            let values: Vec<Node> = elements.iter().copied().filter(|e| !types.contains(e)).collect();
+            let module = self.child(declaration, F::ModuleSpecifier);
+            let values = self.braced(fixes, &values);
+            let types = self.braced(fixes, &types);
+            // The printer's text for an `export` is formatted one level in.
+            let options = &fixes.options;
+            let indent = if options.convert_tabs_to_spaces { vec![32; options.indent_size.max(0) as usize] } else { vec![9] };
+            let first = self.module_statement(fixes, "export ", &values, module);
+            let mut second = indent;
+            second.extend(self.module_statement(fixes, "export type ", &types, module));
+            self.replace_then_add(fixes, &mut tracker, declaration, first, second);
+        }
+        self.fix_if_changed(fixes, tracker, "convertToTypeOnlyExport", description(d::Convert_to_type_only_export, &[]), out);
+    }
+
+    /// `convertToTypeOnlyImport`
+    fn fix_type_only_import(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let found = if token.written { self.parent(token.node) } else { token.node };
+        if found.is_none() {
+            return;
+        }
+        match self.kind(found) {
+            k::IMPORT_SPECIFIER => {
+                let declaration = self.parent(self.parent(self.parent(found)));
+                if self.kind(declaration) == k::IMPORT_DECLARATION && self.all_imports_are_types(declaration) {
+                    let mut tracker = Tracker::default();
+                    self.make_import_type_only(fixes, &mut tracker, declaration);
+                    self.fix_if_changed(fixes, tracker, "convertToTypeOnlyImport", description(d::Use_import_type, &[]), out);
+                }
+                let property = self.child(found, F::PropertyName);
+                let named = if property.is_some() { property } else { self.name(found) };
+                let name = self.text_u16(named).to_vec();
+                let mut text = units("type ");
+                text.extend(self.specifier_text(fixes, found));
+                let mut tracker = Tracker::default();
+                tracker.changes.push((fixes.file, self.fix_start(found), self.end(found), text));
+                self.fix_if_changed(fixes, tracker, "convertToTypeOnlyImport", description(d::Use_type_0, &[&name]), out);
+            }
+            k::IMPORT_DECLARATION if self.child(found, F::ImportClause).is_some() => {
+                let mut tracker = Tracker::default();
+                self.make_import_type_only(fixes, &mut tracker, found);
+                self.fix_if_changed(fixes, tracker, "convertToTypeOnlyImport", description(d::Use_import_type, &[]), out);
+            }
+            _ => {}
+        }
+    }
+
+    /// `canConvertImportDeclarationForSpecifier`
+    fn all_imports_are_types(&mut self, declaration: Node) -> bool {
+        let clause = self.child(declaration, F::ImportClause);
+        if self.name(clause).is_some() {
+            return false;
+        }
+        let bindings = self.child(clause, F::NamedBindings);
+        let specifiers: Vec<Node> = self
+            .elements(bindings, F::Elements)
+            .into_iter()
+            .filter(|&e| self.tree(e).node(e.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY == 0)
+            .collect();
+        if specifiers.len() == 1 {
+            return true;
+        }
+        let statements = self.elements(self.source_file_node(declaration.file), F::Statements);
+        for specifier in specifiers {
+            let local = self.get_symbol_of_declaration(specifier);
+            let name = self.text_u16(self.name(specifier)).to_vec();
+            let mut stack: Vec<Node> = statements.iter().copied().filter(|&s| s != declaration).collect();
+            while let Some(node) = stack.pop() {
+                stack.extend(self.children(node));
+                if self.kind(node) != k::IDENTIFIER || self.text_u16(node) != name.as_slice() {
+                    continue;
+                }
+                let symbol = self.get_symbol_at_location(node);
+                if symbol == local && (self.symbol_is_value(symbol) || !self.is_valid_type_only_alias_use_site(node)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn make_import_type_only(&mut self, fixes: &Fixes, tracker: &mut Tracker, declaration: Node) {
+        let clause = self.child(declaration, F::ImportClause);
+        let name = self.name(clause);
+        let bindings = self.child(clause, F::NamedBindings);
+        let module = self.child(declaration, F::ModuleSpecifier);
+        let named = bindings.is_some() && self.kind(bindings) == k::NAMED_IMPORTS;
+        let binding_text = if named {
+            let elements = self.elements(bindings, F::Elements);
+            self.braced(fixes, &elements)
+        } else if bindings.is_some() {
+            self.source_of(fixes, bindings)
+        } else {
+            Vec::new()
+        };
+        let text = if name.is_some() && bindings.is_some() {
+            let default = self.source_of(fixes, name);
+            let mut text = self.module_statement(fixes, "import type ", &default, module);
+            text.push(10);
+            text.extend(self.module_statement(fixes, "import type ", &binding_text, module));
+            text
+        } else {
+            let clause = if name.is_some() { self.source_of(fixes, name) } else { binding_text };
+            self.module_statement(fixes, "import type ", &clause, module)
+        };
+        tracker.changes.push((fixes.file, self.fix_start(declaration), self.end(declaration), text));
+    }
+
+    /// `splitTypeOnlyImport`
+    fn fix_split_type_only_import(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let mut declaration = token.node;
+        while declaration.is_some() && self.kind(declaration) != k::IMPORT_DECLARATION {
+            declaration = self.parent(declaration);
+        }
+        if declaration.is_none() {
+            return;
+        }
+        let clause = self.child(declaration, F::ImportClause);
+        let name = self.name(clause);
+        let bindings = self.child(clause, F::NamedBindings);
+        if name.is_none() || bindings.is_none() {
+            return;
+        }
+        let module = self.child(declaration, F::ModuleSpecifier);
+        let default = self.source_of(fixes, name);
+        let bindings = self.source_of(fixes, bindings);
+        let first = self.module_statement(fixes, "import type ", &default, module);
+        let second = self.module_statement(fixes, "import type ", &bindings, module);
+        let mut tracker = Tracker::default();
+        self.replace_then_add(fixes, &mut tracker, declaration, first, second);
+        self.fix_if_changed(fixes, tracker, "splitTypeOnlyImport", description(d::Split_into_two_separate_import_declarations, &[]), out);
     }
 
     /// `wrapJsxInFragment`: elements side by side, which parse as a comma with nothing written.

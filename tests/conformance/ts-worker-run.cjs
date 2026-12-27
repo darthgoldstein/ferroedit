@@ -114,7 +114,8 @@ export const big = 9007199254740993;
 // The quick fixes the port has, as ts-check-run.cjs lists them.
 const PORTED = ['addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
   'forgottenThisPropertyAccess', 'unusedIdentifier', 'fixUnreachableCode', 'fixUnusedLabel', 'fixMissingCallParentheses', 'spelling',
-  'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet'];
+  'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet',
+  'addMissingAwait', 'addMissingAwaitToInitializer', 'fixAwaitInSyncFunction', 'disableJsDiagnostics'];
 for (const c of cases) c.ported = PORTED;
 
 async function main() {

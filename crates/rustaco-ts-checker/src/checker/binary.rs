@@ -200,11 +200,13 @@ impl<'p> Checker<'p> {
                     left,
                     left_type,
                     d::The_left_hand_side_of_an_arithmetic_operation_must_be_of_type_any_number_bigint_or_an_enum_type,
+                    true,
                 );
                 let right_ok = self.check_arithmetic_operand_type(
                     right,
                     right_type,
                     d::The_right_hand_side_of_an_arithmetic_operation_must_be_of_type_any_number_bigint_or_an_enum_type,
+                    true,
                 );
                 let result = if self.is_type_assignable_to_kind(left_type, tf::ANY_OR_UNKNOWN)
                     && self.is_type_assignable_to_kind(right_type, tf::ANY_OR_UNKNOWN)

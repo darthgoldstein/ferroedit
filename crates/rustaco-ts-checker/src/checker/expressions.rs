@@ -1928,6 +1928,7 @@ impl<'p> Checker<'p> {
             operand,
             non_null,
             d::An_arithmetic_operand_must_be_of_type_any_number_bigint_or_an_enum_type,
+            false,
         );
         if ok {
             self.check_reference_expression(
@@ -1961,10 +1962,12 @@ impl<'p> Checker<'p> {
         self.intrinsics.number
     }
 
-    pub(crate) fn check_arithmetic_operand_type(&mut self, operand: Node, t: TypeId, message: Message) -> bool {
+    pub(crate) fn check_arithmetic_operand_type(&mut self, operand: Node, t: TypeId, message: Message, await_valid: bool) -> bool {
         let number_or_big_int = self.intrinsics.number_or_big_int;
         if !self.is_type_assignable_to(t, number_or_big_int) {
-            self.error(operand, message, &[]);
+            let awaited = if await_valid { self.get_awaited_type_of_promise(t) } else { None };
+            let missing = awaited.is_some_and(|a| self.is_type_assignable_to(a, number_or_big_int));
+            self.error_and_maybe_suggest_await(operand, missing, message, &[]);
             return false;
         }
         true

@@ -71,6 +71,28 @@ struct Fixes<'a> {
     written: usize,
 }
 
+/// The errors a missing `await` can be behind.
+const AWAIT_CODES: &[Message] = &[
+    d::An_arithmetic_operand_must_be_of_type_any_number_bigint_or_an_enum_type,
+    d::The_left_hand_side_of_an_arithmetic_operation_must_be_of_type_any_number_bigint_or_an_enum_type,
+    d::The_right_hand_side_of_an_arithmetic_operation_must_be_of_type_any_number_bigint_or_an_enum_type,
+    d::Operator_0_cannot_be_applied_to_type_1,
+    d::Operator_0_cannot_be_applied_to_types_1_and_2,
+    d::This_comparison_appears_to_be_unintentional_because_the_types_0_and_1_have_no_overlap,
+    d::This_condition_will_always_return_true_since_this_0_is_always_defined,
+    d::Type_0_is_not_an_array_type,
+    d::Type_0_is_not_an_array_type_or_a_string_type,
+    d::Type_0_can_only_be_iterated_through_when_using_the_downlevelIteration_flag_or_with_a_target_of_es2015_or_higher,
+    d::Type_0_is_not_an_array_type_or_a_string_type_or_does_not_have_a_Symbol_iterator_method_that_returns_an_iterator,
+    d::Type_0_is_not_an_array_type_or_does_not_have_a_Symbol_iterator_method_that_returns_an_iterator,
+    d::Type_0_must_have_a_Symbol_iterator_method_that_returns_an_iterator,
+    d::Type_0_must_have_a_Symbol_asyncIterator_method_that_returns_an_async_iterator,
+    d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1,
+    d::Property_0_does_not_exist_on_type_1,
+    d::This_expression_is_not_callable,
+    d::This_expression_is_not_constructable,
+];
+
 fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -100,8 +122,26 @@ impl<'p> Checker<'p> {
     /// The registered fixes of a diagnostic code, in the order TypeScript registers them.
     fn fixes_for(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
         let is = |messages: &[Message]| messages.iter().any(|m| m.code == code);
+        if is(AWAIT_CODES) {
+            self.fix_add_missing_await(fixes, code, start, length, out);
+        }
         if is(&[d::Cannot_find_name_0, d::No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer]) {
             self.fix_add_missing_const(fixes, start, out);
+        }
+        if is(&[
+            d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
+            d::Property_0_may_not_exist_on_type_1_Did_you_mean_2,
+            d::Cannot_find_name_0_Did_you_mean_1,
+            d::Could_not_find_name_0_Did_you_mean_1,
+            d::Cannot_find_namespace_0_Did_you_mean_1,
+            d::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
+            d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
+            d::_0_has_no_exported_member_named_1_Did_you_mean_2,
+            d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1,
+            d::No_overload_matches_this_call,
+            d::Type_0_is_not_assignable_to_type_1,
+        ]) {
+            self.fix_spelling(fixes, code, start, out);
         }
         if is(&[d::This_condition_will_always_return_0]) {
             self.fix_nan_equality(fixes, start, length, out);
@@ -140,19 +180,15 @@ impl<'p> Checker<'p> {
             self.fix_missing_call_parentheses(fixes, start, out);
         }
         if is(&[
-            d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
-            d::Property_0_may_not_exist_on_type_1_Did_you_mean_2,
-            d::Cannot_find_name_0_Did_you_mean_1,
-            d::Could_not_find_name_0_Did_you_mean_1,
-            d::Cannot_find_namespace_0_Did_you_mean_1,
-            d::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
-            d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
-            d::_0_has_no_exported_member_named_1_Did_you_mean_2,
-            d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1,
-            d::No_overload_matches_this_call,
-            d::Type_0_is_not_assignable_to_type_1,
+            d::await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules,
+            d::await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules,
+            d::for_await_loops_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules,
+            d::Cannot_find_name_0_Did_you_mean_to_write_this_in_an_async_function,
         ]) {
-            self.fix_spelling(fixes, code, start, out);
+            self.fix_await_in_sync_function(fixes, start, out);
+        }
+        if crate::generated::error_codes::ERROR_CODES.binary_search(&code).is_ok() {
+            self.fix_disable_js(fixes, start, out);
         }
         if is(&[d::Numeric_literals_with_absolute_values_equal_to_2_53_or_greater_are_too_large_to_be_represented_accurately_as_integers]) {
             self.fix_bigint_literal(fixes, start, out);
@@ -166,6 +202,369 @@ impl<'p> Checker<'p> {
         if is(&[d::Cannot_assign_to_0_because_it_is_a_constant]) {
             self.fix_const_to_let(fixes, start, out);
         }
+    }
+
+    // ---- missing await and async -------------------------------------------------------------
+
+    /// `getFixableErrorSpanExpression`, when the error is a missing `await` inside a function.
+    fn await_error_expression(&mut self, fixes: &mut Fixes, code: u32, start: u32, length: u32) -> Node {
+        let file = fixes.file as usize;
+        let missing = self.semantic_diagnostics(file).into_iter().any(|x| {
+            x.start == start && x.length == length && x.message.code == code
+                && x.related.iter().any(|r| r.message.code == d::Did_you_forget_to_use_await.code)
+        });
+        if !missing {
+            return Node::NONE;
+        }
+        let token = self.token_for(fixes, start);
+        let mut node = token.node;
+        while node.is_some() {
+            if self.fix_start(node) < start || self.end(node) > start + length {
+                return Node::NONE;
+            }
+            if u::is_expression_kind(self.kind(node)) && self.fix_start(node) == start && self.end(node) == start + length {
+                break;
+            }
+            node = self.parent(node);
+        }
+        if node.is_some() && self.is_inside_awaitable_body(node) {
+            node
+        } else {
+            Node::NONE
+        }
+    }
+
+    fn is_inside_awaitable_body(&self, node: Node) -> bool {
+        if self.node_flags(node) & node_flags::AWAIT_CONTEXT != 0 {
+            return true;
+        }
+        let mut current = node;
+        while current.is_some() {
+            let parent = self.parent(current);
+            if parent.is_some() && self.kind(parent) == k::ARROW_FUNCTION && self.body(parent) == current {
+                return true;
+            }
+            if self.kind(current) == k::BLOCK
+                && matches!(self.kind(parent), k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION | k::METHOD_DECLARATION)
+            {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    fn is_async_iterable(&mut self, expression: Node) -> bool {
+        let t = self.get_type_of_node(expression);
+        let t = self.get_iteration_types_of_iterable(t, super::iteration::iteration_use::ALLOWS_ASYNC_ITERABLES, Node::NONE);
+        t.is_some()
+    }
+
+    /// `createAwaitExpression` of an expression of the file, as the printer writes it.
+    fn awaited_text(&self, expression: Node) -> Vec<u16> {
+        let parens = matches!(
+            self.kind(expression),
+            k::BINARY_EXPRESSION | k::CONDITIONAL_EXPRESSION | k::ARROW_FUNCTION | k::YIELD_EXPRESSION | k::AS_EXPRESSION | k::SATISFIES_EXPRESSION
+        );
+        let mut out = units(if parens { "await (" } else { "await " });
+        out.extend(self.node_text(expression));
+        if parens {
+            out.push(u16::from(b')'));
+        }
+        out
+    }
+
+    /// `makeChange` of the missing `await` fix.
+    fn add_await(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, code: u32, site: Node) {
+        let parent = self.parent(site);
+        let callable = [d::This_expression_is_not_callable.code, d::This_expression_is_not_constructable.code].contains(&code);
+        if self.kind(parent) == k::FOR_OF_STATEMENT && self.expression(parent) == site && self.is_async_iterable(site) {
+            // Making it `for await` takes the printer's work; left out.
+            return;
+        }
+        if self.kind(site) == k::BINARY_EXPRESSION {
+            for side in [self.child(site, F::Left), self.child(site, F::Right)] {
+                let t = self.get_type_of_node(side);
+                if self.get_promised_type_of_promise(t, Node::NONE).is_some() {
+                    let text = self.awaited_text(side);
+                    self.replace(tracker, side, text);
+                }
+            }
+        } else if code == d::Property_0_does_not_exist_on_type_1.code && self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION {
+            let target = self.expression(parent);
+            self.parenthesized_await(fixes, tracker, target);
+        } else if callable && matches!(self.kind(parent), k::CALL_EXPRESSION | k::NEW_EXPRESSION) {
+            self.parenthesized_await(fixes, tracker, site);
+        } else {
+            let text = self.awaited_text(site);
+            self.replace(tracker, site, text);
+        }
+    }
+
+    fn parenthesized_await(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, expression: Node) {
+        let mut text = units("(");
+        text.extend(self.awaited_text(expression));
+        text.push(u16::from(b')'));
+        // `insertLeadingSemicolonIfNeeded`
+        if self.needs_leading_semicolon(fixes, expression) {
+            let at = self.fix_start(expression);
+            tracker.changes.push((expression.file, at, at, units(";")));
+        }
+        self.replace(tracker, expression, text);
+    }
+
+    fn needs_leading_semicolon(&mut self, fixes: &mut Fixes, node: Node) -> bool {
+        let written = fixes.written;
+        let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+        let Some(preceding) = cst.preceding_token(self.pos(node) as usize, None, false) else { return false };
+        let end = cst.end(preceding);
+        let mut context = if (preceding as usize) < written { preceding } else { cst.parent(preceding) };
+        if context == preceding {
+            context = cst.parent(preceding);
+        }
+        while context != 0 && cst.end(context) == end {
+            let kind = cst.kind(context);
+            let comma = matches!(kind, k::CALL_SIGNATURE | k::CONSTRUCT_SIGNATURE | k::INDEX_SIGNATURE | k::PROPERTY_SIGNATURE | k::METHOD_SIGNATURE);
+            let function = matches!(kind, k::FUNCTION_DECLARATION | k::CONSTRUCTOR | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR);
+            let module = kind == k::MODULE_DECLARATION;
+            let statement = matches!(kind, k::VARIABLE_STATEMENT | k::EXPRESSION_STATEMENT | k::DO_STATEMENT | k::CONTINUE_STATEMENT
+                | k::BREAK_STATEMENT | k::RETURN_STATEMENT | k::THROW_STATEMENT | k::DEBUGGER_STATEMENT | k::PROPERTY_DECLARATION
+                | k::TYPE_ALIAS_DECLARATION | k::IMPORT_DECLARATION | k::IMPORT_EQUALS_DECLARATION | k::EXPORT_DECLARATION
+                | k::NAMESPACE_EXPORT_DECLARATION | k::EXPORT_ASSIGNMENT);
+            if comma || function || module || statement {
+                let last = cst.last_token(context);
+                let last_kind = last.map(|t| cst.kind(t));
+                if last_kind == Some(k::SEMICOLON_TOKEN) || comma && last_kind == Some(k::COMMA_TOKEN) {
+                    return false;
+                }
+                let block = cst.children(context).last().is_some_and(|&c| matches!(cst.kind(c), k::BLOCK | k::MODULE_BLOCK));
+                if (module || function) && block {
+                    return false;
+                }
+                if kind == k::DO_STATEMENT {
+                    return true;
+                }
+                let next = cst.skip_trivia(end);
+                return next < fixes.text.len() && fixes.text[next] != u16::from(b'}') && Self::line_of(fixes.text, end) != Self::line_of(fixes.text, next);
+            }
+            context = cst.parent(context);
+        }
+        false
+    }
+
+    /// The names in the error's expression whose initializers could take the `await` instead.
+    fn awaitable_identifiers(&mut self, expression: Node) -> Option<(Vec<Node>, bool)> {
+        let parent = self.parent(expression);
+        if self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION && self.kind(self.expression(parent)) == k::IDENTIFIER {
+            return Some((vec![self.expression(parent)], true));
+        }
+        if self.kind(expression) == k::IDENTIFIER {
+            return Some((vec![expression], true));
+        }
+        if self.kind(expression) == k::BINARY_EXPRESSION {
+            let mut sides = Vec::new();
+            let mut complete = true;
+            for side in [self.child(expression, F::Left), self.child(expression, F::Right)] {
+                let t = self.get_type_of_node(side);
+                if self.get_promised_type_of_promise(t, Node::NONE).is_some() {
+                    if self.kind(side) != k::IDENTIFIER {
+                        complete = false;
+                        continue;
+                    }
+                    sides.push(side);
+                }
+            }
+            return (!sides.is_empty()).then_some((sides, complete));
+        }
+        None
+    }
+
+    fn awaitable_initializers(&mut self, fixes: &mut Fixes, expression: Node) -> Vec<(Node, SymbolId)> {
+        let mut found = Vec::new();
+        let Some((identifiers, _)) = self.awaitable_identifiers(expression) else { return found };
+        for identifier in identifiers {
+            let symbol = self.get_symbol_at_location(identifier);
+            if symbol == 0 {
+                continue;
+            }
+            let declaration = self.symbol(symbol).value_declaration;
+            if declaration.is_none() || self.kind(declaration) != k::VARIABLE_DECLARATION {
+                continue;
+            }
+            let name = self.name(declaration);
+            let statement = self.find_ancestor(declaration, |c, n| c.kind(n) == k::VARIABLE_STATEMENT);
+            let initializer = self.initializer(declaration);
+            if statement.is_none()
+                || self.type_node(declaration).is_some()
+                || initializer.is_none()
+                || declaration.file != fixes.file
+                || self.has_modifier(statement, crate::generated::flags::modifier_flags::EXPORT)
+                || self.kind(name) != k::IDENTIFIER
+                || !self.is_inside_awaitable_body(initializer)
+            {
+                continue;
+            }
+            let diagnostics = self.semantic_diagnostics(fixes.file as usize);
+            let mut elsewhere = false;
+            for reference in self.references_of(symbol, name) {
+                if reference == identifier {
+                    continue;
+                }
+                let above = self.parent(reference);
+                let at = match self.kind(above) {
+                    k::PROPERTY_ACCESS_EXPRESSION => self.name(above),
+                    k::BINARY_EXPRESSION => above,
+                    _ => reference,
+                };
+                let (start, end) = (self.fix_start(at), self.end(at));
+                let also = diagnostics.iter().find(|x| x.start == start && x.start + x.length == end)
+                    .is_some_and(|x| AWAIT_CODES.iter().any(|m| m.code == x.message.code))
+                    || {
+                        let t = self.get_type_of_node(at);
+                        self.flags(t) & crate::generated::flags::type_flags::ANY != 0
+                    };
+                if !also {
+                    elsewhere = true;
+                    break;
+                }
+            }
+            if !elsewhere {
+                found.push((initializer, symbol));
+            }
+        }
+        found
+    }
+
+    fn fix_add_missing_await(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        let expression = self.await_error_expression(fixes, code, start, length);
+        if expression.is_none() {
+            return;
+        }
+        let initializers = self.awaitable_initializers(fixes, expression);
+        if !initializers.is_empty() {
+            let mut tracker = Tracker::default();
+            for &(initializer, _) in &initializers {
+                self.add_await(fixes, &mut tracker, code, initializer);
+            }
+            let message = match initializers.as_slice() {
+                [(_, symbol)] => description(d::Add_await_to_initializer_for_0, &[&self.symbol_name(*symbol)]),
+                _ => description(d::Add_await_to_initializers, &[]),
+            };
+            self.fix(fixes, tracker, "addMissingAwaitToInitializer", message, out);
+        }
+        let mut tracker = Tracker::default();
+        self.add_await(fixes, &mut tracker, code, expression);
+        self.fix(fixes, tracker, "addMissingAwait", description(d::Add_await, &[]), out);
+    }
+
+    fn fix_await_in_sync_function(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let mut function = self.token_parent(token);
+        while function.is_some() && !self.is_function_like(function) {
+            function = self.parent(function);
+        }
+        if function.is_none() {
+            return;
+        }
+        let written = self.node_text(function);
+        let from = self.fix_start(function);
+        let insert_before = match self.kind(function) {
+            k::METHOD_DECLARATION => self.fix_start(self.name(function)),
+            k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION => {
+                let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+                let Some(keyword) = cst.child_of_kind(function.id, k::FUNCTION_KEYWORD) else { return };
+                cst.start(keyword) as u32
+            }
+            k::ARROW_FUNCTION => {
+                let kind = if self.has_list(function, F::TypeParameters) { k::LESS_THAN_TOKEN } else { k::OPEN_PAREN_TOKEN };
+                let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+                match cst.child_of_kind(function.id, kind) {
+                    Some(token) => cst.start(token) as u32,
+                    None => match self.parameters_of(function).first() {
+                        Some(&first) => self.fix_start(first),
+                        None => return,
+                    },
+                }
+            }
+            _ => return,
+        };
+        let _ = (written, from);
+        let mut return_type = self.type_node(function);
+        if return_type.is_none() {
+            let above = self.parent(function);
+            if above.is_some() && self.kind(above) == k::VARIABLE_DECLARATION {
+                let declared = self.type_node(above);
+                if declared.is_some() && self.kind(declared) == k::FUNCTION_TYPE {
+                    return_type = self.type_node(declared);
+                }
+            }
+        }
+        let mut tracker = Tracker::default();
+        if return_type.is_some() {
+            let text = self.node_text(return_type);
+            let promise = self.kind(return_type) == k::TYPE_REFERENCE && {
+                let name = self.child(return_type, F::TypeName);
+                self.kind(name) == k::IDENTIFIER && self.text_u16(name) == units("Promise").as_slice()
+            };
+            if !promise {
+                let mut wrapped = units("Promise<");
+                wrapped.extend(text);
+                wrapped.push(u16::from(b'>'));
+                self.replace(&mut tracker, return_type, wrapped);
+            }
+        }
+        tracker.changes.push((function.file, insert_before, insert_before, units("async ")));
+        self.fix(fixes, tracker, "fixAwaitInSyncFunction", description(d::Add_async_modifier_to_containing_function, &[]), out);
+    }
+
+    fn fix_disable_js(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let file = fixes.file;
+        if !self.is_in_js_file(self.source_file_node(file)) || !self.is_check_js_enabled_for_file(file) {
+            return;
+        }
+        let directive = self.program.files[file as usize].tree.check_js_directive.as_ref().map(|c| (c.pos, c.end));
+        let file_name = self.program.files[file as usize].file_name.clone();
+        if self.is_valid_comment_location(fixes, start) {
+            let text = fixes.text;
+            let line_start = Self::line_start(text, Self::line_of(text, start as usize));
+            let mut first = line_start;
+            while first < text.len() && chars::is_white_space_single_line(i32::from(text[first])) {
+                first += 1;
+            }
+            let at_line_start = self.is_valid_comment_location(fixes, first as u32);
+            let target = if at_line_start { first as u32 } else { start };
+            let token = self.token_for(fixes, target);
+            let mut comment = Vec::new();
+            if !at_line_start {
+                comment.push(10);
+            }
+            comment.extend(units("// @ts-ignore\n"));
+            comment.extend_from_slice(&text[line_start..first]);
+            let mut tracker = Tracker::default();
+            tracker.changes.push((file, token.start, token.start, comment));
+            self.fix(fixes, tracker, "disableJsDiagnostics", description(d::Ignore_this_error_message, &[]), out);
+        }
+        let (start, length) = directive.map_or((0, 0), |(pos, end)| (pos, end - pos));
+        let new_text = units(if directive.is_some() { "// @ts-nocheck" } else { "// @ts-nocheck\n" });
+        out.push(CodeFix {
+            fix_name: "disableJsDiagnostics",
+            description: description(d::Disable_checking_for_this_file, &[]),
+            changes: vec![FileTextChanges { file_name, changes: vec![TextChange { start, length, new_text }] }],
+        });
+    }
+
+    /// `isValidLocationToAddComment`
+    fn is_valid_comment_location(&mut self, fixes: &mut Fixes, position: u32) -> bool {
+        let position = position as usize;
+        let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+        if rustaco_ts_services::formatting::is_in_comment(&mut cst, position) {
+            return false;
+        }
+        let token = cst.token_at(position);
+        let kind = cst.kind(token);
+        let inside = cst.start(token) < position && position < cst.end(token);
+        !(kind == k::JSX_TEXT
+            || inside && matches!(kind, k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TEMPLATE_HEAD | k::TEMPLATE_MIDDLE | k::TEMPLATE_TAIL))
     }
 
     // ---- textChanges -------------------------------------------------------------------------

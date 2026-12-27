@@ -118,6 +118,57 @@ export const big = 9007199254740993;
 declare const v: number;
 export async function f() { await v; const a = (await v).toFixed(); const b = new (await Date)(); (await [v]).map(String); return [a, b]; }
 `),
+  one('missing-await', `
+declare function load(): Promise<number>;
+declare function list(): Promise<{ name: string; run(): void }>;
+declare function factory(): Promise<() => void>;
+declare function takes(n: number): void;
+export async function a() {
+  const x = load();
+  x + 1;
+  const y = load();
+  takes(y);
+  takes(load());
+  const z = load(), w = load();
+  z * w;
+  const item = list();
+  item.name;
+  list().name
+  list().run();
+  factory()();
+  const f = factory();
+  f();
+  new f();
+  for (const v of load()) {}
+  return load() - 1;
+}
+export const b = async () => { const q = load(); if (q) {} return q.toFixed(); };
+`),
+  one('await-in-sync', `
+declare const p: Promise<number>;
+export function a() { await p; }
+export function b(): number { return await p; }
+export const c = () => { await p; };
+export const d = <T,>(x: T): Promise<T> => { await p; return x; };
+export const e: () => string = () => { await p; return ''; };
+export class K { m() { await p; } static s<T>(t: T): T { await p; return t; } }
+export const g = function () { for await (const v of [p]) {} };
+`),
+  one('check-js', `
+// @ts-check
+/** @type {number} */
+const n = 'one';
+export function f(/** @type {string} */ s) { return s.toFixed() + n; }
+const t = \`a \${n.foo} b\`;
+  n.bar; /* n.baz */ n.qux;
+`, { allowJs: true }, 'main.js'),
+  one('check-js-option', `
+/** @type {string} */
+const s = 1;
+export class C { m() {
+    s.nothing;
+} }
+`, { allowJs: true, checkJs: true }, 'main.js'),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

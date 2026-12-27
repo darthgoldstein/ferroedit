@@ -1519,9 +1519,11 @@ divergences.
     spelling, unused declarations, missing `const`, missing `this.`,
     unreachable code, unused labels, missing call parentheses, `NaN`
     comparisons, `extends` to `implements`, `=` to `:`, bigint,
-    accidental call parentheses, unnecessary `await` and `const` to
-    `let`. `ts-check-run.cjs --feature=codefixes` compares those: 197
-    of 197 targeted cases, and 779 of 779 broken-code cases with
+    accidental call parentheses, unnecessary `await`, `const` to
+    `let`, missing `await` (both forms), missing `async`, and ignoring
+    errors in checked JavaScript. `ts-check-run.cjs --feature=codefixes`
+    compares those: 201 of 201 cases, and 779 of 779 broken-code cases
+    with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them.
     Gaps: the other quick fixes (import fixes, infer from usage,

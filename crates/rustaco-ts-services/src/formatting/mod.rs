@@ -247,7 +247,7 @@ fn on_opening_curly(cst: &mut Cst, position: usize, options: &Settings) -> Vec<E
 }
 
 /// `isInComment`, which is `getRangeOfEnclosingComment`.
-fn is_in_comment(cst: &mut Cst, position: usize) -> bool {
+pub fn is_in_comment(cst: &mut Cst, position: usize) -> bool {
     let mut token = cst.token_at(position);
     let mut ancestor = token;
     while ancestor != 0 {

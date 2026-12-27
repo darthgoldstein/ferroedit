@@ -904,7 +904,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn source_file_of_module(&self, module: SymbolId) -> Node {
+    pub(crate) fn source_file_of_module(&self, module: SymbolId) -> Node {
         self.symbol(module).declarations.iter().copied().find(|&d| self.kind(d) == k::SOURCE_FILE).unwrap_or(Node::NONE)
     }
 

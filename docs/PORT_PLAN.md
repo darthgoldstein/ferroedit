@@ -1548,7 +1548,7 @@ divergences.
     `undefined` on an optional property (`checker/conversion_fixes.rs`), and
     missing JSX attributes, wrapping in a JSX fragment, invalid JSX
     characters, converting to a default import and the type-only import
-    and export fixes.
+    and export fixes, and exporting a member another file imports.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
     `ts-check-run.cjs --feature=codefixes` compares those: 303 of 313

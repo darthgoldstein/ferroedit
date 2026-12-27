@@ -37,6 +37,7 @@ pub(crate) fn answers(code: u32) -> bool {
         d::Unexpected_token_Did_you_mean_or_gt,
         d::Unexpected_token_Did_you_mean_or_rbrace,
         d::Import_may_be_converted_to_a_default_import,
+        d::Module_0_declares_1_locally_but_it_is_not_exported,
         d::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type,
         d::_0_is_a_type_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled,
         d::_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled,
@@ -48,7 +49,9 @@ pub(crate) fn answers(code: u32) -> bool {
 
 impl<'p> Checker<'p> {
     pub(crate) fn fix_misc(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
-        if code == d::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type.code {
+        if code == d::Module_0_declares_1_locally_but_it_is_not_exported.code {
+            self.fix_not_exported(fixes, start, out);
+        } else if code == d::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type.code {
             self.fix_type_only_export(fixes, code, start, out);
         } else if code == d::_0_is_a_type_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled.code
             || code == d::_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled.code
@@ -124,6 +127,91 @@ impl<'p> Checker<'p> {
             text.push(u16::from(b';'));
         }
         text
+    }
+
+    /// `fixImportNonExportedMember`
+    fn fix_not_exported(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written || self.kind(token.node) != k::IDENTIFIER {
+            return;
+        }
+        let mut import = self.parent(token.node);
+        while import.is_some() && self.kind(import) != k::IMPORT_DECLARATION {
+            import = self.parent(import);
+        }
+        if import.is_none() {
+            return;
+        }
+        let specifier = self.child(import, F::ModuleSpecifier);
+        if self.kind(specifier) != k::STRING_LITERAL {
+            return;
+        }
+        let module = self.resolve_external_module_name(specifier, specifier, true);
+        if module == 0 {
+            return;
+        }
+        let target = self.source_file_of_module(module);
+        if target.is_none() || self.program.files[target.file as usize].is_default_lib {
+            return;
+        }
+        let name = self.text(token.node);
+        let locals = self.node_locals(target);
+        let local = if locals != 0 { self.table_get(locals, name) } else { 0 };
+        if local == 0 {
+            return;
+        }
+        let symbol = self.symbol(local);
+        let Some(declaration) = Some(symbol.value_declaration).filter(|d| d.is_some()).or_else(|| symbol.declarations.first().copied()) else { return };
+        let mut node = declaration;
+        if self.kind(node) == k::VARIABLE_DECLARATION {
+            let list = self.parent(node);
+            let statement = self.parent(list);
+            if self.kind(statement) == k::VARIABLE_STATEMENT && self.elements(list, F::Declarations).len() == 1 {
+                node = statement;
+            }
+        }
+        let is_type = matches!(self.kind(node), k::INTERFACE_DECLARATION | k::TYPE_ALIAS_DECLARATION | k::CLASS_DECLARATION | k::ENUM_DECLARATION);
+        let isolated = self.program.options.isolated_modules();
+        let written = self.source_of(fixes, token.node);
+        let existing = self.elements(self.source_file_node(target.file), F::Statements).into_iter().rev().find(|&s| {
+            self.kind(s) == k::EXPORT_DECLARATION && (self.tree(s).node(s.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY == 0 || is_type)
+        });
+        let source = &self.program.files[target.file as usize].text;
+        let separator = units(if fixes.options.insert_space_after_comma_delimiter == Some(true) { ", " } else { "," });
+        let mut tracker = Tracker::default();
+        let modifiable = matches!(
+            self.kind(node),
+            k::FUNCTION_DECLARATION | k::CLASS_DECLARATION | k::INTERFACE_DECLARATION | k::TYPE_ALIAS_DECLARATION | k::ENUM_DECLARATION | k::VARIABLE_STATEMENT | k::MODULE_DECLARATION | k::IMPORT_EQUALS_DECLARATION
+        );
+        if let Some(export) = existing {
+            let clause = self.child(export, F::ExportClause);
+            let elements = if clause.is_some() && self.kind(clause) == k::NAMED_EXPORTS { self.elements(clause, F::Elements) } else { Vec::new() };
+            let type_only = self.tree(export).node(export.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY != 0;
+            let allow_type = !type_only && (isolated || elements.iter().any(|&e| self.tree(e).node(e.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY != 0));
+            let mut names: Vec<Vec<u16>> = elements.iter().map(|&e| source[self.fix_start(e) as usize..self.end(e) as usize].to_vec()).collect();
+            let mut added = if allow_type && is_type { units("type ") } else { Vec::new() };
+            added.extend_from_slice(&written);
+            names.push(added);
+            let mut text = units(if type_only { "export type { " } else { "export { " });
+            text.extend(names.join(separator.as_slice()));
+            text.extend(units(" }"));
+            let module = self.child(export, F::ModuleSpecifier);
+            if module.is_some() {
+                text.extend(units(" from "));
+                text.extend_from_slice(&source[self.fix_start(module) as usize..self.end(module) as usize]);
+            }
+            if self.probably_uses_semicolons(target.file) {
+                text.push(u16::from(b';'));
+            }
+            tracker.changes.push((target.file, self.fix_start(export), self.end(export), text));
+        } else if modifiable {
+            let at = self.fix_start(node);
+            tracker.changes.push((target.file, at, at, units("export ")));
+        } else {
+            return;
+        }
+        let module_name = self.text_u16(specifier).to_vec();
+        self.fix_if_changed(fixes, tracker, "fixImportNonExportedMember", description(d::Export_0_from_module_1, &[&written, &module_name]), out);
     }
 
     /// Writes one statement over another and a second on the line after.

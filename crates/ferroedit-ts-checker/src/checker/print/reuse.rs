@@ -217,10 +217,12 @@ impl<'p> Checker<'p> {
                     return None;
                 }
                 let name = self.child(node, F::TypeName);
-                if !self.entity_name_is_reusable(name, sf::TYPE, builder) {
-                    return None;
-                }
-                let text = self.reuse_entity_name(name);
+                let text = if self.entity_name_is_reusable(name, sf::TYPE, builder) {
+                    self.reuse_entity_name(name)
+                } else {
+                    // `serializeTypeName`: the name the symbol has from here.
+                    self.serialize_type_name(name, sf::TYPE, builder)?.text
+                };
                 let arguments = self.reuse_type_arguments(node, builder, failed);
                 Printed::atom(concat(&[&text, &arguments]))
             }
@@ -229,7 +231,7 @@ impl<'p> Checker<'p> {
                 if !self.entity_name_is_reusable(name, sf::VALUE | sf::EXPORT_VALUE, builder) {
                     // `serializeTypeName`: the name the symbol has from here, without the type
                     // arguments that were written.
-                    return self.serialize_type_query_name(name, builder);
+                    return self.serialize_type_name(name, sf::VALUE, builder);
                 }
                 let text = self.reuse_entity_name(name);
                 let arguments = self.reuse_type_arguments(node, builder, failed);
@@ -395,7 +397,44 @@ impl<'p> Checker<'p> {
                 }
                 Printed::atom(text)
             }
-            k::MAPPED_TYPE => return None,
+            k::MAPPED_TYPE => {
+                let template = self.child(node, F::Type);
+                if template.is_none() {
+                    return None;
+                }
+                let mut text = utf16("{ ");
+                let readonly = self.child(node, F::ReadonlyToken);
+                if readonly.is_some() {
+                    text.extend(utf16(match self.kind(readonly) {
+                        k::PLUS_TOKEN => "+readonly ",
+                        k::MINUS_TOKEN => "-readonly ",
+                        _ => "readonly ",
+                    }));
+                }
+                let parameter = self.child(node, F::TypeParameter);
+                text.push(u16::from(b'['));
+                let name = self.name(parameter);
+                text.extend(self.text_of_node(name));
+                text.extend(utf16(" in "));
+                text.extend(self.reuse_child(parameter, F::Constraint, builder, failed).text);
+                if self.child(node, F::NameType).is_some() {
+                    text.extend(utf16(" as "));
+                    text.extend(self.reuse_child(node, F::NameType, builder, failed).text);
+                }
+                text.push(u16::from(b']'));
+                let question = self.child(node, F::QuestionToken);
+                if question.is_some() {
+                    text.extend(utf16(match self.kind(question) {
+                        k::PLUS_TOKEN => "+?",
+                        k::MINUS_TOKEN => "-?",
+                        _ => "?",
+                    }));
+                }
+                text.extend(utf16(": "));
+                text.extend(self.reuse_type(template, builder, failed).text);
+                text.extend(utf16("; }"));
+                Printed::atom(text)
+            }
             k::IMPORT_TYPE => return None,
             _ => {
                 let (t, _) = self.reused_node_type(node, builder);
@@ -409,17 +448,17 @@ impl<'p> Checker<'p> {
         })
     }
 
-    fn serialize_type_query_name(&mut self, name: Node, builder: &mut Builder) -> Option<Printed> {
-        let symbol = self.resolve_entity_name(name, sf::VALUE, true, false, Node::NONE);
+    fn serialize_type_name(&mut self, name: Node, meaning: u32, builder: &mut Builder) -> Option<Printed> {
+        let symbol = self.resolve_entity_name(name, meaning, true, false, Node::NONE);
         if symbol == 0 || symbol == self.unknown_symbol {
             return None;
         }
         // It can be named if a chain leads to it from here or a module exports it.
         let exported = self.symbol(symbol).parent != 0 || self.is_exported_from_its_module(symbol);
-        if !exported && self.accessible_symbol_chain(symbol, builder.enclosing, sf::VALUE).is_none() {
+        if !exported && self.accessible_symbol_chain(symbol, builder.enclosing, meaning).is_none() {
             return None;
         }
-        Some(self.print_symbol(symbol, builder, sf::VALUE, None))
+        Some(self.print_symbol(symbol, builder, meaning, None))
     }
 
     /// TypeScript copies every node it reuses, and a copy is written from its value rather than

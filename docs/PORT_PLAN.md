@@ -1501,7 +1501,8 @@ divergences.
     (1 skipped), signaturehelp 253 of 254, references 269 of 271,
     rename 270 of 271, highlights 269 of 271, inlayhints 261 of 262,
     completions 252 of 264 (2 skipped), codefixes 324 of 331
-    (2 skipped), corpus 782 of 782. The differing cases that were
+    (2 skipped), corpus 782 of 782, options (compiler option and
+    global diagnostics) 44 of 44. The differing cases that were
     checked by name are cases in `ts-check-gaps.cjs` and
     `ts-check-fixes.cjs`, added to reach unported paths.
     Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
@@ -1571,8 +1572,8 @@ divergences.
     `export =`, UMD globals, `require`, JSX tags and `paths`/`baseUrl`
     specifiers are not ported, and `verbatimModuleSyntax` has no
     multi-file oracle case); emit (`getEmitOutput` returns
-    none; transforms and printer are about 34,000 lines); compiler
-    option diagnostics return none; module resolution and
+    none; transforms and printer are about 34,000 lines); module
+    resolution and
     module-name completions through `paths`/`baseUrl`. Where TypeScript overflows its
     stack (`typeof` an unexported generic reused across modules) the
     port prints the type structurally. The pinned file stays until the

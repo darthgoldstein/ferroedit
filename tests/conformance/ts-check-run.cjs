@@ -202,6 +202,11 @@ function atPositions(ts, c, answer) {
 }
 
 const FEATURES = {
+  // `getCompilerOptionsDiagnostics`.
+  options: {
+    cases: () => require('./ts-check-options.cjs')(),
+    expected: (ts, c) => JSON.stringify(service(ts, c).getCompilerOptionsDiagnostics().map((d) => diagnostic(ts, d))),
+  },
   diagnostics: {
     cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')()],
     expected: (ts, c) => {
@@ -458,7 +463,7 @@ function manifest(dir, libDir, feature, c, i) {
     fs.writeFileSync(file, source);
     return `${name}=${file}`;
   });
-  const options = Object.entries(c.options ?? {}).map(([k, v]) => `${k}=${v}`).join('&');
+  const options = Object.entries(c.options ?? {}).map(([k, v]) => `${k}=${v !== null && typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : v}`).join('&');
   return `${feature}\t${options}\t${roots.join('&')}\t${libDir}${c.positions ? `\t${c.positions.join('/')}` : ''}\n`;
 }
 

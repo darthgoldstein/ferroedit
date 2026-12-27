@@ -115,7 +115,7 @@ impl<'p> Checker<'p> {
             return 0;
         }
         let resolution_kind = self.program.options.emit_module_resolution_kind();
-        if text.ends_with(".json") && self.program.options.resolve_json_module != Some(true) && resolution_kind != 1 && !matches!(self.program.options.emit_module_kind(), 0 | 2 | 3 | 4) {
+        if text.ends_with(".json") && !self.program.options.resolve_json_module() && resolution_kind != 1 && !matches!(self.program.options.emit_module_kind(), 0 | 2 | 3 | 4) {
             self.error(error_node, d::Cannot_find_module_0_Consider_using_resolveJsonModule_to_import_module_with_json_extension, &[reference]);
         } else {
             self.error(error_node, not_found, &[reference]);
@@ -259,7 +259,7 @@ impl<'p> Checker<'p> {
             ".tsx" => jsx,
             ".jsx" => jsx.or(js),
             ".js" | ".mjs" | ".cjs" => js,
-            ".json" => (options.resolve_json_module != Some(true)).then_some(d::Module_0_was_resolved_to_1_but_resolveJsonModule_is_not_used),
+            ".json" => (!options.resolve_json_module()).then_some(d::Module_0_was_resolved_to_1_but_resolveJsonModule_is_not_used),
             _ => None,
         }
     }

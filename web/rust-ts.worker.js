@@ -37,6 +37,8 @@ function pairs(object) {
     if (value === undefined || value === null) continue;
     if (Array.isArray(value)) out.push(name, value.join(','));
     else if (typeof value !== 'object') out.push(name, String(value));
+    // `paths` is an object of lists.
+    else out.push(name, JSON.stringify(value));
   }
   return out;
 }
@@ -193,8 +195,8 @@ class RustTypeScriptWorker {
     return this._ask(fileName, [], (service) => JSON.parse(service.suggestionDiagnostics(fileName)));
   }
 
-  async getCompilerOptionsDiagnostics() {
-    return [];
+  getCompilerOptionsDiagnostics() {
+    return this._ask('', [], (service) => JSON.parse(service.compilerOptionsDiagnostics()));
   }
 
   getCompletionsAtPosition(fileName, position) {

@@ -64,7 +64,19 @@ pub struct CompilerOptions {
     pub jsx_factory: Option<String>,
     pub jsx_fragment_factory: Option<String>,
     pub react_namespace: Option<String>,
+    /// Every option as it was set, for the ones only `verifyCompilerOptions` reads.
+    pub written: std::collections::HashMap<String, String>,
 }
+
+/// Options nothing but their own verification reads.
+const VERIFIED_ONLY: &[&str] = &[
+    "baseUrl", "charset", "composite", "customConditions", "declaration", "declarationDir", "declarationMap",
+    "emitDeclarationOnly", "ignoreDeprecations", "importsNotUsedAsValues", "incremental", "inlineSourceMap",
+    "inlineSources", "isolatedDeclarations", "keyofStringsOnly", "mapRoot", "noImplicitUseStrict", "out", "outDir",
+    "outFile", "paths", "preserveValueImports", "resolvePackageJsonExports", "resolvePackageJsonImports", "rootDir",
+    "sourceMap", "sourceRoot", "suppressOutputPathCheck", "tsBuildInfoFile", "newLine", "removeComments",
+    "noEmitHelpers", "noEmitOnError", "stripInternal", "diagnostics", "forceConsistentCasingInFileNames",
+];
 
 pub const TARGET_ES3: u32 = 0;
 pub const TARGET_ES5: u32 = 1;
@@ -95,6 +107,7 @@ impl CompilerOptions {
     pub fn set(&mut self, name: &str, value: &str) -> bool {
         let flag = value == "true";
         let number = value.parse::<u32>().ok();
+        self.written.insert(name.to_string(), value.to_string());
         match name {
             "target" => self.target = number,
             "module" => self.module = number,
@@ -156,9 +169,23 @@ impl CompilerOptions {
             "noStrictGenericChecks" => self.no_strict_generic_checks = flag,
             "downlevelIteration" => self.downlevel_iteration = flag,
             "importHelpers" => self.import_helpers = flag,
-            _ => return false,
+            _ => return VERIFIED_ONLY.contains(&name),
         }
         true
+    }
+
+    /// An option as written, when it is one JavaScript takes as true.
+    pub fn text(&self, name: &str) -> Option<&str> {
+        self.written.get(name).map(String::as_str).filter(|v| !matches!(*v, "" | "false" | "0"))
+    }
+
+    pub fn is_set(&self, name: &str) -> bool {
+        self.text(name).is_some()
+    }
+
+    /// Whether an option is set to `false`, rather than left unset.
+    pub fn is_false(&self, name: &str) -> bool {
+        self.written.get(name).is_some_and(|v| v == "false")
     }
 
     fn strict_value(&self, value: Option<bool>) -> bool {
@@ -207,6 +234,11 @@ impl CompilerOptions {
         self.allow_synthetic_default_imports.unwrap_or(
             self.es_module_interop() || self.emit_module_kind() == 4 || self.emit_module_resolution_kind() == 100,
         )
+    }
+
+    pub fn resolve_json_module(&self) -> bool {
+        self.resolve_json_module
+            .unwrap_or_else(|| matches!(self.emit_module_kind(), 102 | 199) || self.emit_module_resolution_kind() == 100)
     }
 
     pub fn allow_js(&self) -> bool {

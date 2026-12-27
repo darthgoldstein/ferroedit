@@ -134,15 +134,19 @@ fn diagnostic(program: &Program, d: &Diagnostic, out: &mut String) {
 }
 
 impl Service {
-    /// The checker of the current program, and the index of `file_name` in it.
-    fn at(&mut self, file_name: &str) -> Option<(&mut Checker<'static>, usize)> {
-        let session = match self.session {
+    fn session(&mut self) -> &mut Session {
+        match self.session {
             Some(ref mut session) => session,
             None => {
                 let program = Program::new_cached(&self.files, &self.roots, self.options.clone(), &mut self.cache);
                 self.session.insert(Session::new(program))
             }
-        };
+        }
+    }
+
+    /// The checker of the current program, and the index of `file_name` in it.
+    fn at(&mut self, file_name: &str) -> Option<(&mut Checker<'static>, usize)> {
+        let session = self.session();
         let file = session.checker.program.file_index(file_name)?;
         Some((&mut session.checker, file))
     }
@@ -195,6 +199,17 @@ impl Service {
             self.roots = roots;
             self.session = None;
         }
+    }
+
+    #[wasm_bindgen(js_name = compilerOptionsDiagnostics)]
+    pub fn compiler_options_diagnostics(&mut self) -> String {
+        let roots = self.roots.clone();
+        let checker = &mut self.session().checker;
+        let list = checker.compiler_options_diagnostics(&roots);
+        let program = checker.program;
+        let mut out = String::new();
+        json::array(&list, &mut out, |d, out| diagnostic(program, d, out));
+        out
     }
 
     #[wasm_bindgen(js_name = semanticDiagnostics)]

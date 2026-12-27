@@ -49,6 +49,7 @@
       const source = model.getValue();
       out.push(['syntactic', (await timed('syntactic', worker.getSyntacticDiagnostics(file))).map(diagnostic)]);
       out.push(['semantic', (await timed('semantic', worker.getSemanticDiagnostics(file))).map(diagnostic)]);
+      out.push(['options', (await worker.getCompilerOptionsDiagnostics(file)).map(diagnostic)]);
       const suggestions = await timed('suggestion', worker.getSuggestionDiagnostics(file));
       out.push(['suggestion', suggestions.map(diagnostic)]);
       // The quick fixes of each diagnostic, of the kinds the port has.

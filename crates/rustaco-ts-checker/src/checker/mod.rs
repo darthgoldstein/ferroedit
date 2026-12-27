@@ -40,6 +40,7 @@ mod flow_refs;
 mod flow_types;
 mod grammar;
 mod names;
+mod option_diagnostics;
 mod instantiate;
 mod members;
 mod modules;

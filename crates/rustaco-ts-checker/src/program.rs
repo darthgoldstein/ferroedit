@@ -86,6 +86,8 @@ pub struct SourceFile {
 pub struct Program {
     pub options: CompilerOptions,
     pub files: Vec<SourceFile>,
+    /// The errors of the program's steps that are in no file.
+    pub global_errors: Vec<Diagnostic>,
     pub atoms: Atoms,
     by_name: HashMap<String, usize>,
 }
@@ -108,6 +110,16 @@ fn lib_priority(file_name: &str) -> usize {
         Some(index) => index + 1,
         None => LIBS.len() + 2,
     }
+}
+
+/// An entry point that is not there, with why it was asked for.
+fn not_included(message: rustaco_ts_syntax::diagnostic::Message, name: &str, reason: rustaco_ts_syntax::diagnostic::Message) -> Diagnostic {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let mut chain = MessageChain::new(message, &[&name]);
+    let mut because = MessageChain::new(d::The_file_is_in_the_program_because_Colon, &[]);
+    because.next = vec![MessageChain::new(reason, &[&name])];
+    chain.next = vec![because];
+    Diagnostic::new(None, 0, 0, chain)
 }
 
 /// `getDefaultLibFileName` of Monaco's TypeScript worker.
@@ -268,6 +280,10 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn has_file(&self, file_name: &str) -> bool {
+        self.by_name.get(&normalize_path(file_name)).is_some_and(Option::is_some)
+    }
+
     fn process_root(&mut self, file_name: &str, is_default_lib: bool, ignore_no_default_lib: bool) {
         let name = normalize_path(file_name);
         self.source_file_from_reference(&name, is_default_lib, ignore_no_default_lib);
@@ -477,7 +493,7 @@ impl Builder<'_> {
             let should_add = !self.options.no_resolve
                 && !needs_jsx
                 && !(is_js_target && (resolved.is_external_library() || !self.options.allow_js() && self.options.no_implicit_any()))
-                && !(resolved.extension == ".json" && self.options.resolve_json_module != Some(true))
+                && !(resolved.extension == ".json" && !self.options.resolve_json_module())
                 && (is_js || !in_jsdoc[i]);
             let target = if should_add {
                 self.find_source_file(&resolved.file_name, false, false)
@@ -531,7 +547,7 @@ impl Builder<'_> {
             Kind::Node16 => is_esm_file(containing_file, &read),
             _ => false,
         };
-        let resolver = Resolver { exists: &exists, read: &read, kind, resolve_json: self.options.resolve_json_module == Some(true), esm };
+        let resolver = Resolver { exists: &exists, read: &read, kind, resolve_json: self.options.resolve_json_module(), esm };
         resolver.resolve(&name, containing_file)
     }
 
@@ -782,12 +798,31 @@ impl Program {
         for name in root_names {
             builder.process_root(name, false, false);
         }
+        let mut global_errors = Vec::new();
+        // The entry points `types` names.
+        if !root_names.is_empty() {
+            for name in options.types.iter().flatten() {
+                match builder.resolve_type_reference(name, "__inferred type names__.ts") {
+                    Some(resolved) => {
+                        builder.find_source_file(&resolved, false, false);
+                    }
+                    None => global_errors.push(not_included(
+                        d::Cannot_find_type_definition_file_for_0,
+                        name,
+                        d::Entry_point_of_type_library_0_specified_in_compilerOptions,
+                    )),
+                }
+            }
+        }
         if !root_names.is_empty() && !(options.no_lib || builder.skip_default_lib) {
             match &options.lib {
                 None => builder.process_root(&default_lib, true, false),
                 Some(libs) => {
                     for lib in libs {
                         builder.process_root(lib, true, false);
+                        if !builder.has_file(lib) {
+                            global_errors.push(not_included(d::File_0_not_found, lib, d::Library_0_specified_in_compilerOptions));
+                        }
                     }
                 }
             }
@@ -809,7 +844,7 @@ impl Program {
         let by_name = by_name.into_iter().filter_map(|(k, v)| v.map(|v| (k, new_index[v]))).collect();
         cache.atoms.freeze();
         let atoms = cache.atoms.clone();
-        Program { options, files: sorted, atoms, by_name }
+        Program { options, files: sorted, global_errors, atoms, by_name }
     }
 
     pub fn file_index(&self, file_name: &str) -> Option<usize> {

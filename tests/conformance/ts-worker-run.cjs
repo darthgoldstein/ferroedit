@@ -49,6 +49,12 @@ document.querySelector('canvas')?.getContext('2d');
     },
   },
   {
+    name: 'options',
+    language: 'typescript',
+    options: { allowNonTsExtensions: true, target: 99, outFile: 'o.js', module: 1, checkJs: true, lib: ['es2020', 'nope'], paths: { 'a*b*': 'x' }, declaration: true },
+    files: { 'main.ts': 'export const a: number = 1;\n' },
+  },
+  {
     name: 'javascript',
     language: 'javascript',
     options: { allowNonTsExtensions: true, checkJs: true, allowJs: true, target: 99 },

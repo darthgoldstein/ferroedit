@@ -660,6 +660,17 @@ fn main() {
             "globals" => globals(&Checker::new(&program)),
             "diagnostics" => diagnostics(&program, &root_names, false),
             "suggestions" => diagnostics(&program, &root_names, true),
+            "options" => {
+                let mut out = String::from("[");
+                for (j, d) in Checker::new(&program).compiler_options_diagnostics(&root_names).iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    diagnostic(&program, d, &mut out);
+                }
+                out.push(']');
+                out
+            }
             "codefixes" => code_fixes(&program, &root_names),
             "locations" => locations(&program, &root_names),
             "quickinfo" => quick_info(&program, &root_names),

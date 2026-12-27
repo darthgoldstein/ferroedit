@@ -55,6 +55,7 @@ impl<'p> Checker<'p> {
             return Vec::new();
         }
         let mut result = self.bind_and_check_diagnostics(file);
+        result.extend(self.module_option_errors(file));
         // The program recorded them before it put the files in their order.
         let references: Vec<Diagnostic> =
             source.reference_errors.iter().map(|d| Diagnostic { file: Some(file), ..d.clone() }).collect();

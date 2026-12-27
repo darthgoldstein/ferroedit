@@ -416,4 +416,8 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   one('import-helpers', `export async function f() {}\nexport class A { #x = 1; get x() { return this.#x } }\nconst o = { a: 1 }; export const p = { ...o };\nexport * as ns from './b';\n`, { importHelpers: true, target: 1, module: 1, isolatedModules: true }),
   one('js-unique-symbol-members', `class A { /** @readonly @type {unique symbol} */ static a = Symbol(); /** @type {unique symbol} */ b = Symbol(); }\n/** @type {unique symbol} */\nexports.c = Symbol();\n/** @type {(unique symbol)} */\nconst d = Symbol();\nconst o = { [d]: 1, [A.a]: 2 }; o[d]; o[A.a];\n`, { checkJs: true, allowJs: true }, 'a.js'),
   one('js-variadic-misplaced', `/** @param {...number} a\n * @param {string} b */\nfunction f(a, b) {}\n/** @returns {...number} */\nfunction g() {}\n/** @type {...number} */\nlet v;\n/** @type {function(...number, string)} */\nlet h;\n/** @type {*} */ let i; /** @type {?string} */ let j = 1; /** @type {!number} */ let k = 'a'; /** @type {string=} */ let l = 2; /** @type {Array.<nope>} */ let m;\n`, { checkJs: true, allowJs: true, strict: true }, 'a.js'),
+  one('module-none', `export const a = 1;\n`, { module: 0, target: 1 }),
+  one('out-file-unset-module', `export const a = 1;\n`, { outFile: 'o.js' }),
+  many('types-entry', { 'node_modules/@types/env/index.d.ts': 'declare const ENV: string;\n', 'main.ts': 'const a: number = ENV;\n' }, { types: ['env'], strict: true }),
+  many('json-bundler', { 'data.json': '{ "a": 1 }\n', 'main.ts': "import d from './data.json';\nconst s: string = d.a;\n" }, { module: 200, strict: true }),
 ];

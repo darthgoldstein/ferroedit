@@ -2078,6 +2078,14 @@ impl<'p> Checker<'p> {
         let token = self.token_for(fixes, start);
         let node = token.node;
         let parent = self.token_parent(token);
+        // A whole `@template` tag goes from its `@` to where it ends.
+        if token.written && token.kind == k::JS_DOC_TEMPLATE_TAG {
+            let mut tracker = Tracker::default();
+            let from = rustaco_ts_syntax::chars::skip_trivia(fixes.text, self.pos(node) as usize) as u32;
+            tracker.changes.push((fixes.file, from, self.end(node), Vec::new()));
+            self.fix(fixes, tracker, NAME, description(d::Remove_template_tag, &[]), out);
+            return;
+        }
         if token.kind == k::LESS_THAN_TOKEN {
             let mut tracker = Tracker::default();
             tracker.deleted.push(Deleted::TypeParameters(parent));

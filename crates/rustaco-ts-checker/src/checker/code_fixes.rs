@@ -2113,7 +2113,15 @@ impl<'p> Checker<'p> {
             let mut tracker = Tracker::default();
             let initializer = if self.kind(holder) == k::VARIABLE_DECLARATION { self.initializer(holder) } else { Node::NONE };
             if initializer.is_some() && matches!(self.kind(initializer), k::CALL_EXPRESSION | k::NEW_EXPRESSION | k::TAGGED_TEMPLATE_EXPRESSION | k::DECORATOR) {
-                // Keeping the call takes the printer's work; left out.
+                // The call stays. Alone in its list it takes the list's place; printing it
+                // any other way takes the printer's work, which is left out.
+                let list = self.parent(holder);
+                let text = self.node_text(initializer);
+                if self.kind(list) != k::VARIABLE_DECLARATION_LIST || self.elements(list, F::Declarations).len() != 1 || text.contains(&10) {
+                    return;
+                }
+                self.replace_text(&mut tracker, list, text);
+                self.fix(fixes, tracker, NAME, description(d::Remove_unused_destructuring_declaration, &[]), out);
                 return;
             }
             tracker.deleted.push(Deleted::Node(holder));

@@ -1,7 +1,7 @@
 //! The files of a compilation: which ones there are, in what order, parsed and bound. A port of
 //! the parts of `createProgram` a language service in the browser reaches.
 
-use crate::resolution::{Kind, Resolved, Resolver};
+use crate::resolution::{Mapping, Kind, Resolved, Resolver};
 use ferroedit_ts_syntax::hash::HashMap;
 use std::rc::Rc;
 
@@ -564,7 +564,8 @@ impl Builder<'_> {
             Kind::Node16 => is_esm_file(containing_file, &read),
             _ => false,
         };
-        let resolver = Resolver { exists: &exists, read: &read, kind, resolve_json: self.options.resolve_json_module(), esm };
+        let mapping = Mapping::new(&self.options.written);
+        let resolver = Resolver { mapping: &mapping, exists: &exists, read: &read, kind, resolve_json: self.options.resolve_json_module(), esm };
         resolver.resolve(&name, containing_file)
     }
 

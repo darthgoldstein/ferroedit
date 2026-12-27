@@ -38,7 +38,58 @@ pub enum Kind {
     Bundler,
 }
 
+/// `baseUrl`, `paths` and `rootDirs`: where a specifier is looked for before the usual rules.
+#[derive(Default)]
+pub struct Mapping {
+    base_url: Option<String>,
+    paths: Vec<(String, Vec<String>)>,
+    root_dirs: Vec<String>,
+}
+
+impl Mapping {
+    /// From the options as they were set: `paths` and `rootDirs` as JSON, or a list with commas.
+    pub fn new(written: &std::collections::HashMap<String, String>) -> Mapping {
+        let paths = match written.get("paths").and_then(|t| serde_json::from_str(t).ok()) {
+            Some(Value::Object(paths)) => paths
+                .iter()
+                .map(|(key, list)| {
+                    let list = list.as_array().map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+                    (key.clone(), list.unwrap_or_default())
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let root_dirs = written
+            .get("rootDirs")
+            .map(|t| match serde_json::from_str::<Vec<String>>(t) {
+                Ok(list) => list,
+                Err(_) => t.split(',').map(str::to_string).collect(),
+            })
+            .unwrap_or_default();
+        Mapping { base_url: written.get("baseUrl").filter(|b| !b.is_empty()).cloned(), paths, root_dirs }
+    }
+
+    /// `matchPatternOrExact`: the substitutions for a name, and what its `*` stands for.
+    fn matched<'n>(&self, name: &'n str) -> Option<(&[String], Option<&'n str>)> {
+        if let Some((_, list)) = self.paths.iter().find(|(key, _)| !key.contains('*') && key == name) {
+            return Some((list, None));
+        }
+        let mut best: Option<(usize, &[String], &'n str)> = None;
+        for (key, list) in &self.paths {
+            let Some((prefix, suffix)) = key.split_once('*') else { continue };
+            if suffix.contains('*') || best.is_some_and(|b| b.0 >= prefix.len()) {
+                continue;
+            }
+            if name.len() >= prefix.len() + suffix.len() && name.starts_with(prefix) && name.ends_with(suffix) {
+                best = Some((prefix.len(), list, &name[prefix.len()..name.len() - suffix.len()]));
+            }
+        }
+        best.map(|(_, list, star)| (list, Some(star)))
+    }
+}
+
 pub struct Resolver<'a> {
+    pub mapping: &'a Mapping,
     pub exists: &'a dyn Fn(&str) -> bool,
     pub read: &'a dyn Fn(&str) -> Option<String>,
     pub kind: Kind,
@@ -79,7 +130,70 @@ impl Resolver<'_> {
         })
     }
 
+    /// `tryLoadModuleUsingOptionalResolutionSettings`
+    fn mapped(&self, extensions: u8, name: &str, directory: &str) -> Option<Resolved> {
+        let mapping = self.mapping;
+        let written_relative = matches!(name, "." | "..") || ["./", "../", ".\\", "..\\"].iter().any(|p| name.starts_with(p));
+        if !mapping.paths.is_empty() && !written_relative {
+            if let Some((substitutions, star)) = mapping.matched(name) {
+                let base = mapping.base_url.as_deref().unwrap_or("");
+                return substitutions.iter().find_map(|substitution| {
+                    let path = match star {
+                        Some(star) if !star.is_empty() => substitution.replacen('*', star, 1),
+                        _ => substitution.clone(),
+                    };
+                    let candidate = normalize_path(&combine_paths(base, &path));
+                    if extension_of(substitution).is_some() && (self.exists)(&candidate) {
+                        let extension = extension_of(&candidate)?.to_string();
+                        return Some(Resolved { file_name: candidate, extension, using_ts_extension: false });
+                    }
+                    self.loaded(extensions, &candidate)
+                });
+            }
+        }
+        if !is_relative(name) {
+            let base = mapping.base_url.as_deref()?;
+            return self.loaded(extensions, &normalize_path(&combine_paths(base, name)));
+        }
+        let candidate = normalize_path(&combine_paths(directory, name));
+        let roots: Vec<String> = mapping
+            .root_dirs
+            .iter()
+            .map(|root| {
+                let mut root = normalize_path(root);
+                if !root.ends_with('/') {
+                    root.push('/');
+                }
+                root
+            })
+            .collect();
+        let mut longest: Option<usize> = None;
+        for (i, root) in roots.iter().enumerate() {
+            if candidate.starts_with(root.as_str()) && longest.is_none_or(|l| roots[l].len() < root.len()) {
+                longest = Some(i);
+            }
+        }
+        let longest = longest?;
+        let suffix = &candidate[roots[longest].len()..];
+        self.loaded(extensions, &candidate).or_else(|| {
+            (0..roots.len())
+                .filter(|&i| mapping.root_dirs[i] != mapping.root_dirs[longest])
+                .find_map(|i| self.loaded(extensions, &format!("{}{suffix}", roots[i])))
+        })
+    }
+
+    /// A candidate path, as the resolution kind loads it.
+    fn loaded(&self, extensions: u8, candidate: &str) -> Option<Resolved> {
+        if self.kind == Kind::Classic {
+            return self.file(extensions, candidate);
+        }
+        self.file(extensions, candidate).or_else(|| self.directory(extensions, candidate, self.package_json(candidate).as_ref()))
+    }
+
     fn classic(&self, extensions: u8, name: &str, directory: &str) -> Option<Resolved> {
+        if let Some(found) = self.mapped(extensions, name, directory) {
+            return Some(found);
+        }
         if is_relative(name) {
             return self.file(extensions, &normalize_path(&combine_paths(directory, name)));
         }
@@ -112,6 +226,9 @@ impl Resolver<'_> {
     }
 
     fn node(&self, extensions: u8, name: &str, directory: &str) -> Option<Resolved> {
+        if let Some(found) = self.mapped(extensions, name, directory) {
+            return Some(found);
+        }
         if is_relative(name) {
             let mut candidate = normalize_path(&combine_paths(directory, name));
             let trailing = name.ends_with('/') || name == "." || name == ".." || name.ends_with("/.") || name.ends_with("/..");

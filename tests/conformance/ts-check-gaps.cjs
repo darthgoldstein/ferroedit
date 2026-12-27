@@ -446,4 +446,27 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   one('export-equals-scope', `declare const x: number;\nexport = x;\n\n`),
   one('jsx-names-js', `function Box() { return <section><custom-tag data-x="1" /><Box.Inner></Box.Inner></section>; }\nBox;\n\n`, { allowJs: true, checkJs: true, jsx: 1 }, 'a.jsx'),
   one('asserted-returns', `type A = 'x' | 'y';\nfunction f(v: unknown) { return v as 'y' | 'x'; }\nconst g = (v: any) => <A>v;\nclass C { m(v: any) { return (v as A | undefined); } get p() { return null as any as { b: number, a: string }; } }\nfunction h(v: any) { if (v) { return v as A; } return v as A; }\nasync function i(v: any) { return v as A; }\nfunction j(v: any) { return v as const; }\nfunction k(v: any) { function n() { return 1; } return v as Array<number>; }\nfunction l<T>(v: any) { return v as T; }\nl<string>(1); f(1); g(1); new C().m(1); h(1); i(1); j(1); k(1);\n`),
+  many('paths-base-url', {
+    'src/lib/a.ts': 'export const a = 1;\n',
+    'src/lib/b/index.ts': 'export const b = 2;\n',
+    'src/shared/c.d.ts': 'export declare const c: string;\n',
+    'other/c.ts': 'export const c = 3;\n',
+    'src/plain.ts': 'export const p = 4;\n',
+    'src/exact.js.ts': 'export const e = 5;\n',
+    'main.ts': "import { a } from '@lib/a';\nimport { b } from '@lib/b';\nimport { c } from '@any/c';\nimport { p } from 'plain';\nimport { e } from 'the-exact';\nimport { n } from '@lib/none';\nimport * as m from 'missing';\nconst s: string = a;\nconst t: string = b;\nconst u: number = c;\np; e; n; m;\n",
+  }, { strict: true, module: 99, moduleResolution: 100, baseUrl: 'file:///src', paths: { '@lib/*': ['lib/*'], '@any/*': ['nowhere/*', 'shared/*', '../other/*'], 'the-exact': ['exact.js.ts'], '@lib/b': ['lib/b'] } }),
+  many('paths-no-base-url', {
+    'src/a.ts': 'export const a = 1;\n',
+    'main.ts': "import { a } from '~/a';\nimport { z } from '~/z';\nconst s: string = a; z;\n",
+  }, { strict: true, module: 1, moduleResolution: 2, paths: { '~/*': ['file:///src/*'], 'x/*': ['src/*'] } }),
+  many('paths-classic', {
+    'gen/a/index.ts': 'export const a = 1;\n',
+    'gen/d.ts': 'export const d = 1;\n',
+    'main.ts': "import { a } from 'g/a';\nimport { d } from 'd';\nconst s: string = a; const t: string = d;\n",
+  }, { strict: true, module: 5, moduleResolution: 1, baseUrl: 'file:///gen', paths: { 'g/*': ['*'] } }),
+  many('root-dirs', {
+    'src/views/a.ts': "import { t } from './template';\nimport { u } from './missing';\nconst s: string = t; u;\n",
+    'generated/views/template.ts': 'export const t = 1;\n',
+  }, { strict: true, module: 99, moduleResolution: 100, rootDirs: ['file:///src', 'file:///generated'] }),
+  one('paths-specifiers', `import {} from '';\nimport {} from '@';\nimport {} from '@lib/';\nimport {} from '@lib/sub/';\nimport {} from 'e';\nimport {} from './';\nimport {} from 'file:///';\ndeclare module 'ambient' {}\ndeclare module 'exact' {}\n`, { strict: true, module: 99, moduleResolution: 100, baseUrl: 'file:///', paths: { '@lib/*': ['lib/*'], '@lib/sub/*': ['sub/*'], '@lib/b': ['b'], exact: ['e'], 'extra/': ['x'], 'pre*suf': ['y'], '@other/x/*': ['z'] } }),
 ];

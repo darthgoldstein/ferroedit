@@ -73,7 +73,7 @@ const VERIFIED_ONLY: &[&str] = &[
     "baseUrl", "charset", "composite", "customConditions", "declaration", "declarationDir", "declarationMap",
     "emitDeclarationOnly", "ignoreDeprecations", "importsNotUsedAsValues", "incremental", "inlineSourceMap",
     "inlineSources", "isolatedDeclarations", "keyofStringsOnly", "mapRoot", "noImplicitUseStrict", "out", "outDir",
-    "outFile", "paths", "preserveValueImports", "resolvePackageJsonExports", "resolvePackageJsonImports", "rootDir",
+    "outFile", "paths", "preserveValueImports", "resolvePackageJsonExports", "resolvePackageJsonImports", "rootDir", "rootDirs",
     "sourceMap", "sourceRoot", "suppressOutputPathCheck", "tsBuildInfoFile", "newLine", "removeComments",
     "noEmitHelpers", "noEmitOnError", "stripInternal", "diagnostics", "forceConsistentCasingInFileNames",
 ];

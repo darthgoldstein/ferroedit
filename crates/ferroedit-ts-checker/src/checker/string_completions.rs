@@ -1,5 +1,6 @@
 //! Completions inside a string: the literals, properties and module names it could be.
 
+use crate::options::CompilerOptions;
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
 use ferroedit_ts_syntax::ast::NodeId;
@@ -18,7 +19,7 @@ use crate::generated::flags::type_flags as tf;
 /// What can go in a string.
 enum Found {
     /// Names of modules, each replacing part of the string.
-    Modules(Vec<(Vec<u16>, Option<(u32, u32)>)>),
+    Modules(Vec<(Vec<u16>, Option<(u32, u32)>, &'static str)>),
     /// Properties of a type or exports of a module.
     Properties(Vec<SymbolId>),
     /// The values of string literal types.
@@ -49,7 +50,7 @@ impl<'p> Checker<'p> {
         };
         Some(match found {
             Found::Modules(names) => {
-                names.into_iter().map(|(name, span)| simple_string_entry(name, MODULE_NAME_KIND, span)).collect()
+                names.into_iter().map(|(name, span, kind)| simple_string_entry(name, kind, span)).collect()
             }
             Found::Values(values) => {
                 let quote = match finder.cst.kind(token) {
@@ -101,7 +102,7 @@ impl<'p> Checker<'p> {
         }
         let node = finder.written_node(token);
         match self.string_completions_of(finder, node, position)? {
-            Found::Modules(names) => names.iter().any(|(n, _)| n == name).then(|| simple_details(name, MODULE_NAME_KIND)),
+            Found::Modules(names) => names.iter().find(|n| n.0 == name).map(|n| simple_details(name, n.2)),
             Found::Values(values) => values.iter().any(|v| v == name).then(|| simple_details(name, "string")),
             Found::Properties(symbols) => {
                 let symbol = symbols.into_iter().find(|&s| self.symbol_name(s) == name)?;
@@ -384,8 +385,8 @@ impl<'p> Checker<'p> {
         (!values.is_empty()).then_some(Found::Values(values))
     }
 
-    /// The modules a specifier could name. The host lists no directories, so only the declared
-    /// ambient modules are known.
+    /// The modules a specifier could name. The host lists no directories, so only the keys of
+    /// `paths` and the declared ambient modules are known.
     fn module_name_completions(&mut self, node: Node) -> Found {
         let value = self.text_u16(node).to_vec();
         let slash = u16::from(b'/');
@@ -394,7 +395,9 @@ impl<'p> Checker<'p> {
         let rooted = written.first() == Some(&slash)
             || written.get(1) == Some(&u16::from(b':'))
             || written.windows(3).any(|w| w == utf16("://").as_slice());
-        if relative || rooted {
+        let options = &self.program.options;
+        let mapped = options.written.contains_key("paths") || options.written.contains_key("baseUrl");
+        if relative || rooted && !mapped {
             return Found::Modules(Vec::new());
         }
         // The directory the fragment is in, with its separator.
@@ -405,8 +408,31 @@ impl<'p> Checker<'p> {
         let fragment_span = (!tail.is_empty() && !chars::is_identifier_text(tail, self.program.options.emit_script_target()))
             .then(|| span(start + offset, tail.len()));
         let whole_span = (!value.is_empty()).then(|| span(start, value.len()));
-        let mut seen = HashSet::default();
-        let mut names = Vec::new();
+        // `createNameAndKindSet`: the kind later in this order wins a name.
+        let rank = |kind: &str| match kind {
+            "directory" => 0,
+            "script" => 1,
+            _ => 2,
+        };
+        let mut seen: HashMap<Vec<u16>, usize> = HashMap::default();
+        let mut names: Vec<(Vec<u16>, Option<(u32, u32)>, &'static str)> = Vec::new();
+        let mut add = |name: Vec<u16>, kind: &'static str| {
+            let span = if name.contains(&slash) || name.contains(&u16::from(b'\\')) { whole_span } else { fragment_span };
+            match seen.get(&name) {
+                Some(&i) => {
+                    if rank(names[i].2) < rank(kind) {
+                        names[i] = (name, span, kind);
+                    }
+                }
+                None => {
+                    seen.insert(name.clone(), names.len());
+                    names.push((name, span, kind));
+                }
+            }
+        };
+        for (name, kind) in path_key_completions(&self.program.options, &written) {
+            add(name, kind);
+        }
         for module in self.ambient_modules() {
             let quoted_name = self.atoms.get(self.symbol(module).name).to_vec();
             let mut name = quoted_name[1..quoted_name.len() - 1].to_vec();
@@ -418,13 +444,57 @@ impl<'p> Checker<'p> {
                     name.drain(..directory.len());
                 }
             }
-            if seen.insert(name.clone()) {
-                let span = if name.contains(&slash) || name.contains(&u16::from(b'\\')) { whole_span } else { fragment_span };
-                names.push((name, span));
-            }
+            add(name, MODULE_NAME_KIND);
         }
         Found::Modules(names)
     }
+}
+
+/// `addCompletionEntriesFromPaths` for a host that lists no directories: what a key of `paths`
+/// says by itself.
+fn path_key_completions(options: &CompilerOptions, fragment: &[u16]) -> Vec<(Vec<u16>, &'static str)> {
+    let Some(serde_json::Value::Object(paths)) = options.written.get("paths").and_then(|t| serde_json::from_str(t).ok()) else {
+        return Vec::new();
+    };
+    // The length of what a key fixes: its prefix, or all of it.
+    let fixed = |key: &str| key.find('*').unwrap_or(key.len());
+    let mut matched: Option<String> = None;
+    let mut results: Vec<(bool, Option<(Vec<u16>, &'static str)>)> = Vec::new();
+    for (key, patterns) in &paths {
+        if key == "." || patterns.is_null() || key.matches('*').count() > 1 {
+            continue;
+        }
+        let key = key.strip_prefix("./").unwrap_or(key);
+        let just = |name: &str, kind: &'static str| {
+            let written: Vec<u16> = name.encode_utf16().collect();
+            written.starts_with(fragment).then(|| (name.strip_suffix('/').unwrap_or(name).encode_utf16().collect(), kind))
+        };
+        let pattern = key.split_once('*');
+        let is_match = pattern.is_some_and(|(prefix, suffix)| {
+            let (prefix, suffix): (Vec<u16>, Vec<u16>) = (prefix.encode_utf16().collect(), suffix.encode_utf16().collect());
+            fragment.len() >= prefix.len() + suffix.len() && fragment.starts_with(&prefix) && fragment.ends_with(&suffix)
+        });
+        if is_match && matched.as_deref().is_none_or(|m| fixed(m) < fixed(key)) {
+            matched = Some(key.to_string());
+            results.retain(|r| !r.0);
+        }
+        if pattern.is_some() && matched.as_deref().is_some_and(|m| fixed(m) > fixed(key)) {
+            continue;
+        }
+        let entry = match pattern {
+            None => just(key, "script"),
+            Some((prefix, _)) => {
+                let prefix_units: Vec<u16> = prefix.encode_utf16().collect();
+                if !fragment.starts_with(&prefix_units) && key.ends_with("/*") {
+                    just(prefix, "directory")
+                } else {
+                    None
+                }
+            }
+        };
+        results.push((is_match, entry));
+    }
+    results.into_iter().filter_map(|r| r.1).collect()
 }
 
 fn span(start: usize, length: usize) -> (u32, u32) {

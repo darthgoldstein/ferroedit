@@ -2025,7 +2025,18 @@ impl<'p> Checker<'p> {
         let chain = if builder.enclosing.is_some() { self.symbol_chain(symbol, builder.enclosing, meaning) } else { vec![symbol] };
         if let Some(specifier) = self.module_specifier_of(chain[0]) {
             builder.length += specifier.len() + 10;
-            let mut import = concat(&[&utf16("import("), &quoted(&specifier, 34), &utf16(")")]);
+            let mut import = concat(&[&utf16("import("), &quoted(&specifier, 34)]);
+            // Under Node's rules a module of the other format is imported with its mode written.
+            if matches!(self.program.options.emit_module_resolution_kind(), 3 | 99) {
+                let target = self.get_declaration_of_kind(chain[0], k::SOURCE_FILE);
+                if target.is_some() && self.program.files[target.file as usize].implied_format == 99 {
+                    let context = builder.enclosing.is_some().then(|| self.program.files[builder.enclosing.file as usize].implied_format);
+                    if context != Some(99) {
+                        import.extend(utf16(", { with: { \"resolution-mode\": \"import\" } }"));
+                    }
+                }
+            }
+            import.push(u16::from(b')'));
             for &part in &chain[1..] {
                 import.push(u16::from(b'.'));
                 import.extend(self.symbol_name_as_written(part));

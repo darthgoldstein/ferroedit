@@ -420,4 +420,5 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   one('out-file-unset-module', `export const a = 1;\n`, { outFile: 'o.js' }),
   many('types-entry', { 'node_modules/@types/env/index.d.ts': 'declare const ENV: string;\n', 'main.ts': 'const a: number = ENV;\n' }, { types: ['env'], strict: true }),
   many('json-bundler', { 'data.json': '{ "a": 1 }\n', 'main.ts': "import d from './data.json';\nconst s: string = d.a;\n" }, { module: 200, strict: true }),
+  one('computed-index-names', `declare const s: string; declare const n: number; declare const u: 'a' | 'b';\ntype A = { [s]: number; [n]: string };\ninterface I { [s]: 1; [u]: 2 }\nclass C { [s] = 1; static [n] = 'x'; }\nconst o = { [s]: 1, [n]: 2, [u]: 3 };\nlet a: A; let i: I; let c: C; a; i; c; o; C;\n`),
 ];

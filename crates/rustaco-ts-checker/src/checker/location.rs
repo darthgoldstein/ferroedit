@@ -596,7 +596,8 @@ impl<'p> Checker<'p> {
         match self.kind(parent) {
             k::EXTERNAL_MODULE_REFERENCE => true,
             k::IMPORT_DECLARATION | k::EXPORT_DECLARATION => self.child(parent, F::ModuleSpecifier) == node,
-            k::CALL_EXPRESSION => self.is_import_call(parent),
+            k::CALL_EXPRESSION => self.is_import_call(parent) || self.is_in_js_file(node) && self.is_require_call(parent, false),
+            k::JS_DOC_IMPORT_TAG => self.child(parent, F::ModuleSpecifier) == node,
             k::LITERAL_TYPE => {
                 self.kind(grand_parent) == k::IMPORT_TYPE && self.child(grand_parent, F::Argument) == parent
             }

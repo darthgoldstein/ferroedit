@@ -32,8 +32,9 @@ impl<'p> Checker<'p> {
             let module = kind == k::MODULE_DECLARATION
                 || kind == k::SOURCE_FILE && self.is_external_module(location.file);
             if module {
+                // The declared table, without what `export *` and `export =` bring in.
                 let symbol = self.get_symbol_of_declaration(location);
-                let exports = self.get_exports_of_symbol(symbol);
+                let exports = self.symbol(symbol).exports;
                 for member in self.table_symbols(exports) {
                     let declarations = self.symbol(member).declarations.to_vec();
                     let hidden = declarations
@@ -46,7 +47,7 @@ impl<'p> Checker<'p> {
                 }
             } else if kind == k::ENUM_DECLARATION {
                 let symbol = self.get_symbol_of_declaration(location);
-                let exports = self.get_exports_of_symbol(symbol);
+                let exports = self.symbol(symbol).exports;
                 self.copy_table(exports, meaning & sf::ENUM_MEMBER, &mut seen, &mut found);
             } else if matches!(kind, k::CLASS_EXPRESSION | k::CLASS_DECLARATION | k::INTERFACE_DECLARATION) {
                 if kind == k::CLASS_EXPRESSION && self.name(location).is_some() {

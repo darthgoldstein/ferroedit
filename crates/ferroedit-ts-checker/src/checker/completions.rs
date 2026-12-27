@@ -1144,7 +1144,11 @@ impl<'p> Checker<'p> {
                 table.push((text, pos as isize));
             }
         });
-        for (name, pos) in table {
+        for (mut name, pos) in table {
+            // Identifiers carry TypeScript's escaped text.
+            if name.starts_with(&[95, 95, 95]) {
+                name.remove(0);
+            }
             if pos == at as isize || names.contains(&name) || !chars::is_identifier_text(&name, self.program.options.emit_script_target()) {
                 continue;
             }
@@ -2156,7 +2160,8 @@ impl<'p> Checker<'p> {
     fn import_export_clause_symbols(&mut self, finder: &mut Finder, data: &mut SymbolData, position: usize) -> Outcome {
         let Some(token) = data.context_token else { return Outcome::Next };
         let parent = finder.parent(token);
-        let type_keyword_or_identifier = finder.kind(token) == k::IDENTIFIER || finder.kind(token) == k::TYPE_KEYWORD;
+        let type_keyword_or_identifier = finder.kind(token) == k::TYPE_KEYWORD
+            || finder.kind(token) == k::IDENTIFIER && finder.text[finder.start(token)..finder.end(token)] == utf16("type")[..];
         let named = |f: &Finder, n: NodeId| matches!(f.kind(n), k::NAMED_IMPORTS | k::NAMED_EXPORTS).then_some(n);
         let clause = if matches!(finder.kind(token), k::OPEN_BRACE_TOKEN | k::COMMA_TOKEN) {
             named(finder, parent)

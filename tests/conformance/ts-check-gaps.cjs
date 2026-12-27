@@ -443,4 +443,5 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   one('literal-to-mapped', `type K = 'a' | 'b';\ntype A = { [K]: string };\ntype P = 'x';\nlet b: {\n  [P]: number\n};\n`),
   many('invalid-import', { 'eq.d.ts': 'declare function f(): void;\ndeclare namespace f { const a: number; }\nexport = f;\n', 'cls.d.ts': 'declare class C {}\ndeclare namespace C {}\nexport = C;\n', 'main.ts': "import * as f from './eq';\nimport * as C from './cls';\nimport g = require('./eq');\nf();\nnew C();\ndeclare function take(cb: () => void): void;\ntake(f);\nconst h: () => void = f;\n" }, { strict: true, module: 1, esModuleInterop: true }),
   many('invalid-import-bare', { 'eq.d.ts': 'declare function f(): void;\ndeclare namespace f { const a: number; }\nexport = f;\n', 'main.ts': "import * as f from \"./eq\"\nf()\n" }, { strict: true, module: 99, esModuleInterop: true, moduleResolution: 2 }),
+  one('export-equals-scope', `declare const x: number;\nexport = x;\n\n`),
 ];

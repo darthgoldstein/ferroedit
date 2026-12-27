@@ -249,7 +249,7 @@ impl<'p> Checker<'p> {
         self.intrinsics.number_or_big_int = self.get_union_type(&[number, bigint]);
         self.intrinsics.template_constraint = self.get_union_type(&[string, number, boolean, bigint, null, undefined]);
         let empty = self.names.empty;
-        self.intrinsics.numeric_string = self.create_template_literal_type(vec![empty, empty], vec![number]);
+        self.intrinsics.numeric_string = self.get_template_literal_type(&[empty, empty], &[number]);
         self.intrinsics.unique_literal = self.create_intrinsic_type(tf::NEVER, "never", 0, "unique literal");
 
         let empty_symbols = self.empty_symbols;

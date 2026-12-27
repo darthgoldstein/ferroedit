@@ -2210,6 +2210,9 @@ impl<'p> Checker<'p> {
                 return FALSE;
             }
         }
+        // What a failed variance check leaves for the structural comparison that follows it.
+        let mut original_error: Option<MessageChain> = None;
+        let mut variance_check_failed = false;
         if source_flags & (tf::OBJECT | tf::CONDITIONAL) != 0 {
             let source_alias = self.ty(source).alias.clone();
             let target_alias = self.ty(target).alias.clone();
@@ -2227,8 +2230,6 @@ impl<'p> Checker<'p> {
                         let sources = self.fill_missing_type_arguments(Some(arguments.to_vec()), &params, min, js);
                         let targets =
                             self.fill_missing_type_arguments(b.type_arguments.as_ref().map(|a| a.to_vec()), &params, min, js);
-                        let mut failed = false;
-                        let mut original = None;
                         if let Some(v) = self.relate_variances(
                             r,
                             &sources,
@@ -2237,8 +2238,8 @@ impl<'p> Checker<'p> {
                             report,
                             intersection_state,
                             saved,
-                            &mut failed,
-                            &mut original,
+                            &mut variance_check_failed,
+                            &mut original_error,
                         ) {
                             return v;
                         }
@@ -2267,8 +2268,6 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        let mut original_error: Option<MessageChain> = None;
-        let mut variance_check_failed = false;
         if target_flags & tf::TYPE_PARAMETER != 0 {
             if self.object_flags(source) & of::MAPPED != 0 {
                 let declaration = self.object(source).declaration;
@@ -3698,13 +3697,9 @@ impl<'p> Checker<'p> {
         let source_rest = self.get_non_array_rest_type(source);
         let target_rest = self.get_non_array_rest_type(target);
         if mark_unreliable {
+            // Instantiating reports the markers a rest type is made from.
             if let Some(rest) = source_rest.or(target_rest) {
-                if rest == self.intrinsics.marker_super
-                    || rest == self.intrinsics.marker_sub
-                    || rest == self.intrinsics.marker_other
-                {
-                    self.mark_variance(true);
-                }
+                self.instantiate_type(rest, self.report_unreliable_mapper);
             }
         }
         let declaration = self.signatures[target as usize].declaration;

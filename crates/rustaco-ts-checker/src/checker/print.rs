@@ -89,7 +89,7 @@ impl Printed {
     }
 
     fn union_member(self) -> Vec<u16> {
-        let needed = matches!(self.shape, Shape::Function | Shape::Conditional);
+        let needed = matches!(self.shape, Shape::Intersection | Shape::Function | Shape::Conditional);
         self.wrapped(needed)
     }
 
@@ -103,6 +103,8 @@ struct Builder {
     flags: u32,
     length: usize,
     truncating: bool,
+    /// Instantiation expression types whose written node is being reused.
+    reusing: Vec<TypeId>,
     visited: HashSet<TypeId>,
     depth: HashMap<(u8, u32), u32>,
     /// The `infer` parameters of the conditional type whose `extends` type is being written.
@@ -200,7 +202,7 @@ impl<'p> Checker<'p> {
         self.type_to_string_ex(t, Node::NONE, 0)
     }
 
-    pub(crate) fn type_to_string_ex(&mut self, t: TypeId, _enclosing: Node, format: u32) -> Vec<u16> {
+    pub(crate) fn type_to_string_ex(&mut self, t: TypeId, enclosing: Node, format: u32) -> Vec<u16> {
         let format = if format == 0 { tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE | tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE } else { format };
         if t == self.intrinsics.unresolved {
             // The one type TypeScript writes with its comment.
@@ -215,11 +217,12 @@ impl<'p> Checker<'p> {
             depth: HashMap::new(),
             infer_parameters: Vec::new(),
             mapper: 0,
-            enclosing: Node::NONE,
+            enclosing,
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
             reverse_mapped: Vec::new(),
+            reusing: Vec::new(),
         };
         let mut text = self.print_type(t, &mut builder).text;
         let limit = 2 * if no_truncation { NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH } else { MAXIMUM_TRUNCATION_LENGTH };
@@ -238,6 +241,10 @@ impl<'p> Checker<'p> {
         let mut builder = self.help_builder(Node::NONE);
         builder.flags = format;
         self.print_type(t, &mut builder).text
+    }
+
+    pub(crate) fn type_predicate_to_string(&mut self, predicate: &TypePredicate) -> Vec<u16> {
+        self.type_predicate_to_node_string(predicate)
     }
 
     /// `typePredicateToTypePredicateNode` printed on one line.
@@ -268,6 +275,7 @@ impl<'p> Checker<'p> {
             multiline: true,
             signature_type_arguments: false,
             reverse_mapped: Vec::new(),
+            reusing: Vec::new(),
         }
     }
 
@@ -423,6 +431,8 @@ impl<'p> Checker<'p> {
         if self.get_check_flags(next) & cf::INSTANTIATED != 0 {
             let mapper = self.links(next).mapper;
             let mut builder = self.display_builder(enclosing);
+            // A symbol's name is written on one line.
+            builder.multiline = false;
             let mut printed = Vec::new();
             for &parameter in parameters.iter() {
                 let argument = self.instantiate_type(parameter, mapper);
@@ -448,6 +458,7 @@ impl<'p> Checker<'p> {
             multiline: false,
             signature_type_arguments: false,
             reverse_mapped: Vec::new(),
+            reusing: Vec::new(),
         };
         let shape = if construct { SignatureShape::Construct } else { SignatureShape::Call };
         let mut text = self.print_signature(signature, shape, &mut builder).text;
@@ -1001,6 +1012,19 @@ impl<'p> Checker<'p> {
             return self.print_object_type(t, builder);
         }
         if self.object_flags(t) & of::INSTANTIATION_EXPRESSION_TYPE != 0 {
+            // The written `typeof` is kept when it stands for this very type. TypeScript overflows
+            // its stack where the name cannot be reached; the type is written out instead.
+            let node = self.object(t).node;
+            if node.is_some() && self.kind(node) == k::TYPE_QUERY && !builder.reusing.contains(&t) {
+                if self.get_type_from_type_node(node) == t {
+                    builder.reusing.push(t);
+                    let reused = self.try_reuse_type_node(node, builder);
+                    builder.reusing.pop();
+                    if let Some(printed) = reused {
+                        return printed;
+                    }
+                }
+            }
             if builder.visited.contains(&t) {
                 return self.elided(builder);
             }
@@ -1156,7 +1180,7 @@ impl<'p> Checker<'p> {
         let placeholder = reverse_mapped && self.uses_placeholder(property, builder);
         let property_type =
             if placeholder { self.intrinsics.any } else { self.get_non_missing_type_of_symbol(property) };
-        let name = self.print_property_name(property);
+        let name = self.print_property_name(property, builder.enclosing);
         builder.length += self.symbol_name(property).len() + 1;
         let flags_ = self.symbol(property).flags;
         if flags_ & sf::ACCESSOR != 0 {
@@ -1273,7 +1297,7 @@ impl<'p> Checker<'p> {
         })
     }
 
-    fn print_property_name(&mut self, property: SymbolId) -> Vec<u16> {
+    fn print_property_name(&mut self, property: SymbolId, outer: Node) -> Vec<u16> {
         let declarations = self.symbol(property).declarations.clone();
         if let Some(&first) = declarations.first() {
             let name = self.name_of_declaration(first);
@@ -1326,7 +1350,20 @@ impl<'p> Checker<'p> {
             }
             if self.flags(name_type) & tf::UNIQUE_ES_SYMBOL != 0 {
                 let symbol = self.ty(name_type).symbol;
-                let expression = self.qualified_name(symbol);
+                // The name is written as it would be where the property is declared.
+                let data = self.symbol(property);
+                let enclosing = if data.value_declaration.is_some() {
+                    data.value_declaration
+                } else {
+                    data.declarations.first().copied().unwrap_or(outer)
+                };
+                let expression = if enclosing.is_some() {
+                    let chain = self.symbol_chain(symbol, enclosing, sf::VALUE);
+                    let names: Vec<Vec<u16>> = chain.iter().map(|&s| self.symbol_name_as_written(s)).collect();
+                    join(names, ".")
+                } else {
+                    self.symbol_name_as_written(symbol)
+                };
                 return concat(&[&utf16("["), &expression, &utf16("]")]);
             }
         }
@@ -1817,7 +1854,7 @@ impl<'p> Checker<'p> {
                 if self.kind(name) == k::COMPUTED_PROPERTY_NAME && self.get_check_flags(symbol) & cf::LATE == 0 {
                     if let Some(name_type) = self.links(symbol).name_type {
                         if self.flags(name_type) & (tf::STRING_LITERAL | tf::NUMBER_LITERAL) != 0 {
-                            return self.print_property_name(symbol);
+                            return self.print_property_name(symbol, Node::NONE);
                         }
                     }
                 }

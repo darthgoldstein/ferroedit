@@ -441,6 +441,10 @@ impl<'p> Checker<'p> {
             self.unported("contextual types of JavaScript assignment declarations");
         }
         let left = self.child(binary, F::Left);
+        // An expando declaration: the property it declares has no type to give it yet.
+        if u::assignment_declaration_kind(self.tree(binary), binary.id) == u::assignment::PROPERTY && self.node_symbol(left) != 0 {
+            return self.contextual_type_for_expando(left);
+        }
         let symbol = self.get_symbol_for_expression(left);
         if symbol != 0 {
             let declaration = self.symbol(symbol).value_declaration;
@@ -458,6 +462,37 @@ impl<'p> Checker<'p> {
             }
         }
         Some(self.get_type_of_expression(left))
+    }
+
+    fn contextual_type_for_expando(&mut self, left: Node) -> Option<TypeId> {
+        let symbol = self.node_symbol(left);
+        let declaration = self.symbol(symbol).value_declaration;
+        if declaration.is_none() {
+            return None;
+        }
+        let annotation = self.get_effective_type_annotation_node(declaration);
+        if annotation.is_some() {
+            return Some(self.get_type_from_type_node(annotation));
+        }
+        let object = self.expression(left);
+        if self.kind(object) == k::IDENTIFIER {
+            let name = self.text(object);
+            let parent = self.resolve_name(object, name, crate::generated::flags::symbol_flags::VALUE, None, true, false);
+            if parent != 0 {
+                let value = self.symbol(parent).value_declaration;
+                let annotated = if value.is_some() { self.get_effective_type_annotation_node(value) } else { Node::NONE };
+                if annotated.is_some() {
+                    let property = self.get_accessed_property_name(left);
+                    if let Some(property) = property {
+                        let t = self.get_type_from_type_node(annotated);
+                        let property = self.atoms.intern(&property);
+                        return self.get_type_of_property_of_contextual_type(t, property, None);
+                    }
+                }
+                return None;
+            }
+        }
+        (declaration != left).then(|| self.get_type_of_expression(left))
     }
 
     fn get_symbol_for_expression(&mut self, e: Node) -> SymbolId {

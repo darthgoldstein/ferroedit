@@ -390,7 +390,39 @@ impl<'p> Checker<'p> {
                 return found;
             }
         }
+        // Properties added by assignment are left out when there is a real declaration.
+        let without: Vec<Node> = declarations.iter().copied().filter(|&d| !self.is_expando_declaration(d)).collect();
+        let declarations = if without.is_empty() { declarations.to_vec() } else { without };
         declarations.into_iter().map(|d| self.definition_of_node(d)).collect()
+    }
+
+    /// `isExpandoDeclaration`
+    fn is_expando_declaration(&self, node: Node) -> bool {
+        let tree = self.tree(node);
+        let assigned = |n: Node| {
+            matches!(
+                self.kind(n),
+                k::BINARY_EXPRESSION
+                    | k::PROPERTY_ACCESS_EXPRESSION
+                    | k::ELEMENT_ACCESS_EXPRESSION
+                    | k::IDENTIFIER
+                    | k::CALL_EXPRESSION
+            )
+        };
+        if !assigned(node) {
+            return false;
+        }
+        let mut current = node;
+        while current.is_some() {
+            if u::is_assignment_expression(tree, current.id, false) {
+                return u::assignment_declaration_kind(tree, current.id) == u::assignment::PROPERTY;
+            }
+            if !assigned(current) {
+                return false;
+            }
+            current = self.parent(current);
+        }
+        false
     }
 
     fn signature_definitions(&mut self, declarations: &[Node]) -> Option<Vec<DefinitionSpan>> {

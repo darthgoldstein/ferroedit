@@ -2,6 +2,7 @@
 //! TypeScript's printer prints them.
 
 use rustaco_ts_syntax::kind as k;
+use rustaco_ts_syntax::scanner::{number_to_string, string_to_number};
 use rustaco_ts_syntax::schema::F;
 use rustaco_ts_syntax::utilities as u;
 
@@ -159,7 +160,8 @@ impl<'p> Checker<'p> {
         if self.kind(leftmost) != k::IDENTIFIER {
             return true;
         }
-        let meaning = if leftmost != name { sf::NAMESPACE } else { meaning };
+        // `typeof a.b` looks `a` up as a value; a qualified type name looks it up as a namespace.
+        let meaning = if leftmost != name && meaning != sf::VALUE | sf::EXPORT_VALUE { sf::NAMESPACE } else { meaning };
         let written = self.resolve_entity_name(leftmost, meaning, true, true, Node::NONE);
         let here = self.resolve_entity_name(leftmost, meaning, true, true, builder.enclosing);
         if written != 0 && self.symbol(written).flags & sf::TYPE_PARAMETER != 0 {
@@ -225,7 +227,9 @@ impl<'p> Checker<'p> {
             k::TYPE_QUERY => {
                 let name = self.child(node, F::ExprName);
                 if !self.entity_name_is_reusable(name, sf::VALUE | sf::EXPORT_VALUE, builder) {
-                    return None;
+                    // `serializeTypeName`: the name the symbol has from here, without the type
+                    // arguments that were written.
+                    return self.serialize_type_query_name(name, builder);
                 }
                 let text = self.reuse_entity_name(name);
                 let arguments = self.reuse_type_arguments(node, builder, failed);
@@ -339,9 +343,9 @@ impl<'p> Checker<'p> {
                 let literal = self.child(node, F::Literal);
                 if self.kind(literal) == k::PREFIX_UNARY_EXPRESSION {
                     let operand = self.child(literal, F::Operand);
-                    Printed::atom(concat(&[&utf16("-"), &self.text_of_node(operand)]))
+                    Printed::atom(concat(&[&utf16("-"), &self.reused_literal_text(operand)]))
                 } else {
-                    Printed::atom(self.text_of_node(literal))
+                    Printed::atom(self.reused_literal_text(literal))
                 }
             }
             k::TYPE_PREDICATE => {
@@ -382,6 +386,29 @@ impl<'p> Checker<'p> {
                 }
             }
         })
+    }
+
+    fn serialize_type_query_name(&mut self, name: Node, builder: &mut Builder) -> Option<Printed> {
+        let symbol = self.resolve_entity_name(name, sf::VALUE, true, false, Node::NONE);
+        if symbol == 0 || symbol == self.unknown_symbol {
+            return None;
+        }
+        // It can be named if a chain leads to it from here or a module exports it.
+        let exported = self.symbol(symbol).parent != 0 || self.is_exported_from_its_module(symbol);
+        if !exported && self.accessible_symbol_chain(symbol, builder.enclosing, sf::VALUE).is_none() {
+            return None;
+        }
+        Some(self.print_symbol(symbol, builder, sf::VALUE, None))
+    }
+
+    /// TypeScript copies every node it reuses, and a copy is written from its value rather than
+    /// from what the source spells.
+    fn reused_literal_text(&mut self, literal: Node) -> Vec<u16> {
+        match self.kind(literal) {
+            k::NUMERIC_LITERAL => number_to_string(string_to_number(self.text_u16(literal))),
+            k::STRING_LITERAL => super::quoted(self.text_u16(literal), 34),
+            _ => self.text_of_node(literal),
+        }
     }
 
     fn reuse_entity_name(&mut self, name: Node) -> Vec<u16> {
@@ -455,7 +482,7 @@ impl<'p> Checker<'p> {
                 return concat(&[&utf16("["), &self.reuse_entity_name(expression), &utf16("]")]);
             }
         }
-        self.text_of_node(name)
+        self.reused_literal_text(name)
     }
 
     fn reuse_type_member(&mut self, member: Node, builder: &mut Builder, failed: &mut bool) -> Vec<u16> {

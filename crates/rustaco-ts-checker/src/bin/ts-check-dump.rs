@@ -234,6 +234,9 @@ fn name_positions(tree: &Tree, text: &[u16], node: u32, out: &mut Vec<usize>) {
 
 fn quick_info(program: &Program, roots: &[String]) -> String {
     let mut out = String::from("[");
+    // One checker for all the files, as the worker has: the order types are first needed in
+    // decides how unions are written.
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -243,7 +246,8 @@ fn quick_info(program: &Program, roots: &[String]) -> String {
             let source = &program.files[file];
             let mut positions = Vec::new();
             name_positions(&source.tree, &source.text, source.tree.root, &mut positions);
-            let mut checker = Checker::new(program);
+            // The worker has asked for diagnostics by the time anyone hovers.
+            checker.semantic_diagnostics(file);
             for (j, &position) in positions.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
@@ -287,6 +291,9 @@ fn quick_info(program: &Program, roots: &[String]) -> String {
 
 fn definition(program: &Program, roots: &[String]) -> String {
     let mut out = String::from("[");
+    // One checker for all the files, as the worker has: the order types are first needed in
+    // decides how unions are written.
+    let mut checker = Checker::new(program);
     for (i, root) in roots.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -296,7 +303,8 @@ fn definition(program: &Program, roots: &[String]) -> String {
             let source = &program.files[file];
             let mut positions = Vec::new();
             name_positions(&source.tree, &source.text, source.tree.root, &mut positions);
-            let mut checker = Checker::new(program);
+            // The worker has asked for diagnostics by the time anyone hovers.
+            checker.semantic_diagnostics(file);
             for (j, &position) in positions.iter().enumerate() {
                 if j > 0 {
                     out.push(',');

@@ -4,6 +4,7 @@
 
 pub mod data;
 mod access;
+mod assignment_types;
 mod accessibility;
 mod awaited;
 mod binary;
@@ -528,7 +529,8 @@ impl<'p> Checker<'p> {
 
     pub(crate) fn object_flags(&self, t: TypeId) -> u32 {
         let ty = self.ty(t);
-        if ty.flags & (type_flags::UNION_OR_INTERSECTION | type_flags::OBJECT) != 0 || ty.flags & 0 != 0 {
+        let carriers = type_flags::ANY | type_flags::NULLABLE | type_flags::NEVER | type_flags::OBJECT | type_flags::UNION_OR_INTERSECTION;
+        if ty.flags & carriers != 0 {
             ty.object_flags
         } else {
             0

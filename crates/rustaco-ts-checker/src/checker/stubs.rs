@@ -21,18 +21,8 @@ macro_rules! stubs {
 }
 
 stubs! {
-    type_predicate_to_string(&TypePredicate) -> Vec<u16>;
-    get_widened_type_for_assignment_declaration(SymbolId, TypeId) -> TypeId;
     get_type_for_declaration_from_js_doc_comment(Node) -> Option<TypeId>;
-    is_function_type(TypeId) -> bool;
     check_synthetic_expression(Node) -> TypeId;
-    get_return_type_of_single_non_generic_signature_of_call_chain(Node) -> Option<TypeId>;
     is_js_doc_optional_parameter(Node) -> bool;
     is_js_doc_optional_property_like_tag(Node) -> bool;
-}
-
-stubs! {
-}
-
-stubs! {
 }

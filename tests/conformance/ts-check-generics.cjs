@@ -79,6 +79,21 @@ const l = lead(["a", true, 2n, 3]);
 function curry<A extends any[], B extends any[]>(f: (...args: [...A, ...B]) => void, ...a: A): (...b: B) => void { return (...b) => f(...a, ...b); }
 curry((a: number, b: string) => {}, 1)("x");
 `),
+  one('expando', `
+function widget() {}
+widget.defaults = { size: 1 };
+widget.kind = "button";
+widget.count = 0; widget.count = 2;
+widget.tag = Symbol();
+const arrow = () => 1;
+arrow.label = "a";
+arrow["quoted"] = true;
+widget.defaults.size; widget.kind; widget.count; arrow.label; arrow.missing;
+const annotated: { (): void; extra: number } = () => {};
+annotated.extra = 1;
+function later() { return later.memo; }
+later.memo = [1, 2];
+`),
   one('binding-predicates', `
 function isPair({ a }: { a: unknown }): a is string { return true; }
 declare let v: { a: unknown };

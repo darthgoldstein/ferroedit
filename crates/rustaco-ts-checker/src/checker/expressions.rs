@@ -1355,6 +1355,14 @@ impl<'p> Checker<'p> {
         }
     }
 
+    fn get_return_type_of_single_non_generic_signature_of_call_chain(&mut self, call: Node) -> Option<TypeId> {
+        let expression = self.expression(call);
+        let function = self.check_expression(expression, 0);
+        let non_optional = self.get_optional_expression_type(function, expression);
+        let returned = self.get_return_type_of_single_non_generic_call_signature(function)?;
+        Some(self.propagate_optional_type_marker(returned, call, non_optional != function))
+    }
+
     pub(crate) fn propagate_optional_type_marker(&mut self, t: TypeId, node: Node, was_optional: bool) -> TypeId {
         if !was_optional {
             t

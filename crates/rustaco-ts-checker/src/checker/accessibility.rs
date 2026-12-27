@@ -6,7 +6,7 @@ use rustaco_ts_syntax::schema::F;
 
 use super::data::*;
 use super::Checker;
-use crate::generated::flags::symbol_flags as sf;
+use crate::generated::flags::{symbol_flags as sf, type_flags as tf};
 
 /// Which declarations of a table's alias a chain may go through.
 struct Search {
@@ -297,6 +297,13 @@ impl<'p> Checker<'p> {
         0
     }
 
+    /// Whether an `export { name }` of the file that declares the symbol reaches it.
+    pub(crate) fn is_exported_from_its_module(&mut self, symbol: SymbolId) -> bool {
+        let Some(declaration) = self.symbol(symbol).declarations.first().copied() else { return false };
+        let container = self.external_module_container(declaration);
+        container != 0 && self.alias_for_symbol_in_container(container, symbol) != 0
+    }
+
     fn external_module_container(&mut self, declaration: Node) -> SymbolId {
         let node = self.find_ancestor(declaration, |c, n| {
             c.is_ambient_module(n) || (c.kind(n) == k::SOURCE_FILE && c.is_external_or_common_js_module(n.file))
@@ -343,13 +350,36 @@ impl<'p> Checker<'p> {
             result = vec![container];
             result.extend(additional);
         } else {
-            result = additional;
+            // `interface SymbolConstructor` is reached through `declare var Symbol`.
+            result = self.variable_of_container_type(container, enclosing, meaning).into_iter().collect();
+            result.extend(additional);
             result.push(container);
         }
         if literal != 0 {
             result.push(literal);
         }
         result
+    }
+
+    /// The first variable in scope whose type is the one the container declares.
+    fn variable_of_container_type(&mut self, container: SymbolId, enclosing: Node, meaning: u32) -> Option<SymbolId> {
+        let flags = self.symbol(container).flags;
+        let left = Self::qualified_left_meaning(meaning);
+        if flags & left != 0 || flags & sf::TYPE == 0 || meaning != sf::VALUE {
+            return None;
+        }
+        let declared = self.get_declared_type_of_symbol(container);
+        if self.flags(declared) & tf::OBJECT == 0 {
+            return None;
+        }
+        for (table, _) in self.symbol_tables_in_scope(enclosing) {
+            for (_, candidate) in self.table_entries(table) {
+                if self.symbol(candidate).flags & left != 0 && self.get_type_of_symbol(candidate) == declared {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
     }
 
     /// `getContainersOfSymbol`

@@ -1248,10 +1248,45 @@ impl<'p> Checker<'p> {
             None => {
                 for file in state.files.clone() {
                     let root = self.root_of(file);
-                    self.references_in_container(root, search, state, true);
+                    if self.has_name(root, &search.text) {
+                        self.references_in_container(root, search, state, true);
+                    }
                 }
             }
         }
+    }
+
+    /// Whether `getNameTable` of the file holds the name: only such a file is searched. A number
+    /// that only names a type's property is not in the table.
+    fn has_name(&self, node: Node, text: &[u16]) -> bool {
+        let named = match self.kind(node) {
+            k::IDENTIFIER | k::PRIVATE_IDENTIFIER => !self.is_js_doc_tag_name(node),
+            k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL => self.is_literal_a_name(node),
+            _ => false,
+        };
+        if named && self.written_text(node) == text {
+            return true;
+        }
+        for &doc in self.tree(node).js_doc(node.id) {
+            if self.has_name(self.at(node, doc), text) {
+                return true;
+            }
+        }
+        self.tree(node).for_each_child(node.id, &mut |child| self.has_name(self.at(node, child), text))
+    }
+
+    fn is_js_doc_tag_name(&self, node: Node) -> bool {
+        let parent = self.parent(node);
+        parent.is_some() && self.child(parent, F::TagName) == node
+    }
+
+    /// `literalIsName`
+    fn is_literal_a_name(&self, node: Node) -> bool {
+        let parent = self.parent(node);
+        self.is_declaration_name_node(node)
+            || self.kind(parent) == k::EXTERNAL_MODULE_REFERENCE
+            || self.kind(parent) == k::ELEMENT_ACCESS_EXPRESSION && self.child(parent, F::ArgumentExpression) == node
+            || self.is_literal_computed_property_declaration_name(node)
     }
 
     /// `getSymbolScope`: the one place every reference to a symbol must be in.
@@ -1294,6 +1329,16 @@ impl<'p> Checker<'p> {
                 return None;
             }
             scope = container;
+            if self.kind(scope) == k::FUNCTION_EXPRESSION {
+                // Its comment, on the statement around it, may name what is inside.
+                loop {
+                    let next = u::next_js_doc_comment_location(self.tree(scope), scope.id);
+                    if next == 0 {
+                        break;
+                    }
+                    scope = self.at(scope, next);
+                }
+            }
         }
         if scope.is_none() {
             return None;

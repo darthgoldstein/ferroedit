@@ -212,9 +212,7 @@ impl<'p> Checker<'p> {
                     None
                 }
             }
-            k::BINDING_ELEMENT => {
-                self.unported("the property name of a binding element in flow analysis");
-            }
+            k::BINDING_ELEMENT => self.destructuring_property_name(access),
             k::PARAMETER => {
                 let parameters = self.parameters_of(self.parent(access));
                 let index = parameters.iter().position(|&p| p == access)?;
@@ -229,7 +227,57 @@ impl<'p> Checker<'p> {
         if symbol == 0 || !(self.is_constant_variable(symbol) || self.symbol(symbol).flags & sf::ENUM_MEMBER != 0) {
             return None;
         }
-        self.unported("a property name from a constant")
+        let declaration = self.symbol(symbol).value_declaration;
+        if declaration.is_none() {
+            return None;
+        }
+        if let Some(t) = self.try_get_type_from_effective_type_node(declaration) {
+            if let Some(name) = self.try_get_name_from_type(t) {
+                return Some(name);
+            }
+        }
+        let only_initializer = self.initializer(declaration).is_some()
+            && self.type_node(declaration).is_none()
+            && !(self.kind(declaration) == k::PARAMETER && self.child(declaration, F::DotDotDotToken).is_some());
+        if only_initializer && self.is_block_scoped_name_declared_before_use(declaration, node) {
+            let initializer = self.initializer(declaration);
+            let t = if u::is_binding_pattern(self.tree(declaration), self.parent(declaration).id) {
+                self.get_type_for_binding_element(declaration)
+            } else {
+                Some(self.get_type_of_expression(initializer))
+            };
+            return t.and_then(|t| self.try_get_name_from_type(t));
+        }
+        None
+    }
+
+    fn try_get_name_from_type(&mut self, t: TypeId) -> Option<Vec<u16>> {
+        let flags = self.flags(t);
+        if flags & tf::UNIQUE_ES_SYMBOL != 0 {
+            let name = self.get_property_name_from_type(t);
+            return Some(self.atoms.get(name).to_vec());
+        }
+        if flags & tf::STRING_OR_NUMBER_LITERAL != 0 {
+            let name = self.get_property_name_from_type(t);
+            return Some(self.atoms.get(name).to_vec());
+        }
+        None
+    }
+
+    fn destructuring_property_name(&mut self, element: Node) -> Option<Vec<u16>> {
+        let parent = self.parent(element);
+        if self.kind(parent) == k::OBJECT_BINDING_PATTERN {
+            let property = self.child(element, F::PropertyName);
+            let name = if property.is_some() { property } else { self.name(element) };
+            let t = self.get_literal_type_from_property_name(name);
+            if self.flags(t) & tf::STRING_OR_NUMBER_LITERAL == 0 {
+                return None;
+            }
+            let atom = self.get_property_name_from_type(t);
+            return Some(self.atoms.get(atom).to_vec());
+        }
+        let index = self.elements(parent, F::Elements).iter().position(|&e| e == element)?;
+        Some(super::declared::utf16(&index.to_string()))
     }
 
     pub(crate) fn contains_matching_reference(&mut self, mut source: Node, target: Node) -> bool {

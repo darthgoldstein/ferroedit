@@ -1312,7 +1312,7 @@ fn source_of_assignment(tree: &Tree, node: NodeId) -> NodeId {
     }
 }
 
-fn next_js_doc_comment_location(tree: &Tree, node: NodeId) -> NodeId {
+pub fn next_js_doc_comment_location(tree: &Tree, node: NodeId) -> NodeId {
     let parent = tree.node(node).parent;
     let kind = tree.kind(parent);
     if kind == k::PROPERTY_ASSIGNMENT

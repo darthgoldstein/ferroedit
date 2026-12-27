@@ -30,7 +30,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn is_literal_computed_property_declaration_name(&self, node: Node) -> bool {
+    pub(crate) fn is_literal_computed_property_declaration_name(&self, node: Node) -> bool {
         matches!(
             self.kind(node),
             k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL
@@ -359,7 +359,6 @@ impl<'p> Checker<'p> {
             {
                 let pattern_type = self.get_type_of_node(grand_parent);
                 let name = self.text(node);
-                let name = self.map_atom(node.file, name);
                 let property = self.get_property_of_type(pattern_type, name);
                 if property != 0 {
                     return property;

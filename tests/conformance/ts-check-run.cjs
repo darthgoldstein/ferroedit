@@ -393,7 +393,7 @@ const FEATURES = {
       const program = s.getProgram();
       return JSON.stringify(c.files.map(([name]) => {
         if (!program.getSourceFile(name)) return [];
-        const list = [...s.getSemanticDiagnostics(name), ...s.getSuggestionDiagnostics(name)];
+        const list = [...s.getSyntacticDiagnostics(name), ...s.getSemanticDiagnostics(name), ...s.getSuggestionDiagnostics(name)];
         return list.map((d) => {
           const fixes = s.getCodeFixesAtPosition(name, d.start, d.start + d.length, [d.code], { tabSize: 4, indentSize: 4 }, {});
           for (const f of fixes) if (!PORTED_FIXES.has(f.fixName)) unported.set(f.fixName, (unported.get(f.fixName) ?? 0) + 1);

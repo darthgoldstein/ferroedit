@@ -150,17 +150,8 @@ impl<'p> Checker<'p> {
         if module != 0 {
             let symbol = self.resolve_es_module_symbol(module, specifier, true, false);
             if symbol != 0 {
-                if self.program.options.allow_synthetic_default_imports() {
-                    let file = self.get_declaration_of_kind(module, k::SOURCE_FILE);
-                    let export_equals = self.atom("export=");
-                    let exports = self.symbol(module).exports;
-                    if file.is_none() || self.program.files[file.file as usize].tree.is_declaration_file
-                        || exports != 0 && self.table_get(exports, export_equals) != 0
-                    {
-                        self.unported("synthetic default of a dynamic import");
-                    }
-                }
                 let t = self.get_type_of_symbol(symbol);
+                let t = self.dynamic_import_type(t, symbol, module, specifier);
                 return self.create_promise_return_type(node, t);
             }
         }
@@ -170,7 +161,13 @@ impl<'p> Checker<'p> {
     fn check_grammar_import_call(&mut self, node: Node) -> bool {
         let module_kind = self.program.options.emit_module_kind();
         if self.program.options.verbatim_module_syntax && module_kind == 1 {
-            self.unported("verbatimModuleSyntax dynamic imports");
+            let name = &self.program.files[node.file as usize].file_name;
+            let message = if name.ends_with(".cts") || name.ends_with(".cjs") {
+                d::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax
+            } else {
+                d::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax_Adjust_the_type_field_in_the_nearest_package_json_to_make_this_file_an_ECMAScript_module_or_adjust_your_verbatimModuleSyntax_module_and_moduleResolution_settings_in_TypeScript
+            };
+            return self.grammar_error_on_node(node, message, &[]);
         }
         let expression = self.expression(node);
         if self.kind(expression) == k::META_PROPERTY {
@@ -247,7 +244,9 @@ impl<'p> Checker<'p> {
         }
         let module_kind = self.program.options.emit_module_kind();
         if (100..=199).contains(&module_kind) {
-            self.unported("import.meta under node module resolution");
+            if self.program.files[node.file as usize].implied_format != 99 {
+                self.error(node, d::The_import_meta_meta_property_is_not_allowed_in_files_which_will_build_into_CommonJS_output, &[]);
+            }
         } else if module_kind < 6 && module_kind != 4 {
             self.error(node, d::The_import_meta_meta_property_is_only_allowed_when_the_module_option_is_es2020_es2022_esnext_system_node16_node18_node20_or_nodenext, &[]);
         }

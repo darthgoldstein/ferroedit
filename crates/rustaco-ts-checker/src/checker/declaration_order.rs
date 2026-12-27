@@ -262,9 +262,16 @@ impl<'p> Checker<'p> {
                             && self.containing_class_of(usage) == self.containing_class_of(declaration)
                             && matches!(self.kind(self.name(declaration)), k::IDENTIFIER | k::PRIVATE_IDENTIFIER)
                         {
+                            // A static block before this initializer may already have set it.
                             let class = self.parent(declaration);
-                            if self.members_of(class).iter().any(|&m| self.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION) {
-                                self.unported("properties initialized in static blocks");
+                            let (start, end) = (self.pos(class), self.pos(current));
+                            let blocks: Vec<Node> = self.members_of(class).iter().copied()
+                                .filter(|&m| self.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION && self.pos(m) >= start && self.pos(m) <= end)
+                                .collect();
+                            for block in blocks {
+                                if self.is_property_initialized_in(declaration, 0, block) == Some(true) {
+                                    return true;
+                                }
                             }
                         }
                     } else {

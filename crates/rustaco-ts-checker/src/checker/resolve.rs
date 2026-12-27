@@ -673,13 +673,33 @@ impl<'p> Checker<'p> {
                 self.add_type_only_declaration_related_info(index, type_only, &name);
             }
         }
-        if self.program.options.isolated_modules {
-            self.unported("isolatedModules export checks");
+        // A global value used beside a local type of the same name must be a type-only import.
+        if self.program.options.isolated_modules
+            && meaning & sf::VALUE == sf::VALUE
+            && _last_location.is_some()
+            && self.kind(_last_location) == k::SOURCE_FILE
+            && self.is_external_or_common_js_module(_last_location.file)
+        {
+            let name = self.symbol(result).name;
+            let globals = self.globals;
+            let locals = self.node_locals(_last_location);
+            if self.get_symbol(globals, name, meaning) == result && locals != 0 {
+                let local = self.get_symbol(locals, name, !sf::VALUE);
+                if local != 0 {
+                    let import = self.symbol(local).declarations.iter().copied().find(|&n| {
+                        matches!(self.kind(n), k::IMPORT_SPECIFIER | k::IMPORT_CLAUSE | k::NAMESPACE_IMPORT | k::IMPORT_EQUALS_DECLARATION)
+                    });
+                    if let Some(import) = import.filter(|&n| !self.is_type_only_import_or_export_declaration(n)) {
+                        let name = self.atoms.get(name).to_vec();
+                        self.error(import, d::Import_0_conflicts_with_global_value_used_in_this_file_so_must_be_declared_with_a_type_only_import_when_isolatedModules_is_enabled, &[&name]);
+                    }
+                }
+            }
         }
         let _ = bits::TYPE_ONLY;
     }
 
-    fn add_type_only_declaration_related_info(&mut self, index: usize, declaration: Node, name: &[u16]) {
+    pub(crate) fn add_type_only_declaration_related_info(&mut self, index: usize, declaration: Node, name: &[u16]) {
         let exported = matches!(self.kind(declaration), k::EXPORT_SPECIFIER | k::EXPORT_DECLARATION | k::NAMESPACE_EXPORT);
         let message = if exported { d::_0_was_exported_here } else { d::_0_was_imported_here };
         let related = self.diagnostic_for_node(declaration, message, &[name]);

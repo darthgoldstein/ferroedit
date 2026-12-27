@@ -135,6 +135,7 @@ dependencies = [
  "rustaco-ts-binder",
  "rustaco-ts-services",
  "rustaco-ts-syntax",
+ "serde_json",
 ]
 
 [[package]]

@@ -1026,7 +1026,7 @@ impl<'p> Checker<'p> {
         !(self.kind(root) == k::PARAMETER && self.node_is_missing(self.body(self.parent(root))))
     }
 
-    fn is_type_only_import_or_export(&mut self, node: Node) -> bool {
+    pub(crate) fn is_type_only_import_or_export(&mut self, node: Node) -> bool {
         let type_only = |c: &Checker, n: Node| c.tree(n).node(n.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY != 0;
         match self.kind(node) {
             k::IMPORT_SPECIFIER => type_only(self, node) || type_only(self, self.parent(self.parent(node))),

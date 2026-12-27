@@ -350,6 +350,51 @@ export class A {
   one('jsx-attributes', `declare namespace JSX { interface Element {} interface IntrinsicElements { div: { a: string; b: number; c?: boolean; d: boolean; e: string[]; 'f-g': "x" | "y"; h: null } } }\nconst one = <div />;\nconst two = <div a="1"></div>;\ndeclare const rest: { b: number };\nconst three = <div {...rest} />;\nfunction App(p: { on: (x: number) => void; o: { p: number; q: { r: string } } }) { return <div {...rest} a="" d e={[]} h={null} />; }\nconst four = <App />;\nconst five = <App\n  on={() => {}}\n/>;\n`, { strict: true, jsx: 1 }, 'main.tsx'),
   one('jsx-layouts', `declare namespace JSX { interface Element {} interface IntrinsicElements { p: any } }\nenum Color { Red, Green }\nclass Plain {}\nclass Needs { constructor(a: number) {} }\ninterface Props { color: Color; made: Plain; other: Needs; pair: [number, string]; big: 10n; t: \`a\${string}\`; u?: string; v: undefined | number; w: () => void; k: { (): number }; x: Date; children?: any }\nfunction C(p: Props) { return <p />; }\nconst a = (\n  <C\n    u="1"\n    v={2}\n  />\n);\nfunction D(p: { a: number; b: string; on(x: string): void }) { return <p />; }\nconst b = <D></D>;\nconst c = <D\n  {...{ a: 1 }}\n  b="" />;\nconst d = <p>\n  <D a={1} />\n</p>;\n`, { strict: true, jsx: 1 }, 'main.tsx'),
   one('value-kinds', `enum Color { Red, Green }\nenum Named { A = 'a' }\nclass Plain {}\nabstract class Base {}\ninterface Wanted { color: Color; named: Named; made: Plain; base: Base; pair: [number, string]; big: 10n; t: \`a\${string}\`; v: undefined | number; k: { (): number }; x: Date; n: null; 'a b': number; deep: { g: <T>(t: T, ...r: T[]) => T; h(this: Window, o?: number): asserts o } }\nconst w: Wanted = {};\nfunction f(): Wanted { return {}; }\nconst list: Wanted[] = [{ n: null }];\n`),
+  one('missing-async', `interface F { (): Promise<number> }\nconst f: F = () => { return 1; };\nfunction g(h: () => Promise<void>) {}\ng(function () {});\nconst o: { m(): Promise<string> } = { m() { return "a"; } };\ng((): void => {});\n`),
+  many('type-only', {
+    'lib.ts': 'export interface T { a: number }\nexport type U = string;\nexport const v = 1;\nexport default class D {}\n',
+    'main.ts': "import { T, v } from './lib';\nimport D, { U } from './lib';\nexport { T };\nexport { U, v };\nconst x: T = { a: v };\nlet y: U; new D();\n",
+  }, { strict: true, isolatedModules: true, verbatimModuleSyntax: true, module: 99 }),
+  many('type-only-decorated', {
+    'lib.ts': 'export default class A {}\nexport interface I { a: number }\n',
+    'main.ts': "import type D, { I } from './lib';\nimport type E, * as ns from './lib';\nlet x: D; let y: I; let z: E; let w: ns.I;\n",
+  }, { strict: true, module: 99 }),
+  one('literal-mapped', `type K = "a" | "b";\ninterface I { [key in K]: number; }\ntype J = { [K]: string; x: number };\nlet v: { [P in keyof I]: I[P] };\ninterface N { "a" | "b": number }\n`),
+  one('implicit-this', `class C { n = 1; m() { [1].forEach(function (x) { this.n += x; }); function inner() { return this.n; } const q = function () { return this; }; } }\nfunction top() { this.x = 1; }\n`),
+  many('not-exported', {
+    'lib.ts': 'const a = 1;\nfunction b() {}\ninterface C {}\nexport const d = 1;\nexport {};\nclass E {}\n',
+    'main.ts': "import { a, b, C, E } from './lib';\na; b; let c: C; new E();\n",
+  }),
+  one('return-value', `function a(): number { 1 + 2 }\nfunction b(): { x: number } { x: 1 }\nconst c: () => number = () => { 5 };\nfunction d(f: () => string) {}\nd(() => { "s" });\nconst e = (): number => ({ 1 });\n`),
+  many('cannot-find-module', {
+    'main.ts': "import a from 'nope';\nimport b from './nope';\nimport React from 'react';\nconst c = require('lodash');\n",
+  }),
+  one('super-first', `class A { constructor() {} m() {} }\nclass B extends A { x: number; constructor() { this.x = 1; this.m(); super(); } }\nclass C extends A { constructor() { super.m(); super(); } }\n`),
+  one('jsx-chars', `declare namespace JSX { interface Element {} interface IntrinsicElements { p: any } }\nconst a = <p>a > b and } c</p>;\nconst b = <p>\n  x } y > z\n</p>;\n`, { strict: true, jsx: 1 }, 'main.tsx'),
+  one('jsx-fragment', `declare namespace JSX { interface Element {} interface IntrinsicElements { p: any; a: any } }\nconst x = <p></p><a></a>;\nfunction f() {\n  return (\n    <p>1</p>\n    <p>2</p>\n  );\n}\n`, { strict: true, jsx: 1 }, 'main.tsx'),
+  one('unmatched-parameter', `/**\n * @param {number} a\n * @param {string} c\n */\nfunction f(a, b) {}\n/**\n * @param x\n * @param y\n */\nfunction g(x) {}\n/** @param {number} zz */\nfunction h() {}\n`, { allowJs: true, checkJs: true, strict: true }, 'main.js'),
+  one('override-accessor', `class A { get x() { return 1; } y = 2; }\nclass B extends A { x = 3; get y() { return 1; } set y(v: number) {} }\n`, { strict: true, useDefineForClassFields: true, target: 99 }),
+  many('import-syntax', {
+    'lib.d.ts': 'declare function f(): void;\nexport = f;\n',
+    'main.ts': "import * as f from './lib';\nimport g = require('./lib');\nf();\nnew g();\n",
+  }, { strict: true, module: 1, esModuleInterop: true }),
+  many('default-import', {
+    'lib.ts': 'declare function f(): void;\nexport default f;\n',
+    'main.ts': "import * as f from './lib';\nf();\nimport h = require('./lib');\nh();\n",
+  }, { strict: true, module: 1, esModuleInterop: true }),
+  one('decorator-metadata', `declare function d(a: any, b: any): void;\nimport { T } from './lib';\nclass C { @d x: T; @d m(y: T): T { return y; } }\n`, { strict: false, experimentalDecorators: true, emitDecoratorMetadata: true, isolatedModules: true, module: 99 }),
+  many('resolution-mode', {
+    'lib.d.mts': 'export interface T {}\n',
+    'main.ts': "import type { T } from './lib.mjs';\nlet x: T;\n",
+  }, { strict: true, module: 100 }),
+  many('es-module', {
+    'main.js': "const fs = require('fs');\nconst { a, b: c } = require('./lib');\nrequire('side');\nconst d = require('./lib').d;\nexports.x = function () {};\nmodule.exports.y = 2;\nexports.z = class {};\n",
+  }, { allowJs: true, checkJs: true }),
+  many('es-module-default', {
+    'main.js': "var path = require(\"path\");\nfunction f() {}\nmodule.exports = { f, g: 1, h() {}, i: class {} };\n",
+  }, { allowJs: true, checkJs: true }),
+  one('es6-class', `function Animal(name) { this.name = name; }\n/** Speaks. */\nAnimal.prototype.speak = function (s) { return s; };\nAnimal.prototype.walk = () => 1;\nAnimal.create = function () { return new Animal(); };\nAnimal.count = 0;\nvar Dog = function () {};\nDog.prototype = { bark() {}, wag: function () {} };\n`, { allowJs: true, checkJs: true }, 'main.js'),
+  one('to-async', `declare function get(): Promise<{ json(): Promise<number> }>;\nfunction a() { return get().then(r => r.json()).then(n => n + 1); }\nfunction b() { return get().then(r => { console.log(r); }).catch(e => { console.error(e); }).finally(() => {}); }\nconst c = () => { get().then(async (res) => await res.json()); };\nfunction d(): Promise<void> { return Promise.all([get(), get()]).then(([x, y]) => {}); }\n`),
   one('nested-values', `const a: { b: { c: number; d: string }; e: {}; f: number[] } = {};\nfunction g(x: { on: (n: number) => string; m(): void }) {}\ng({});\n`),
   one('optional-undefined', `interface P { a?: number; b?: string | boolean; c: { d?: P } }\nconst p: P = { c: {} };\nlet u: undefined;\np.a = undefined;\np.b = u;\nconst q: P = { a: undefined, c: {} };\nfunction f(x: P) {}\nf({ a: u, c: {} });\nclass K { z?: number }\nnew K().z = undefined;\n`, { strict: true, exactOptionalPropertyTypes: true }),
   one('const-let', `

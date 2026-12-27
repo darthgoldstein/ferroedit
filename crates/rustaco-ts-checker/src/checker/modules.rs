@@ -16,6 +16,13 @@ use crate::generated::flags::symbol_flags as sf;
 
 const ALL_MEANINGS: u32 = sf::VALUE | sf::TYPE | sf::NAMESPACE;
 
+/// What `export *` statements say about which names are type-only.
+#[derive(Default)]
+struct ExportStarNames {
+    type_only: rustaco_ts_syntax::hash::HashMap<Atom, Node>,
+    values: rustaco_ts_syntax::hash::HashSet<Atom>,
+}
+
 impl<'p> Checker<'p> {
     // Finding modules.
 
@@ -48,22 +55,32 @@ impl<'p> Checker<'p> {
                 return self.get_merged_symbol(ambient);
             }
         }
-        let file = self.program.files[location.file as usize].resolved_imports.get(&text).copied();
-        if let Some(target) = file {
+        let source = &self.program.files[location.file as usize];
+        let resolved = source.resolutions.get(&text).cloned();
+        let target = source.resolved_imports.get(&text).copied();
+        let diagnostic = resolved.as_ref().filter(|_| error_node.is_some()).and_then(|r| self.resolution_diagnostic(r));
+        let jsx_not_set = |m: &Option<rustaco_ts_syntax::diagnostic::Message>| m.is_some_and(|m| m.code == d::Module_0_was_resolved_to_1_but_jsx_is_not_set.code);
+        let found = match &resolved {
+            Some(r) if diagnostic.is_none() || jsx_not_set(&diagnostic) => target.map(|t| (r, t)),
+            _ => None,
+        };
+        if let Some((resolved, target)) = found {
+            let file_name = utf16(&resolved.file_name);
+            if let Some(diagnostic) = diagnostic {
+                self.error(error_node, diagnostic, &[reference, &file_name]);
+            }
             if error_node.is_some() {
-                let resolved = &self.program.files[target].file_name;
-                let by_ts_extension = [".ts", ".tsx", ".mts", ".cts"].iter().any(|e| text.ends_with(e));
-                if by_ts_extension && !text.ends_with(".d.ts") && resolved.ends_with(text.trim_start_matches('.')) {
-                    self.unported("imports by TypeScript extension");
-                }
-                let is_js = [".js", ".jsx", ".mjs", ".cjs"].iter().any(|e| resolved.ends_with(e));
-                if is_js {
-                    self.unported("imports of JavaScript files");
-                }
+                self.check_extension_in_specifier(location, resolved, &text, error_node);
             }
             let root = self.source_file_node(target as u32);
             if self.is_external_or_common_js_module(target as u32) {
                 let symbol = self.node_symbol(root);
+                if error_node.is_some() && resolved.is_external_library() && !resolved.is_ts_or_json() {
+                    self.error_on_implicit_any_module(false, error_node, resolved, reference);
+                }
+                if error_node.is_some() && matches!(self.program.options.emit_module_kind(), 100 | 101) {
+                    self.check_require_of_module(location, target, reference, error_node);
+                }
                 return self.get_merged_symbol(symbol);
             }
             if error_node.is_some() && !self.is_side_effect_import(error_node) {
@@ -72,13 +89,33 @@ impl<'p> Checker<'p> {
             }
             return 0;
         }
-        if self.has_pattern_ambient_modules() {
-            self.unported("pattern ambient modules");
+        if let Some(pattern) = self.best_pattern_ambient_module(reference) {
+            return self.get_merged_symbol(pattern);
         }
         if error_node.is_none() {
             return 0;
         }
-        if text.ends_with(".json") && self.program.options.resolve_json_module != Some(true) && self.program.options.emit_module_resolution_kind() != 1 {
+        if let Some(resolved) = &resolved {
+            let untyped = diagnostic.map_or(!resolved.is_ts_or_json(), |m| m.code == d::Could_not_find_a_declaration_file_for_module_0_1_implicitly_has_an_any_type.code);
+            if untyped {
+                let augmentation = self.kind(self.parent(error_node)) == k::MODULE_DECLARATION;
+                if augmentation {
+                    let file_name = utf16(&resolved.file_name);
+                    self.error(error_node, d::Invalid_module_name_in_augmentation_Module_0_resolves_to_an_untyped_module_at_1_which_cannot_be_augmented, &[reference, &file_name]);
+                } else {
+                    let is_error = self.program.options.no_implicit_any();
+                    self.error_on_implicit_any_module(is_error, error_node, resolved, reference);
+                }
+                return 0;
+            }
+        }
+        if let (Some(diagnostic), Some(resolved)) = (diagnostic, &resolved) {
+            let file_name = utf16(&resolved.file_name);
+            self.error(error_node, diagnostic, &[reference, &file_name]);
+            return 0;
+        }
+        let resolution_kind = self.program.options.emit_module_resolution_kind();
+        if text.ends_with(".json") && self.program.options.resolve_json_module != Some(true) && resolution_kind != 1 && !matches!(self.program.options.emit_module_kind(), 0 | 2 | 3 | 4) {
             self.error(error_node, d::Cannot_find_module_0_Consider_using_resolveJsonModule_to_import_module_with_json_extension, &[reference]);
         } else {
             self.error(error_node, not_found, &[reference]);
@@ -86,19 +123,243 @@ impl<'p> Checker<'p> {
         0
     }
 
+    /// `getEmitModuleFormatOfFile`
+    pub(crate) fn emit_module_format(&self, file: u32) -> u32 {
+        match self.program.files[file as usize].implied_format {
+            0 => self.program.options.emit_module_kind(),
+            format => format,
+        }
+    }
+
+    /// `getEmitSyntaxForUsageLocation`: 1 for `require`, 99 for `import`, 0 where neither.
+    fn emit_syntax_for(&self, specifier: Node) -> u32 {
+        let parent = self.parent(specifier);
+        if self.kind(parent) == k::EXTERNAL_MODULE_REFERENCE || self.is_require_call(parent, false) {
+            return 1;
+        }
+        let kind = self.program.options.emit_module_kind();
+        let format = self.emit_module_format(specifier.file);
+        if self.kind(parent) == k::CALL_EXPRESSION && self.kind(self.expression(parent)) == k::IMPORT_KEYWORD {
+            return if !matches!(kind, 100..=200) && format < 5 { 1 } else { 99 };
+        }
+        match format {
+            1 => 1,
+            5..=99 | 200 => 99,
+            _ => 0,
+        }
+    }
+
+    /// `isOnlyImportableAsDefault`: a JSON file imported by an ECMAScript module under Node.
+    fn is_only_importable_as_default(&mut self, usage: Node) -> bool {
+        if !matches!(self.program.options.emit_module_kind(), 100..=199) || self.emit_syntax_for(usage) != 99 {
+            return false;
+        }
+        let module = self.resolve_external_module_name(usage, usage, true);
+        if module == 0 {
+            return false;
+        }
+        let file = self.source_file_of_module(module);
+        file.is_some() && {
+            let name = &self.program.files[file.file as usize].file_name;
+            name.ends_with(".json") || name.ends_with(".d.json.ts")
+        }
+    }
+
+    /// `createDefaultPropertyWrapperForModule`
+    fn default_property_wrapper(&mut self, symbol: SymbolId, original: SymbolId, anonymous: SymbolId) -> TypeId {
+        let members = self.create_symbol_table();
+        let name = self.atom("default");
+        let property = self.create_symbol(sf::ALIAS, name);
+        self.sym(property).parent = original;
+        let literal = self.get_string_literal_type(name);
+        self.links_mut(property).name_type = Some(literal);
+        let target = self.resolve_symbol(symbol);
+        self.links_mut(property).alias_target = target;
+        self.table_set(members, name, property);
+        self.create_anonymous_type(anonymous, members, Default::default(), Default::default(), Default::default())
+    }
+
+    /// The type `import()` promises: `getTypeWithSyntheticDefaultOnly`, else the
+    /// `getTypeWithSyntheticDefaultImportType` view.
+    pub(crate) fn dynamic_import_type(&mut self, t: TypeId, symbol: SymbolId, module: SymbolId, specifier: Node) -> TypeId {
+        if self.is_only_importable_as_default(specifier) && !self.is_error_type(t) {
+            if let Some(&cached) = self.default_only_types.get(&t) {
+                return cached;
+            }
+            let wrapper = self.default_property_wrapper(symbol, module, 0);
+            self.default_only_types.insert(t, wrapper);
+            return wrapper;
+        }
+        self.synthetic_default_type(t, symbol, module, specifier)
+    }
+
+    /// `getTypeWithSyntheticDefaultImportType`
+    fn synthetic_default_type(&mut self, t: TypeId, symbol: SymbolId, original: SymbolId, specifier: Node) -> TypeId {
+        if !self.program.options.allow_synthetic_default_imports() || self.is_error_type(t) {
+            return t;
+        }
+        if let Some(&cached) = self.synthetic_default_types.get(&t) {
+            return cached;
+        }
+        let file = self.source_file_of_module(original);
+        let synthetic = if self.can_have_synthetic_default(file, original, false, specifier) {
+            let name = self.atom("__type");
+            let anonymous = self.create_symbol(sf::TYPE_LITERAL, name);
+            let wrapper = self.default_property_wrapper(symbol, original, anonymous);
+            self.links_mut(anonymous).type_ = Some(wrapper);
+            if self.is_valid_spread_type(t) {
+                self.get_spread_type(t, wrapper, anonymous, 0, false)
+            } else {
+                wrapper
+            }
+        } else {
+            t
+        };
+        self.synthetic_default_types.insert(t, synthetic);
+        synthetic
+    }
+
+    /// `cloneTypeAsModuleType`
+    fn clone_type_as_module_type(&mut self, symbol: SymbolId, module_type: TypeId, import: Node) -> SymbolId {
+        let (flags, name) = (self.symbol(symbol).flags, self.symbol(symbol).name);
+        let result = self.create_symbol(flags, name);
+        let source = self.symbol(symbol);
+        let (declarations, parent, value, members, exports) = (source.declarations.clone(), source.parent, source.value_declaration, source.members, source.exports);
+        self.sym(result).declarations = declarations;
+        self.sym(result).parent = parent;
+        self.sym(result).value_declaration = value;
+        self.links_mut(result).target = symbol;
+        self.links_mut(result).originating_import = import;
+        if members != 0 {
+            let copy = self.create_symbol_table();
+            for (name, member) in self.table_entries(members) {
+                self.table_set(copy, name, member);
+            }
+            self.sym(result).members = copy;
+        }
+        if exports != 0 {
+            let copy = self.create_symbol_table();
+            for (name, export) in self.table_entries(exports) {
+                self.table_set(copy, name, export);
+            }
+            self.sym(result).exports = copy;
+        }
+        let resolved = self.resolve_structured_type_members(module_type);
+        let t = self.create_anonymous_type(result, resolved.members, Default::default(), Default::default(), resolved.index_infos.clone());
+        self.links_mut(result).type_ = Some(t);
+        result
+    }
+
+    /// `getResolutionDiagnostic`: why a resolved file is not read.
+    fn resolution_diagnostic(&self, resolved: &crate::resolution::Resolved) -> Option<rustaco_ts_syntax::diagnostic::Message> {
+        let options = &self.program.options;
+        let jsx = options.jsx.is_none().then_some(d::Module_0_was_resolved_to_1_but_jsx_is_not_set);
+        let js = (!options.allow_js() && options.no_implicit_any()).then_some(d::Could_not_find_a_declaration_file_for_module_0_1_implicitly_has_an_any_type);
+        match resolved.extension.as_str() {
+            ".tsx" => jsx,
+            ".jsx" => jsx.or(js),
+            ".js" | ".mjs" | ".cjs" => js,
+            ".json" => (options.resolve_json_module != Some(true)).then_some(d::Module_0_was_resolved_to_1_but_resolveJsonModule_is_not_used),
+            _ => None,
+        }
+    }
+
+    /// What an import may say about a file's TypeScript extension.
+    fn check_extension_in_specifier(&mut self, location: Node, resolved: &crate::resolution::Resolved, text: &str, error_node: Node) {
+        if !resolved.using_ts_extension {
+            return;
+        }
+        let declaration_file = text.ends_with(".d.ts") || text.ends_with(".d.mts") || text.ends_with(".d.cts");
+        let options = &self.program.options;
+        let allowed = options.allow_importing_ts_extensions || self.program.files[location.file as usize].tree.is_declaration_file;
+        if !declaration_file && allowed {
+            return;
+        }
+        let import = self.find_ancestor(location, |c, n| c.kind(n) == k::IMPORT_DECLARATION);
+        let written = if import.is_some() && self.child(import, F::ImportClause).is_some() {
+            self.child(import, F::ImportClause)
+        } else {
+            self.find_ancestor(location, |c, n| matches!(c.kind(n), k::IMPORT_EQUALS_DECLARATION | k::EXPORT_DECLARATION))
+        };
+        let type_only = written.is_some() && self.is_type_only_import_or_export(written);
+        let import_call = self.find_ancestor(location, |c, n| c.kind(n) == k::CALL_EXPRESSION && c.kind(c.expression(n)) == k::IMPORT_KEYWORD).is_some();
+        let extension = [".d.ts", ".d.mts", ".d.cts", ".ts", ".tsx", ".mts", ".cts"].into_iter().find(|e| text.ends_with(e)).unwrap_or(".ts");
+        if declaration_file {
+            if written.is_some() && !type_only || import_call {
+                let stem = &text[..text.len() - extension.len()];
+                let esm = matches!(self.program.options.emit_module_kind(), 5..=99 | 200);
+                let suggested = if esm {
+                    let script = if extension == ".d.mts" { ".mjs" } else if extension == ".d.cts" { ".cjs" } else { ".js" };
+                    format!("{stem}{script}")
+                } else {
+                    stem.to_string()
+                };
+                self.error(error_node, d::A_declaration_file_cannot_be_imported_without_import_type_Did_you_mean_to_import_an_implementation_file_0_instead, &[&utf16(&suggested)]);
+            }
+            return;
+        }
+        let import_type = self.find_ancestor(location, |c, n| c.kind(n) == k::IMPORT_TYPE).is_some();
+        if !type_only && !import_type {
+            self.error(error_node, d::An_import_path_can_only_end_with_a_0_extension_when_allowImportingTsExtensions_is_enabled, &[&utf16(extension)]);
+        }
+    }
+
+    /// `errorOnImplicitAnyModule`
+    fn error_on_implicit_any_module(&mut self, is_error: bool, error_node: Node, resolved: &crate::resolution::Resolved, reference: &[u16]) {
+        if self.is_side_effect_import(error_node) {
+            return;
+        }
+        let file_name = utf16(&resolved.file_name);
+        self.error_or_suggestion(is_error, error_node, d::Could_not_find_a_declaration_file_for_module_0_1_implicitly_has_an_any_type, &[reference, &file_name]);
+    }
+
+    /// The error for a CommonJS file's `require` of an ECMAScript module, under node16 and node18.
+    fn check_require_of_module(&mut self, location: Node, target: usize, reference: &[u16], error_node: Node) {
+        let esm = |name: &str| name.ends_with(".mts") || name.ends_with(".mjs") || name.ends_with(".d.mts");
+        let current = &self.program.files[location.file as usize].file_name;
+        let import_equals = self.find_ancestor(location, |c, n| c.kind(n) == k::IMPORT_EQUALS_DECLARATION).is_some();
+        let import_call = self.find_ancestor(location, |c, n| c.kind(n) == k::CALL_EXPRESSION && c.kind(c.expression(n)) == k::IMPORT_KEYWORD).is_some();
+        let sync = !esm(current) && !import_call || import_equals;
+        if !sync || !esm(&self.program.files[target].file_name) {
+            return;
+        }
+        let holder = self.find_ancestor(location, |c, n| matches!(c.kind(n), k::IMPORT_TYPE | k::EXPORT_DECLARATION | k::IMPORT_DECLARATION));
+        if holder.is_some() && self.kind(holder) != k::IMPORT_TYPE && self.child(holder, F::Attributes).is_some() {
+            return;
+        }
+        if import_equals {
+            self.error(error_node, d::Module_0_cannot_be_imported_using_this_construct_The_specifier_only_resolves_to_an_ES_module_which_cannot_be_imported_with_require_Use_an_ECMAScript_import_instead, &[reference]);
+        } else {
+            self.error(error_node, d::The_current_file_is_a_CommonJS_module_whose_imports_will_produce_require_calls_however_the_referenced_file_is_an_ECMAScript_module_and_cannot_be_imported_with_require_Consider_writing_a_dynamic_import_0_call_instead, &[reference]);
+        }
+    }
+
+    /// The `declare module` with a `*` that best matches a specifier.
+    fn best_pattern_ambient_module(&mut self, reference: &[u16]) -> Option<SymbolId> {
+        let globals = self.globals;
+        let mut best: Option<(usize, SymbolId)> = None;
+        for (name, symbol) in self.table_entries(globals) {
+            if self.symbol(symbol).flags & sf::VALUE_MODULE == 0 {
+                continue;
+            }
+            let text = self.atoms.get(name);
+            if text.first() != Some(&34) || text.len() < 2 {
+                continue;
+            }
+            let pattern = &text[1..text.len() - 1];
+            let mut stars = pattern.iter().enumerate().filter(|(_, &c)| c == 42);
+            let (Some((star, _)), None) = (stars.next(), stars.next()) else { continue };
+            let (head, tail) = (&pattern[..star], &pattern[star + 1..]);
+            if reference.len() >= head.len() + tail.len() && reference.starts_with(head) && reference.ends_with(tail) && best.is_none_or(|(length, _)| head.len() > length) {
+                best = Some((head.len(), symbol));
+            }
+        }
+        best.map(|(_, symbol)| symbol)
+    }
+
     fn is_side_effect_import(&self, specifier: Node) -> bool {
         let parent = self.parent(specifier);
         self.kind(parent) == k::IMPORT_DECLARATION && self.child(parent, F::ImportClause).is_none()
-    }
-
-    fn has_pattern_ambient_modules(&mut self) -> bool {
-        let globals = self.globals;
-        self.table_entries(globals).iter().any(|&(name, symbol)| {
-            self.symbol(symbol).flags & sf::VALUE_MODULE != 0 && {
-                let text = self.atoms.get(name);
-                text.first() == Some(&34) && text.contains(&42)
-            }
-        })
     }
 
     pub(crate) fn resolve_external_module_symbol(&mut self, module: SymbolId, dont_resolve_alias: bool) -> SymbolId {
@@ -158,9 +419,17 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_exports_of_module_worker(&mut self, module: SymbolId) -> TableId {
-        let module = self.resolve_external_module_symbol(module, false);
+        let resolved = self.resolve_external_module_symbol(module, false);
         let mut visited = Vec::new();
-        let table = self.visit_module_exports(module, &mut visited);
+        let mut stars = ExportStarNames::default();
+        let table = self.visit_module_exports(resolved, &mut visited, Node::NONE, false, &mut stars);
+        // A name that also comes by some other way is not type-only.
+        for name in &stars.values {
+            stars.type_only.remove(name);
+        }
+        if !stars.type_only.is_empty() {
+            self.type_only_export_stars.insert(module, stars.type_only);
+        }
         if table != 0 {
             table
         } else {
@@ -168,7 +437,19 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn visit_module_exports(&mut self, symbol: SymbolId, visited: &mut Vec<SymbolId>) -> TableId {
+    fn visit_module_exports(
+        &mut self,
+        symbol: SymbolId,
+        visited: &mut Vec<SymbolId>,
+        star_from: Node,
+        type_only: bool,
+        stars: &mut ExportStarNames,
+    ) -> TableId {
+        if !type_only && symbol != 0 && self.symbol(symbol).exports != 0 {
+            for (name, _) in self.table_entries(self.symbol(symbol).exports) {
+                stars.values.insert(name);
+            }
+        }
         if symbol == 0 || self.symbol(symbol).exports == 0 || visited.contains(&symbol) {
             return 0;
         }
@@ -183,7 +464,8 @@ impl<'p> Checker<'p> {
             for node in self.symbol(star).declarations.clone() {
                 let specifier = self.child(node, F::ModuleSpecifier);
                 let resolved = self.resolve_external_module_name(node, specifier, false);
-                let exported = self.visit_module_exports(resolved, visited);
+                let type_star = type_only || self.tree(node).node(node.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY != 0;
+                let exported = self.visit_module_exports(resolved, visited, node, type_star, stars);
                 if exported == 0 {
                     continue;
                 }
@@ -219,6 +501,11 @@ impl<'p> Checker<'p> {
                 if self.atoms.get(name) != utf16("default").as_slice() && self.table_get(symbols, name) == 0 {
                     self.table_set(symbols, name, source);
                 }
+            }
+        }
+        if star_from.is_some() && self.tree(star_from).node(star_from.id).bits & rustaco_ts_syntax::ast::bits::TYPE_ONLY != 0 {
+            for (name, _) in self.table_entries(symbols) {
+                stars.type_only.insert(name, star_from);
             }
         }
         symbols
@@ -369,7 +656,11 @@ impl<'p> Checker<'p> {
             let resolved = self.resolve_external_module_symbol(immediate, false);
             let module_kind = self.program.options.emit_module_kind();
             if resolved != 0 && (102..=199).contains(&module_kind) {
-                self.unported("module.exports imports");
+                let name = self.atom("module.exports");
+                let exported = self.get_export_of_module(node, resolved, name, dont_resolve_alias);
+                if exported != 0 {
+                    return exported;
+                }
             }
             return resolved;
         }
@@ -426,6 +717,18 @@ impl<'p> Checker<'p> {
         target: SymbolId,
         overwrite_empty: bool,
     ) -> bool {
+        self.mark_alias_type_only(declaration, immediate, target, overwrite_empty, None)
+    }
+
+    /// The same, for a name that may have come through `export type *`.
+    fn mark_alias_type_only(
+        &mut self,
+        declaration: Node,
+        immediate: SymbolId,
+        target: SymbolId,
+        overwrite_empty: bool,
+        export_star: Option<(Node, Atom)>,
+    ) -> bool {
         if declaration.is_none() || self.kind(declaration) == k::PROPERTY_ACCESS_EXPRESSION {
             return false;
         }
@@ -435,6 +738,13 @@ impl<'p> Checker<'p> {
         }
         if self.is_type_only_import_or_export_declaration(declaration) {
             self.links_mut(source).type_only_declaration = Some(declaration);
+            return true;
+        }
+        if let Some((star, name)) = export_star {
+            self.links_mut(source).type_only_declaration = Some(star);
+            if self.symbol(source).name != name {
+                self.links_mut(source).type_only_export_star_name = name;
+            }
             return true;
         }
         self.mark_type_only_from(source, immediate, overwrite_empty)
@@ -477,7 +787,13 @@ impl<'p> Checker<'p> {
             return declaration;
         }
         let target = if self.kind(declaration) == k::EXPORT_DECLARATION {
-            self.unported("type-only export stars")
+            let star = self.node_symbol(declaration);
+            let module = self.symbol(star).parent;
+            let exports = self.get_exports_of_module(module);
+            let written = self.links(symbol).type_only_export_star_name;
+            let name = if written == Atom::default() { self.symbol(symbol).name } else { written };
+            let found = self.table_get(exports, name);
+            self.resolve_symbol(found)
         } else {
             let symbol = self.get_symbol_of_declaration(declaration);
             self.resolve_alias(symbol)
@@ -521,7 +837,19 @@ impl<'p> Checker<'p> {
         self.resolve_symbol_ex(symbol, dont_resolve_alias)
     }
 
-    fn can_have_synthetic_default(&mut self, file: Node, module: SymbolId, dont_resolve_alias: bool) -> bool {
+    fn can_have_synthetic_default(&mut self, file: Node, module: SymbolId, dont_resolve_alias: bool, usage: Node) -> bool {
+        if file.is_some() && usage.is_some() {
+            let mode = self.emit_syntax_for(usage);
+            if mode != 0 {
+                let target = self.program.files[file.file as usize].implied_format;
+                if mode == 99 && target == 1 && matches!(self.program.options.emit_module_kind(), 100..=199) {
+                    return true;
+                }
+                if mode == 99 && target == 99 {
+                    return false;
+                }
+            }
+        }
         if !self.program.options.allow_synthetic_default_imports() {
             return false;
         }
@@ -531,14 +859,20 @@ impl<'p> Checker<'p> {
             if default_export != 0 && self.symbol(default_export).declarations.clone().into_iter().any(|d| self.is_syntactic_default(d)) {
                 return false;
             }
-            let es_module = self.atom("__esModule");
+            let es_module = self.atom("___esModule");
             return self.resolve_export_by_name(module, es_module, dont_resolve_alias) == 0;
         }
         let is_js = matches!(self.tree(file).script_kind, 1 | 2);
         if !is_js {
             return self.has_export_assignment_symbol(module);
         }
-        self.unported("synthetic defaults of JavaScript modules")
+        // A script written with `import` or `export` has its own default or none.
+        let indicator = self.tree(file).external_module_indicator;
+        if indicator != 0 && indicator != rustaco_ts_syntax::ast::FORCED_MODULE {
+            return false;
+        }
+        let es_module = self.atom("___esModule");
+        self.resolve_export_by_name(module, es_module, dont_resolve_alias) == 0
     }
 
     fn is_syntactic_default(&self, node: Node) -> bool {
@@ -577,8 +911,27 @@ impl<'p> Checker<'p> {
     fn get_target_of_module_default(&mut self, module: SymbolId, node: Node, dont_resolve_alias: bool) -> SymbolId {
         let file = self.source_file_of_module(module);
         let specifier = self.get_module_specifier_for_import_or_export(node);
+        let module_kind = self.program.options.emit_module_kind();
         let export_default = if self.is_shorthand_ambient_module(module) {
             module
+        } else if file.is_some() && specifier.is_some() && matches!(module_kind, 102..=199) && self.emit_syntax_for(specifier) == 1
+            && self.program.files[file.file as usize].implied_format == 99
+            && {
+                let name = self.atom("module.exports");
+                self.resolve_export_by_name(module, name, dont_resolve_alias) != 0
+            }
+        {
+            let name = self.atom("module.exports");
+            let exported = self.resolve_export_by_name(module, name, dont_resolve_alias);
+            if !self.program.options.es_module_interop() {
+                let module_name = self.symbol_to_string(module);
+                let option = utf16("esModuleInterop");
+                let declared = self.name(node);
+                self.error(declared, d::Module_0_can_only_be_default_imported_using_the_1_flag, &[&module_name, &option]);
+                return 0;
+            }
+            self.mark_symbol_of_alias_declaration_if_type_only(node, exported, 0, false);
+            return exported;
         } else {
             let default = self.atom("default");
             self.resolve_export_by_name(module, default, dont_resolve_alias)
@@ -586,12 +939,9 @@ impl<'p> Checker<'p> {
         if specifier.is_none() {
             return export_default;
         }
-        let module_kind = self.program.options.emit_module_kind();
-        if (100..=199).contains(&module_kind) {
-            self.unported("default imports under Node module kinds");
-        }
-        let synthetic = self.can_have_synthetic_default(file, module, dont_resolve_alias);
-        if export_default == 0 && !synthetic {
+        let default_only = self.is_only_importable_as_default(specifier);
+        let synthetic = self.can_have_synthetic_default(file, module, dont_resolve_alias, specifier);
+        if export_default == 0 && !synthetic && !default_only {
             if self.has_export_assignment_symbol(module) && !self.program.options.allow_synthetic_default_imports() {
                 let option = utf16(if module_kind >= 5 { "allowSyntheticDefaultImports" } else { "esModuleInterop" });
                 let exports = self.symbol(module).exports;
@@ -611,7 +961,7 @@ impl<'p> Checker<'p> {
                 let name = if property.is_some() { property } else { self.name(node) };
                 self.error_no_module_member_symbol(module, module, node, name);
             }
-        } else if synthetic {
+        } else if synthetic || default_only {
             let mut resolved = self.resolve_external_module_symbol(module, dont_resolve_alias);
             if resolved == 0 {
                 resolved = self.resolve_symbol_ex(module, dont_resolve_alias);
@@ -661,13 +1011,16 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn get_export_of_module(&mut self, symbol: SymbolId, name: Atom, dont_resolve_alias: bool) -> SymbolId {
+    fn get_export_of_module(&mut self, specifier: Node, symbol: SymbolId, name: Atom, dont_resolve_alias: bool) -> SymbolId {
         if self.symbol(symbol).flags & sf::MODULE == 0 {
             return 0;
         }
         let exports = self.get_exports_of_symbol(symbol);
         let found = self.table_get(exports, name);
-        self.resolve_symbol_ex(found, dont_resolve_alias)
+        let resolved = self.resolve_symbol_ex(found, dont_resolve_alias);
+        let star = self.type_only_export_stars.get(&symbol).and_then(|names| names.get(&name)).copied();
+        self.mark_alias_type_only(specifier, found, resolved, false, star.map(|star| (star, name)));
+        resolved
     }
 
     fn get_property_of_variable(&mut self, symbol: SymbolId, name: Atom) -> SymbolId {
@@ -749,10 +1102,10 @@ impl<'p> Checker<'p> {
             self.get_property_of_variable(target, name_text)
         };
         let from_variable = self.resolve_symbol_ex(from_variable, dont_resolve_alias);
-        let mut from_module = self.get_export_of_module(target, name_text, dont_resolve_alias);
+        let mut from_module = self.get_export_of_module(specifier, target, name_text, dont_resolve_alias);
         if from_module == 0 && is_default {
             let file = self.source_file_of_module(module);
-            if self.can_have_synthetic_default(file, module, dont_resolve_alias) {
+            if self.can_have_synthetic_default(file, module, dont_resolve_alias, specifier) {
                 from_module = self.resolve_external_module_symbol(module, dont_resolve_alias);
                 if from_module == 0 {
                     from_module = self.resolve_symbol_ex(module, dont_resolve_alias);
@@ -874,7 +1227,12 @@ impl<'p> Checker<'p> {
             };
             self.error(name, message, &[declaration_name]);
         } else if self.is_in_js_file(node) {
-            self.unported("invalid imports in JavaScript");
+            let message = if interop {
+                d::_0_can_only_be_imported_by_using_a_require_call_or_by_using_a_default_import
+            } else {
+                d::_0_can_only_be_imported_by_using_a_require_call_or_by_turning_on_the_esModuleInterop_flag_and_using_a_default_import
+            };
+            self.error(name, message, &[declaration_name]);
         } else {
             let message = if interop {
                 d::_0_can_only_be_imported_by_using_import_1_require_2_or_a_default_import
@@ -982,13 +1340,53 @@ impl<'p> Checker<'p> {
                 }
             };
             let import_call = self.kind(parent) == k::CALL_EXPRESSION && self.kind(self.expression(parent)) == k::IMPORT_KEYWORD;
-            if (namespace_import || import_call) && self.program.options.es_module_interop() {
+            if namespace_import || import_call {
+                let reference = if import_call {
+                    self.elements(parent, F::Arguments).first().copied().unwrap_or(Node::NONE)
+                } else {
+                    self.child(parent, F::ModuleSpecifier)
+                };
+                if reference.is_none() {
+                    return symbol;
+                }
                 let t = self.get_type_of_symbol(symbol);
-                let default = self.atom("default");
-                let has_signatures = !self.get_signatures_of_structured_type(t, false).is_empty()
-                    || !self.get_signatures_of_structured_type(t, true).is_empty();
-                if has_signatures || self.get_property_of_type(t, default) != 0 {
-                    self.unported("module types with synthetic defaults");
+                if self.is_only_importable_as_default(reference) && !self.is_error_type(t) {
+                    let wrapper = self.default_property_wrapper(symbol, module, 0);
+                    return self.clone_type_as_module_type(symbol, wrapper, parent);
+                }
+                let target = self.source_file_of_module(module);
+                let usage = self.emit_syntax_for(reference);
+                let target_format = if target.is_some() { self.program.files[target.file as usize].implied_format } else { 0 };
+                if namespace_import && target.is_some() && matches!(self.program.options.emit_module_kind(), 102..=199) && usage == 1 && target_format == 99 {
+                    let name = self.atom("module.exports");
+                    let exported = self.resolve_export_by_name(symbol, name, dont_resolve_alias);
+                    if exported != 0 {
+                        if !suppress && self.symbol(symbol).flags & (sf::MODULE | sf::VARIABLE) == 0 {
+                            let option = utf16("esModuleInterop");
+                            self.error(referencing, d::This_module_can_only_be_referenced_with_ECMAScript_imports_Slashexports_by_turning_on_the_0_flag_and_referencing_its_default_export, &[&option]);
+                        }
+                        let has_signatures = !self.get_signatures_of_structured_type(t, false).is_empty()
+                            || !self.get_signatures_of_structured_type(t, true).is_empty();
+                        if self.program.options.es_module_interop() && has_signatures {
+                            return self.clone_type_as_module_type(exported, t, parent);
+                        }
+                        return exported;
+                    }
+                }
+                let esm_of_commonjs = target.is_some() && usage == 99 && target_format == 1;
+                if self.program.options.es_module_interop() || esm_of_commonjs {
+                    let default = self.atom("default");
+                    let has_signatures = !self.get_signatures_of_structured_type(t, false).is_empty()
+                        || !self.get_signatures_of_structured_type(t, true).is_empty();
+                    if has_signatures || self.get_property_of_type(t, default) != 0 || esm_of_commonjs {
+                        let module_type = if self.flags(t) & (crate::generated::flags::type_flags::OBJECT | crate::generated::flags::type_flags::UNION | crate::generated::flags::type_flags::INTERSECTION) != 0 {
+                            self.synthetic_default_type(t, symbol, module, reference)
+                        } else {
+                            let parent_symbol = self.symbol(symbol).parent;
+                            self.default_property_wrapper(symbol, parent_symbol, 0)
+                        };
+                        return self.clone_type_as_module_type(symbol, module_type, parent);
+                    }
                 }
             }
         }
@@ -1065,8 +1463,11 @@ impl<'p> Checker<'p> {
                     }
                 }
             }
-            if self.program.options.verbatim_module_syntax && self.kind(self.parent(node)) == k::SOURCE_FILE {
-                self.unported("verbatimModuleSyntax namespaces");
+            if self.program.options.verbatim_module_syntax && self.kind(self.parent(node)) == k::SOURCE_FILE && self.emit_module_format(node.file) == 1 {
+                let modifier = self.elements(node, F::Modifiers).iter().copied().find(|&m| self.kind(m) == k::EXPORT_KEYWORD);
+                if let Some(modifier) = modifier {
+                    self.error(modifier, d::A_top_level_export_modifier_cannot_be_used_on_value_declarations_in_a_CommonJS_module_when_verbatimModuleSyntax_is_enabled, &[]);
+                }
             }
         }
         if ambient_module {
@@ -1225,15 +1626,20 @@ impl<'p> Checker<'p> {
         }
         let export_symbol = self.symbol(symbol).export_symbol;
         let symbol = self.get_merged_symbol(if export_symbol != 0 { export_symbol } else { symbol });
-        if self.is_in_js_file(node) {
-            self.unported("alias checks in JavaScript");
+        let target_value = self.get_symbol_flags(target);
+        if self.is_in_js_file(node) && target_value & sf::VALUE == 0 && !self.is_type_only_import_or_export_declaration(node) {
+            self.report_type_in_js_alias(node, symbol, target);
+            return;
         }
-        let target_flags = self.get_symbol_flags(target);
+        let target_flags = target_value;
         let flags = self.symbol(symbol).flags;
         let excluded = if flags & (sf::VALUE | sf::EXPORT_VALUE) != 0 { sf::VALUE } else { 0 }
             | if flags & sf::TYPE != 0 { sf::TYPE } else { 0 }
             | if flags & sf::NAMESPACE != 0 { sf::NAMESPACE } else { 0 };
         let is_export_specifier = self.kind(node) == k::EXPORT_SPECIFIER;
+        let options = &self.program.options;
+        let (isolated, verbatim) = (options.isolated_modules(), options.verbatim_module_syntax);
+        let flag_name = utf16(if verbatim { "verbatimModuleSyntax" } else { "isolatedModules" });
         if target_flags & excluded != 0 {
             let message = if is_export_specifier {
                 d::Export_declaration_conflicts_with_exported_declaration_of_0
@@ -1243,15 +1649,81 @@ impl<'p> Checker<'p> {
             let name = self.symbol_to_string(symbol);
             self.error(node, message, &[&name]);
         } else if !is_export_specifier && self.program.options.isolated_modules && flags & (sf::VALUE | sf::EXPORT_VALUE) != 0 {
-            let name = self.symbol_to_string(symbol);
-            let flag = utf16("isolatedModules");
-            self.error(node, d::Import_0_conflicts_with_local_value_so_must_be_declared_with_a_type_only_import_when_isolatedModules_is_enabled, &[&name, &flag]);
+            let type_only = self.find_ancestor(node, |c, n| c.is_type_only_import_or_export_declaration(n)).is_some();
+            if !type_only {
+                let name = self.symbol_to_string(symbol);
+                self.error(node, d::Import_0_conflicts_with_local_value_so_must_be_declared_with_a_type_only_import_when_isolatedModules_is_enabled, &[&name, &flag_name]);
+            }
         }
-        if self.program.options.isolated_modules() && self.node_flags(node) & node_flags::AMBIENT == 0 {
-            self.unported("isolatedModules alias checks");
-        }
-        if self.program.options.emit_module_kind() == 200 && self.kind(node) != k::IMPORT_EQUALS_DECLARATION {
-            self.unported("preserve module kind alias checks");
+        let ambient = self.node_flags(node) & node_flags::AMBIENT != 0;
+        let type_only_node = self.is_type_only_import_or_export_declaration(node);
+        if isolated && !type_only_node && !ambient {
+            let alias = self.get_type_only_alias_declaration(symbol, 0);
+            let is_type = target_flags & sf::VALUE == 0;
+            if is_type || alias.is_some() {
+                match self.kind(node) {
+                    k::IMPORT_CLAUSE | k::IMPORT_SPECIFIER | k::IMPORT_EQUALS_DECLARATION => {
+                        if verbatim {
+                            let internal = self.kind(node) == k::IMPORT_EQUALS_DECLARATION
+                                && self.kind(self.child(node, F::ModuleReference)) != k::EXTERNAL_MODULE_REFERENCE;
+                            let message = if internal {
+                                d::An_import_alias_cannot_resolve_to_a_type_or_type_only_declaration_when_verbatimModuleSyntax_is_enabled
+                            } else if is_type {
+                                d::_0_is_a_type_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled
+                            } else {
+                                d::_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled
+                            };
+                            let property = if self.kind(node) == k::IMPORT_SPECIFIER { self.child(node, F::PropertyName) } else { Node::NONE };
+                            let written = if property.is_some() { property } else { self.name(node) };
+                            let name = self.text_u16(written).to_vec();
+                            let index = self.error(node, message, &[&name]);
+                            if !is_type {
+                                self.add_type_only_declaration_related_info(index, alias, &name);
+                            }
+                        }
+                        if is_type && self.kind(node) == k::IMPORT_EQUALS_DECLARATION && self.has_modifier(node, mf::EXPORT) {
+                            self.error(node, d::Cannot_use_export_import_on_a_type_or_type_only_namespace_when_0_is_enabled, &[&flag_name]);
+                        }
+                    }
+                    k::EXPORT_SPECIFIER => {
+                        if verbatim || alias.is_none() || alias.file != node.file {
+                            let property = self.child(node, F::PropertyName);
+                            let written = if property.is_some() { property } else { self.name(node) };
+                            let name = self.text_u16(written).to_vec();
+                            let index = if is_type {
+                                self.error(node, d::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type, &[&flag_name])
+                            } else {
+                                self.error(node, d::_0_resolves_to_a_type_only_declaration_and_must_be_re_exported_using_a_type_only_re_export_when_1_is_enabled, &[&name, &flag_name])
+                            };
+                            if !is_type && alias.is_some() {
+                                self.add_type_only_declaration_related_info(index, alias, &name);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let commonjs = self.emit_module_format(node.file) == 1;
+            if verbatim && self.kind(node) != k::IMPORT_EQUALS_DECLARATION && !self.is_in_js_file(node) && commonjs {
+                let name = &self.program.files[node.file as usize].file_name;
+                let message = if name.ends_with(".cts") || name.ends_with(".cjs") {
+                    d::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax
+                } else {
+                    d::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax_Adjust_the_type_field_in_the_nearest_package_json_to_make_this_file_an_ECMAScript_module_or_adjust_your_verbatimModuleSyntax_module_and_moduleResolution_settings_in_TypeScript
+                };
+                self.error(node, message, &[]);
+            } else if self.program.options.emit_module_kind() == 200
+                && !matches!(self.kind(node), k::IMPORT_EQUALS_DECLARATION | k::VARIABLE_DECLARATION)
+                && commonjs
+            {
+                self.error(node, d::ECMAScript_module_syntax_is_not_allowed_in_a_CommonJS_module_when_module_is_set_to_preserve, &[]);
+            }
+            if verbatim && target_flags & sf::CONST_ENUM != 0 {
+                let declaration = self.symbol(target).value_declaration;
+                if declaration.is_some() && self.node_flags(declaration) & node_flags::AMBIENT != 0 {
+                    self.error(node, d::Cannot_access_ambient_const_enums_when_0_is_enabled, &[&flag_name]);
+                }
+            }
         }
         if self.kind(node) == k::IMPORT_SPECIFIER {
             let aliased = self.get_symbol_of_declaration(node);
@@ -1264,6 +1736,54 @@ impl<'p> Checker<'p> {
                 }
             }
         }
+    }
+
+    /// The errors for a JavaScript file naming a type in an `import` or `export`.
+    fn report_type_in_js_alias(&mut self, node: Node, symbol: SymbolId, target: SymbolId) {
+        let specifier = matches!(self.kind(node), k::IMPORT_SPECIFIER | k::EXPORT_SPECIFIER);
+        let property = if specifier { self.child(node, F::PropertyName) } else { Node::NONE };
+        let error_node = if property.is_some() {
+            property
+        } else {
+            let name = self.name(node);
+            if name.is_some() { name } else { node }
+        };
+        if self.kind(node) == k::EXPORT_SPECIFIER {
+            let index = self.error(error_node, d::Types_cannot_appear_in_export_declarations_in_JavaScript_files, &[]);
+            let file = self.node_symbol(self.source_file_node(node.file));
+            if file != 0 && self.symbol(file).exports != 0 {
+                let written = if property.is_some() { property } else { self.name(node) };
+                let name = self.text(written);
+                let exports = self.symbol(file).exports;
+                let exported = self.table_get(exports, name);
+                if exported == target {
+                    let declaration = self.symbol(exported).declarations.iter().copied().find(|&n| matches!(self.kind(n), k::JS_DOC_TYPEDEF_TAG | k::JS_DOC_CALLBACK_TAG | k::JS_DOC_ENUM_TAG));
+                    if let Some(declaration) = declaration {
+                        let name = self.atoms.get(self.symbol(exported).name).to_vec();
+                        let related = self.diagnostic_for_node(declaration, d::_0_is_automatically_exported_here, &[&name]);
+                        self.diagnostics[index].related.push(related);
+                    }
+                }
+            }
+            return;
+        }
+        let import = self.find_ancestor(node, |c, n| matches!(c.kind(n), k::IMPORT_DECLARATION | k::IMPORT_EQUALS_DECLARATION));
+        let module = match import.is_some() {
+            true if self.kind(import) == k::IMPORT_DECLARATION => self.child(import, F::ModuleSpecifier),
+            true => {
+                let reference = self.child(import, F::ModuleReference);
+                if self.kind(reference) == k::EXTERNAL_MODULE_REFERENCE { self.expression(reference) } else { Node::NONE }
+            }
+            false => Node::NONE,
+        };
+        let module = if module.is_some() { self.text_u16(module).to_vec() } else { utf16("...") };
+        let name = if self.kind(error_node) == k::IDENTIFIER {
+            self.text_u16(error_node).to_vec()
+        } else {
+            self.atoms.get(self.symbol(symbol).name).to_vec()
+        };
+        let annotation = [utf16("import(\""), module, utf16("\")."), name.clone()].concat();
+        self.error(error_node, d::_0_is_a_type_and_cannot_be_imported_in_JavaScript_files_Use_1_in_a_JSDoc_type_annotation, &[&name, &annotation]);
     }
 
     fn check_import_binding(&mut self, node: Node) {
@@ -1559,18 +2079,52 @@ impl<'p> Checker<'p> {
             let target = self.get_type_from_type_node(annotation);
             self.check_type_assignable_to(source, target, expression, None);
         }
-        if self.program.options.verbatim_module_syntax {
-            self.unported("verbatimModuleSyntax export assignments");
-        }
+        let (isolated, verbatim) = (self.program.options.isolated_modules(), self.program.options.verbatim_module_syntax);
+        let flag_name = utf16(if verbatim { "verbatimModuleSyntax" } else { "isolatedModules" });
+        let illegal_default = !export_equals && !ambient && verbatim && self.emit_module_format(node.file) == 1;
         if self.kind(expression) == k::IDENTIFIER {
             let resolved = self.resolve_entity_name(expression, u32::MAX, true, true, node);
             let symbol = self.get_export_symbol_of_value_symbol_if_exported(resolved);
             if symbol != 0 {
+                let type_only = self.get_type_only_alias_declaration(symbol, sf::VALUE);
+                let name = self.text_u16(expression).to_vec();
                 if self.get_symbol_flags(symbol) & sf::VALUE != 0 {
                     self.check_expression_cached(expression, 0);
+                    if !illegal_default && !ambient && verbatim && type_only.is_some() {
+                        let message = if export_equals {
+                            d::An_export_declaration_must_reference_a_real_value_when_verbatimModuleSyntax_is_enabled_but_0_resolves_to_a_type_only_declaration
+                        } else {
+                            d::An_export_default_must_reference_a_real_value_when_verbatimModuleSyntax_is_enabled_but_0_resolves_to_a_type_only_declaration
+                        };
+                        self.error(expression, message, &[&name]);
+                    }
+                } else if !illegal_default && !ambient && verbatim {
+                    let message = if export_equals {
+                        d::An_export_declaration_must_reference_a_value_when_verbatimModuleSyntax_is_enabled_but_0_only_refers_to_a_type
+                    } else {
+                        d::An_export_default_must_reference_a_value_when_verbatimModuleSyntax_is_enabled_but_0_only_refers_to_a_type
+                    };
+                    self.error(expression, message, &[&name]);
                 }
-                if self.program.options.isolated_modules() && !ambient && self.symbol(symbol).flags & sf::VALUE == 0 {
-                    self.unported("isolatedModules export assignments");
+                if !illegal_default && !ambient && isolated && self.symbol(symbol).flags & sf::VALUE == 0 {
+                    let non_local = self.get_symbol_flags_excluding(symbol, false, true);
+                    let elsewhere = type_only.is_none() || type_only.file != node.file;
+                    if self.symbol(symbol).flags & sf::ALIAS != 0 && non_local & sf::TYPE != 0 && non_local & sf::VALUE == 0 && elsewhere {
+                        let message = if export_equals {
+                            d::_0_resolves_to_a_type_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_import_type_where_0_is_imported
+                        } else {
+                            d::_0_resolves_to_a_type_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_export_type_0_as_default
+                        };
+                        self.error(expression, message, &[&name, &flag_name]);
+                    } else if type_only.is_some() && type_only.file != node.file {
+                        let message = if export_equals {
+                            d::_0_resolves_to_a_type_only_declaration_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_import_type_where_0_is_imported
+                        } else {
+                            d::_0_resolves_to_a_type_only_declaration_and_must_be_marked_type_only_in_this_file_before_re_exporting_when_1_is_enabled_Consider_using_export_type_0_as_default
+                        };
+                        let index = self.error(expression, message, &[&name, &flag_name]);
+                        self.add_type_only_declaration_related_info(index, type_only, &name);
+                    }
                 }
             } else {
                 self.check_expression_cached(expression, 0);
@@ -1578,16 +2132,23 @@ impl<'p> Checker<'p> {
         } else {
             self.check_expression_cached(expression, 0);
         }
+        if illegal_default {
+            let name = &self.program.files[node.file as usize].file_name;
+            let message = if name.ends_with(".cts") || name.ends_with(".cjs") {
+                d::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax
+            } else {
+                d::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax_Adjust_the_type_field_in_the_nearest_package_json_to_make_this_file_an_ECMAScript_module_or_adjust_your_verbatimModuleSyntax_module_and_moduleResolution_settings_in_TypeScript
+            };
+            self.error(node, message, &[]);
+        }
         self.check_external_module_exports(container);
         if ambient && !u::is_entity_name_expression(self.tree(expression), expression.id) {
             self.grammar_error_on_node(expression, d::The_expression_of_an_export_assignment_must_be_an_identifier_or_qualified_name_in_an_ambient_context, &[]);
         }
         if export_equals {
             let module_kind = self.program.options.emit_module_kind();
-            if module_kind >= 100 && module_kind <= 199 {
-                self.unported("export assignments under Node module kinds");
-            }
-            if module_kind >= 5 && module_kind != 200 && !ambient {
+            let format = self.program.files[node.file as usize].implied_format;
+            if module_kind >= 5 && module_kind != 200 && (ambient && format == 99 || !ambient && format != 1) {
                 self.grammar_error_on_node(node, d::Export_assignment_cannot_be_used_when_targeting_ECMAScript_modules_Consider_using_export_default_or_another_module_format_instead, &[]);
             } else if module_kind == 4 && !ambient {
                 self.grammar_error_on_node(node, d::Export_assignment_is_not_supported_when_module_flag_is_system, &[]);

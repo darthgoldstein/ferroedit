@@ -7,3 +7,4 @@ pub mod generated {
 }
 pub mod options;
 pub mod program;
+pub mod resolution;

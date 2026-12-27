@@ -24,7 +24,7 @@ impl<'p> Checker<'p> {
             self.check_external_emit_helpers(first);
             // Metadata only reports anything when each file is compiled on its own.
             if self.program.options.emit_decorator_metadata && self.program.options.isolated_modules() {
-                self.unported("decorator metadata references");
+                self.check_decorator_metadata_types(node);
             }
         } else if self.program.options.emit_script_target() < 99 {
             self.check_external_emit_helpers(first);
@@ -33,6 +33,153 @@ impl<'p> Checker<'p> {
             if self.kind(modifier) == k::DECORATOR {
                 self.check_decorator(modifier);
             }
+        }
+    }
+
+    /// `markDecoratorAliasReferenced`, for the errors it reports: a type named where the emitted
+    /// metadata would need its import to survive.
+    fn check_decorator_metadata_types(&mut self, node: Node) {
+        match self.kind(node) {
+            k::CLASS_DECLARATION => {
+                let constructor = self.elements(node, F::Members).into_iter().find(|&m| self.kind(m) == k::CONSTRUCTOR && self.body(m).is_some());
+                if let Some(constructor) = constructor {
+                    for parameter in self.parameters_of(constructor) {
+                        let written = self.parameter_type_node_for_decorator(parameter);
+                        self.check_metadata_type(written);
+                    }
+                }
+            }
+            k::GET_ACCESSOR | k::SET_ACCESSOR => {
+                let other = if self.kind(node) == k::GET_ACCESSOR { k::SET_ACCESSOR } else { k::GET_ACCESSOR };
+                let symbol = self.get_symbol_of_declaration(node);
+                let other = self.get_declaration_of_kind(symbol, other);
+                let mut written = self.accessor_type_node(node);
+                if written.is_none() && other.is_some() {
+                    written = self.accessor_type_node(other);
+                }
+                self.check_metadata_type(written);
+            }
+            k::METHOD_DECLARATION => {
+                for parameter in self.parameters_of(node) {
+                    let written = self.parameter_type_node_for_decorator(parameter);
+                    self.check_metadata_type(written);
+                }
+                let written = self.get_effective_return_type_node(node);
+                self.check_metadata_type(written);
+            }
+            k::PROPERTY_DECLARATION => {
+                let written = self.get_effective_type_annotation_node(node);
+                self.check_metadata_type(written);
+            }
+            k::PARAMETER => {
+                let written = self.parameter_type_node_for_decorator(node);
+                self.check_metadata_type(written);
+                let signature = self.parent(node);
+                for parameter in self.parameters_of(signature) {
+                    let written = self.parameter_type_node_for_decorator(parameter);
+                    self.check_metadata_type(written);
+                }
+                let written = self.get_effective_return_type_node(signature);
+                self.check_metadata_type(written);
+            }
+            _ => {}
+        }
+    }
+
+    fn accessor_type_node(&mut self, accessor: Node) -> Node {
+        if self.kind(accessor) == k::GET_ACCESSOR {
+            self.get_effective_return_type_node(accessor)
+        } else {
+            self.get_effective_set_accessor_type_annotation_node(accessor)
+        }
+    }
+
+    fn parameter_type_node_for_decorator(&mut self, parameter: Node) -> Node {
+        let written = self.get_effective_type_annotation_node(parameter);
+        if self.child(parameter, F::DotDotDotToken).is_none() || written.is_none() {
+            return written;
+        }
+        match self.kind(written) {
+            k::ARRAY_TYPE => self.child(written, F::ElementType),
+            k::TYPE_REFERENCE => match self.elements(written, F::TypeArguments)[..] {
+                [argument] => argument,
+                _ => Node::NONE,
+            },
+            _ => Node::NONE,
+        }
+    }
+
+    /// `getEntityNameForDecoratorMetadata`
+    fn metadata_entity_name(&self, node: Node) -> Node {
+        if node.is_none() {
+            return Node::NONE;
+        }
+        match self.kind(node) {
+            k::INTERSECTION_TYPE | k::UNION_TYPE => {
+                let types = self.elements(node, F::Types);
+                self.metadata_entity_name_of_list(&types)
+            }
+            k::CONDITIONAL_TYPE => {
+                self.metadata_entity_name_of_list(&[self.child(node, F::TrueType), self.child(node, F::FalseType)])
+            }
+            k::PARENTHESIZED_TYPE | k::NAMED_TUPLE_MEMBER => self.metadata_entity_name(self.type_node(node)),
+            k::TYPE_REFERENCE => self.child(node, F::TypeName),
+            _ => Node::NONE,
+        }
+    }
+
+    fn metadata_entity_name_of_list(&self, types: &[Node]) -> Node {
+        let mut common = Node::NONE;
+        for &written in types {
+            let mut written = written;
+            while matches!(self.kind(written), k::PARENTHESIZED_TYPE | k::NAMED_TUPLE_MEMBER) {
+                written = self.type_node(written);
+            }
+            if self.kind(written) == k::NEVER_KEYWORD {
+                continue;
+            }
+            if !self.strict_null_checks()
+                && (self.kind(written) == k::UNDEFINED_KEYWORD
+                    || self.kind(written) == k::LITERAL_TYPE && self.kind(self.child(written, F::Literal)) == k::NULL_KEYWORD)
+            {
+                continue;
+            }
+            let name = self.metadata_entity_name(written);
+            if name.is_none() {
+                return Node::NONE;
+            }
+            if common.is_some()
+                && !(self.kind(common) == k::IDENTIFIER && self.kind(name) == k::IDENTIFIER && self.text_u16(common) == self.text_u16(name))
+            {
+                return Node::NONE;
+            }
+            common = name;
+        }
+        common
+    }
+
+    fn check_metadata_type(&mut self, written: Node) {
+        let name = self.metadata_entity_name(written);
+        if name.is_none() || self.program.options.emit_module_kind() < 5 {
+            return;
+        }
+        let root = self.get_first_identifier(name);
+        let meaning = if self.kind(name) == k::IDENTIFIER { sf::TYPE } else { sf::NAMESPACE } | sf::ALIAS;
+        let text = self.text(root);
+        let symbol = self.resolve_name(root, text, meaning, None, true, false);
+        if symbol == 0 || self.symbol(symbol).flags & sf::ALIAS == 0 || self.symbol_is_value(symbol) {
+            return;
+        }
+        let declarations = self.symbol(symbol).declarations.clone();
+        if declarations.iter().any(|&n| self.is_type_only_import_or_export_declaration(n)) {
+            return;
+        }
+        let index = self.error(name, d::A_type_referenced_in_a_decorated_signature_must_be_imported_with_import_type_or_a_namespace_import_when_isolatedModules_and_emitDecoratorMetadata_are_enabled, &[]);
+        let alias = declarations.iter().copied().find(|&n| self.is_alias_symbol_declaration(n));
+        if let Some(alias) = alias {
+            let text = self.text_u16(root).to_vec();
+            let related = self.diagnostic_for_node(alias, d::_0_was_imported_here, &[&text]);
+            self.diagnostics[index].related.push(related);
         }
     }
 

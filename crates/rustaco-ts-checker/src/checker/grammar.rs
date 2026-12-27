@@ -259,12 +259,20 @@ impl<'p> Checker<'p> {
                         return self.modifier_error(node, d::A_class_member_cannot_have_the_0_keyword, &["const"]);
                     }
                     if kind == k::TYPE_PARAMETER {
+                        // A `@template` tag speaks for the declaration its comment is on.
+                        let mut owner = parent;
                         if self.kind(parent) == k::JS_DOC_TEMPLATE_TAG {
-                            self.unported("const type parameters in JSDoc");
+                            let host = u::effective_js_doc_host(self.tree(parent), parent.id);
+                            if host != 0 {
+                                owner = Node { file: parent.file, id: host };
+                            }
                         }
-                        let allowed = self.is_function_like(parent)
-                            && !matches!(self.kind(parent), k::INDEX_SIGNATURE | k::GET_ACCESSOR | k::SET_ACCESSOR | k::CONSTRUCTOR | k::JS_DOC_SIGNATURE)
-                            || parent_is_class;
+                        let allowed = matches!(
+                            self.kind(owner),
+                            k::FUNCTION_DECLARATION | k::METHOD_DECLARATION | k::CONSTRUCTOR | k::GET_ACCESSOR | k::SET_ACCESSOR
+                                | k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION | k::CLASS_DECLARATION | k::CLASS_EXPRESSION
+                                | k::FUNCTION_TYPE | k::CONSTRUCTOR_TYPE | k::CALL_SIGNATURE | k::CONSTRUCT_SIGNATURE | k::METHOD_SIGNATURE
+                        );
                         if !allowed {
                             return self.modifier_error(modifier, d::_0_modifier_can_only_appear_on_a_type_parameter_of_a_function_method_or_class, &[text]);
                         }
@@ -352,8 +360,13 @@ impl<'p> Checker<'p> {
                     flags |= mf::READONLY;
                 }
                 k::EXPORT_KEYWORD => {
-                    if self.program.options.verbatim_module_syntax {
-                        self.unported("export modifiers under verbatimModuleSyntax");
+                    if self.program.options.verbatim_module_syntax
+                        && self.node_flags(node) & node_flags::AMBIENT == 0
+                        && !matches!(self.kind(node), k::INTERFACE_DECLARATION | k::TYPE_ALIAS_DECLARATION | k::MODULE_DECLARATION)
+                        && self.kind(self.parent(node)) == k::SOURCE_FILE
+                        && self.emit_module_format(node.file) == 1
+                    {
+                        return self.grammar_error_on_node(modifier, d::A_top_level_export_modifier_cannot_be_used_on_value_declarations_in_a_CommonJS_module_when_verbatimModuleSyntax_is_enabled, &[]);
                     }
                     if flags & mf::EXPORT != 0 {
                         return self.modifier_error(modifier, already, &["export"]);

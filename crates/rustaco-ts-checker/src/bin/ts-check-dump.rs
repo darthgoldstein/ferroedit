@@ -155,14 +155,17 @@ fn code_fixes(program: &Program, roots: &[String]) -> String {
         out.push('[');
         if let Some(file) = program.file_index(root) {
             let mut checker = Checker::new(program);
-            let mut list = checker.semantic_diagnostics(file);
-            list.extend(checker.suggestion_diagnostics_of(file));
-            for (j, d) in list.iter().enumerate() {
+            let source = &program.files[file];
+            let syntactic = rustaco_ts_services::syntactic::syntactic_diagnostics(&source.tree, &source.text, program.options.experimental_decorators);
+            let mut list: Vec<(u32, u32, u32)> = syntactic.iter().map(|d| (d.start, d.length, d.code)).collect();
+            list.extend(checker.semantic_diagnostics(file).iter().map(|d| (d.start, d.length, d.message.code)));
+            list.extend(checker.suggestion_diagnostics_of(file).iter().map(|d| (d.start, d.length, d.message.code)));
+            for (j, &(start, length, code)) in list.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
                 }
-                let mut line = format!("{}:{}:{}", d.start, d.length, d.message.code).encode_utf16().collect::<Vec<u16>>();
-                for fix in checker.code_fixes(file, d.start, d.start + d.length, &[d.message.code], &Default::default()) {
+                let mut line = format!("{start}:{length}:{code}").encode_utf16().collect::<Vec<u16>>();
+                for fix in checker.code_fixes(file, start, start + length, &[code], &Default::default()) {
                     line.extend(format!(" [{}|", fix.fix_name).encode_utf16());
                     line.extend(&fix.description);
                     for f in &fix.changes {

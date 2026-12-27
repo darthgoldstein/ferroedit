@@ -716,6 +716,42 @@ impl<'p> Checker<'p> {
         flags
     }
 
+    /// `getSymbolFlags` with its two exclusions.
+    pub(crate) fn get_symbol_flags_excluding(&mut self, symbol: SymbolId, type_only: bool, local: bool) -> u32 {
+        let declaration = if type_only { self.get_type_only_alias_declaration(symbol, 0) } else { Node::NONE };
+        let type_only_target = if declaration.is_some() {
+            let type_only_symbol = self.get_symbol_of_declaration(declaration);
+            self.resolve_alias(type_only_symbol)
+        } else {
+            0
+        };
+        let mut flags = if local { 0 } else { self.symbol(symbol).flags };
+        let mut current = symbol;
+        let mut seen: Vec<SymbolId> = Vec::new();
+        while self.symbol(current).flags & sf::ALIAS != 0 {
+            let resolved = self.resolve_alias(current);
+            let target = self.get_export_symbol_of_value_symbol_if_exported(resolved);
+            if type_only_target != 0 && target == type_only_target {
+                break;
+            }
+            if target == self.unknown_symbol {
+                return sf::ALL;
+            }
+            if target == current || seen.contains(&target) {
+                break;
+            }
+            if self.symbol(target).flags & sf::ALIAS != 0 {
+                if seen.is_empty() {
+                    seen.push(current);
+                }
+                seen.push(target);
+            }
+            flags |= self.symbol(target).flags;
+            current = target;
+        }
+        flags
+    }
+
     pub(crate) fn get_export_symbol_of_value_symbol_if_exported(&self, s: SymbolId) -> SymbolId {
         if s == 0 {
             return 0;

@@ -383,12 +383,15 @@ impl<'p> Checker<'p> {
                         has_error = true;
                     }
                     let module_kind = self.program.options.emit_module_kind();
-                    if matches!(module_kind, 100..=102 | 199) {
-                        self.unported("top level await in Node modules");
+                    let node_kind = matches!(module_kind, 100..=102 | 199);
+                    let commonjs = node_kind && self.program.files[node.file as usize].implied_format == 1;
+                    if commonjs {
+                        self.grammar_error_at(node, start, length, d::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level);
+                        has_error = true;
                     }
-                    let allowed = matches!(module_kind, 7 | 99 | 200 | 4)
+                    let allowed = (matches!(module_kind, 7 | 99 | 200 | 4) || node_kind)
                         && self.program.options.emit_script_target() >= 4;
-                    if !allowed {
+                    if !commonjs && !allowed {
                         let message = if is_await {
                             d::Top_level_await_expressions_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher
                         } else {

@@ -1,0 +1,310 @@
+//! `resolveModuleName` as a language service with no resolution of its own runs it: classic,
+//! node10, and the `exports` of node16, nodenext and bundler.
+
+use serde_json::Value;
+
+use crate::program::{combine_paths, directory_path, normalize_path};
+
+const TS: u8 = 1;
+const JS: u8 = 2;
+const DTS: u8 = 4;
+const JSON: u8 = 8;
+
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    pub file_name: String,
+    /// With its dot, as the file name ends.
+    pub extension: String,
+    /// The specifier was written with the TypeScript extension the file has.
+    pub using_ts_extension: bool,
+}
+
+impl Resolved {
+    pub fn is_external_library(&self) -> bool {
+        self.file_name.contains("/node_modules/")
+    }
+
+    pub fn is_ts_or_json(&self) -> bool {
+        matches!(self.extension.as_str(), ".ts" | ".tsx" | ".d.ts" | ".mts" | ".d.mts" | ".cts" | ".d.cts" | ".json") || self.extension.starts_with(".d.")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Classic,
+    Node10,
+    /// node16 and nodenext.
+    Node16,
+    Bundler,
+}
+
+pub struct Resolver<'a> {
+    pub exists: &'a dyn Fn(&str) -> bool,
+    pub read: &'a dyn Fn(&str) -> Option<String>,
+    pub kind: Kind,
+    pub resolve_json: bool,
+    /// The specifier is resolved as an ECMAScript module's import is.
+    pub esm: bool,
+}
+
+pub fn is_relative(name: &str) -> bool {
+    name.starts_with("./") || name.starts_with("../") || name == "." || name == ".." || name.starts_with('/') || name.contains("://") || name.as_bytes().get(1) == Some(&b':')
+}
+
+const KNOWN: [&str; 12] = [".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx", ".json"];
+
+fn extension_of(path: &str) -> Option<&str> {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    KNOWN
+        .iter()
+        .find(|e| base.len() > e.len() && base.ends_with(*e))
+        .map(|e| &path[path.len() - e.len()..])
+        .or_else(|| base.rfind('.').map(|i| &path[path.len() - (base.len() - i)..]))
+}
+
+fn mangle(name: &str) -> String {
+    match name.strip_prefix('@') {
+        Some(scoped) => scoped.replacen('/', "__", 1),
+        None => name.to_string(),
+    }
+}
+
+impl Resolver<'_> {
+    pub fn resolve(&self, name: &str, containing_file: &str) -> Option<Resolved> {
+        let directory = directory_path(containing_file).to_string();
+        let secondary = if self.resolve_json { JS | JSON } else { JS };
+        [TS | DTS, secondary].into_iter().find_map(|extensions| match self.kind {
+            Kind::Classic => self.classic(extensions, name, &directory),
+            _ => self.node(extensions, name, &directory),
+        })
+    }
+
+    fn classic(&self, extensions: u8, name: &str, directory: &str) -> Option<Resolved> {
+        if is_relative(name) {
+            return self.file(extensions, &normalize_path(&combine_paths(directory, name)));
+        }
+        let mut current = directory.to_string();
+        loop {
+            if let Some(found) = self.file(extensions, &normalize_path(&combine_paths(&current, name))) {
+                return Some(found);
+            }
+            let parent = directory_path(&current).to_string();
+            if parent == current || parent.is_empty() {
+                break;
+            }
+            current = parent;
+        }
+        if extensions & (TS | DTS) != 0 {
+            let mut current = directory.to_string();
+            loop {
+                let types = combine_paths(&current, "node_modules/@types");
+                if let Some(found) = self.in_node_modules(DTS, &mangle(name), &types) {
+                    return Some(found);
+                }
+                let parent = directory_path(&current).to_string();
+                if parent == current || parent.is_empty() {
+                    break;
+                }
+                current = parent;
+            }
+        }
+        None
+    }
+
+    fn node(&self, extensions: u8, name: &str, directory: &str) -> Option<Resolved> {
+        if is_relative(name) {
+            let mut candidate = normalize_path(&combine_paths(directory, name));
+            let trailing = name.ends_with('/') || name == "." || name == ".." || name.ends_with("/.") || name.ends_with("/..");
+            if trailing {
+                candidate = candidate.trim_end_matches('/').to_string();
+            } else if let Some(found) = self.file(extensions, &candidate) {
+                return Some(found);
+            }
+            return self.directory(extensions, &candidate, self.package_json(&candidate).as_ref());
+        }
+        if name.contains(':') {
+            return None;
+        }
+        let mut current = directory.to_string();
+        loop {
+            if current.rsplit('/').next() != Some("node_modules") {
+                let folder = combine_paths(&current, "node_modules");
+                if let Some(found) = self.in_node_modules(extensions, name, &folder) {
+                    return Some(found);
+                }
+                if extensions & DTS != 0 {
+                    let types = combine_paths(&folder, "@types");
+                    if let Some(found) = self.in_node_modules(DTS, &mangle(name), &types) {
+                        return Some(found);
+                    }
+                }
+            }
+            let parent = directory_path(&current).to_string();
+            if parent == current || parent.is_empty() {
+                return None;
+            }
+            current = parent;
+        }
+    }
+
+    /// `loadModuleFromFile`
+    fn file(&self, extensions: u8, candidate: &str) -> Option<Resolved> {
+        if let Some(written) = extension_of(candidate) {
+            let stem = &candidate[..candidate.len() - written.len()];
+            if let Some(found) = self.adding(extensions, stem, written) {
+                return Some(found);
+            }
+        }
+        // ECMAScript imports in Node need their extension.
+        if self.kind == Kind::Node16 && self.esm {
+            return None;
+        }
+        self.adding(extensions, candidate, "")
+    }
+
+    /// `tryAddingExtensions`
+    fn adding(&self, extensions: u8, stem: &str, written: &str) -> Option<Resolved> {
+        let attempt = |wanted: u8, extension: &str, using: &[&str]| -> Option<Resolved> {
+            if extensions & wanted == 0 {
+                return None;
+            }
+            let file_name = format!("{stem}{extension}");
+            (self.exists)(&file_name).then(|| Resolved { file_name, extension: extension.to_string(), using_ts_extension: using.contains(&written) })
+        };
+        match written {
+            ".mjs" | ".mts" | ".d.mts" => attempt(TS, ".mts", &[".mts", ".d.mts"]).or_else(|| attempt(DTS, ".d.mts", &[".mts", ".d.mts"])).or_else(|| attempt(JS, ".mjs", &[])),
+            ".cjs" | ".cts" | ".d.cts" => attempt(TS, ".cts", &[".cts", ".d.cts"]).or_else(|| attempt(DTS, ".d.cts", &[".cts", ".d.cts"])).or_else(|| attempt(JS, ".cjs", &[])),
+            ".json" => attempt(DTS, ".d.json.ts", &[]).or_else(|| attempt(JSON, ".json", &[])),
+            ".tsx" | ".jsx" => attempt(TS, ".tsx", &[".tsx"])
+                .or_else(|| attempt(TS, ".ts", &[".tsx"]))
+                .or_else(|| attempt(DTS, ".d.ts", &[".tsx"]))
+                .or_else(|| attempt(JS, ".jsx", &[]))
+                .or_else(|| attempt(JS, ".js", &[])),
+            ".ts" | ".d.ts" | ".js" | "" => attempt(TS, ".ts", &[".ts", ".d.ts"])
+                .or_else(|| attempt(TS, ".tsx", &[]))
+                .or_else(|| attempt(DTS, ".d.ts", &[".ts", ".d.ts"]))
+                .or_else(|| attempt(JS, ".js", &[]))
+                .or_else(|| attempt(JS, ".jsx", &[])),
+            other => {
+                if extensions & DTS == 0 {
+                    return None;
+                }
+                let file_name = format!("{stem}.d{other}.ts");
+                (self.exists)(&file_name).then(|| Resolved { file_name, extension: format!(".d{other}.ts"), using_ts_extension: false })
+            }
+        }
+    }
+
+    fn package_json(&self, directory: &str) -> Option<Value> {
+        let text = (self.read)(&combine_paths(directory, "package.json"))?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// A file a `package.json` field names, taken only as it is written.
+    fn exact(&self, extensions: u8, path: &str) -> Option<Resolved> {
+        let extension = extension_of(path)?;
+        let wanted = match extension {
+            ".ts" | ".tsx" | ".mts" | ".cts" => TS,
+            ".d.ts" | ".d.mts" | ".d.cts" => DTS,
+            ".js" | ".jsx" | ".mjs" | ".cjs" => JS,
+            ".json" => JSON,
+            _ => return None,
+        };
+        (extensions & wanted != 0 && (self.exists)(path))
+            .then(|| Resolved { file_name: path.to_string(), extension: extension.to_string(), using_ts_extension: false })
+    }
+
+    /// `loadNodeModuleFromDirectoryWorker`
+    fn directory(&self, extensions: u8, candidate: &str, package: Option<&Value>) -> Option<Resolved> {
+        let field = |name: &str| package.and_then(|p| p.get(name)).and_then(Value::as_str).filter(|v| !v.is_empty());
+        let mut named = None;
+        if extensions & DTS != 0 {
+            named = field("typings").or_else(|| field("types"));
+        }
+        if named.is_none() && extensions & (TS | JS | DTS) != 0 {
+            named = field("main");
+        }
+        if let Some(named) = named {
+            let path = normalize_path(&combine_paths(candidate, named));
+            let expanded = if extensions == DTS { TS | DTS } else { extensions };
+            let found = self.exact(extensions, &path).or_else(|| self.file(expanded, &path)).or_else(|| self.file(expanded, &combine_paths(&path, "index")));
+            if found.is_some() {
+                return found;
+            }
+        }
+        if self.kind == Kind::Node16 && self.esm {
+            return None;
+        }
+        self.file(extensions, &combine_paths(candidate, "index"))
+    }
+
+    /// `loadModuleFromSpecificNodeModulesDirectory`
+    fn in_node_modules(&self, extensions: u8, name: &str, folder: &str) -> Option<Resolved> {
+        let candidate = normalize_path(&combine_paths(folder, name));
+        let mut parts = name.splitn(if name.starts_with('@') { 3 } else { 2 }, '/');
+        let mut package = parts.next().unwrap_or_default().to_string();
+        if name.starts_with('@') {
+            if let Some(second) = parts.next() {
+                package = format!("{package}/{second}");
+            }
+        }
+        let rest = name.strip_prefix(package.as_str()).unwrap_or_default().trim_start_matches('/');
+        let package_directory = combine_paths(folder, &package);
+        let root = self.package_json(&package_directory);
+        let exports = matches!(self.kind, Kind::Node16 | Kind::Bundler);
+        if let Some(map) = root.as_ref().filter(|_| exports).and_then(|p| p.get("exports")).filter(|v| !v.is_null()) {
+            let subpath = if rest.is_empty() { ".".to_string() } else { format!("./{rest}") };
+            return self.exported(extensions, &package_directory, map, &subpath);
+        }
+        if !rest.is_empty() {
+            if let Some(found) = self.file(extensions, &candidate) {
+                return Some(found);
+            }
+            return self.directory(extensions, &candidate, self.package_json(&candidate).as_ref());
+        }
+        self.file(extensions, &candidate).or_else(|| self.directory(extensions, &candidate, root.as_ref()))
+    }
+
+    /// `loadModuleFromExports`
+    fn exported(&self, extensions: u8, package: &str, exports: &Value, subpath: &str) -> Option<Resolved> {
+        let by_path = exports.as_object().is_some_and(|map| map.keys().any(|k| k.starts_with('.')));
+        if !by_path {
+            return if subpath == "." { self.target(extensions, package, exports, "") } else { None };
+        }
+        let map = exports.as_object()?;
+        if let Some(target) = map.get(subpath).filter(|_| !subpath.contains('*')) {
+            return self.target(extensions, package, target, "");
+        }
+        let mut best: Option<(&str, &str)> = None;
+        for key in map.keys() {
+            let Some((head, tail)) = key.split_once('*') else { continue };
+            if subpath.len() >= head.len() + tail.len() && subpath.starts_with(head) && subpath.ends_with(tail) && best.is_none_or(|(k, _)| head.len() > k.find('*').unwrap_or(0)) {
+                best = Some((key, &subpath[head.len()..subpath.len() - tail.len()]));
+            }
+        }
+        let (key, matched) = best?;
+        self.target(extensions, package, map.get(key)?, matched)
+    }
+
+    fn target(&self, extensions: u8, package: &str, target: &Value, matched: &str) -> Option<Resolved> {
+        match target {
+            Value::String(written) => {
+                let path = normalize_path(&combine_paths(package, &written.replace('*', matched)));
+                // A declaration or source file beside the script stands for it.
+                match extension_of(&path) {
+                    Some(extension @ (".js" | ".jsx" | ".mjs" | ".cjs")) if extensions & (TS | DTS) != 0 => {
+                        self.adding(extensions & (TS | DTS), &path[..path.len() - extension.len()], extension)
+                    }
+                    _ => self.exact(extensions, &path),
+                }
+            }
+            Value::Object(conditions) => conditions.iter().find_map(|(condition, value)| {
+                let mode = if self.esm || self.kind == Kind::Bundler { "import" } else { "require" };
+                let applies = condition == "default" || condition == mode || condition == "types" || (self.kind == Kind::Node16 && condition == "node");
+                applies.then(|| self.target(extensions, package, value, matched)).flatten()
+            }),
+            Value::Array(targets) => targets.iter().find_map(|t| self.target(extensions, package, t, matched)),
+            _ => None,
+        }
+    }
+}

@@ -1495,11 +1495,14 @@ divergences.
     checker, suggestion diagnostics, quick info, definition, signature
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
-    compiler; cases that match, by `--feature`: diagnostics,
-    suggestions and locations 192 each, files and globals 27 each,
-    quickinfo and definition 196 each, signaturehelp 193, completions
-    205, references, rename and highlights 210 each, inlayhints 201,
-    corpus 782.
+    compiler; cases that match, by `--feature`: diagnostics 234 of
+    235, suggestions 235 of 235, locations 231 of 235, files and
+    globals 27 of 27, quickinfo 233 of 239, definition 237 of 238
+    (1 skipped), signaturehelp 235 of 236, references 248 of 253,
+    rename 250 of 253, highlights 249 of 253, inlayhints 244 of 244,
+    corpus 782 of 782. Every case that differs is one of the cases
+    in `ts-check-gaps.cjs`, added to reach checker paths that had
+    reported themselves unported.
     Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
     Monaco's worker methods from two modules: `rustaco-ts-wasm-syntax`
     (607KB, 200KB gzipped) loads with the worker, and
@@ -1546,10 +1549,17 @@ divergences.
     missing JSX attributes.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 250 of 250
-    cases, and all 779 broken-code cases with
+    `ts-check-run.cjs --feature=codefixes` compares those: 302 of 313
+    cases (2 skipped), and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
-    often it offered them.
+    often it offered them. The cases that differ are new: ones for
+    fixes not yet ported and ones from `ts-check-gaps.cjs`.
+    Module resolution (`resolution.rs`: classic, node10, node16 and
+    bundler, with `package.json` exports) and the module, JavaScript
+    and JSDoc rules that had stopped the checker are ported. 40 other
+    places still report themselves unported and stop on the code that
+    reaches them. Known differences: inference through a generic
+    function returned by a generic function, and the gap cases above.
     Gaps: the other quick fixes (missing members
     declared in another file, merging inferred JSDoc tags into an
     existing comment, adding imports for inferred types, and the rest of the 72 registrations; of auto-import,
@@ -1557,9 +1567,8 @@ divergences.
     specifiers are not ported, and `verbatimModuleSyntax` has no
     multi-file oracle case); emit (`getEmitOutput` returns
     none; transforms and printer are about 34,000 lines); compiler
-    option diagnostics return none; module-name completions through
-    `paths`/`baseUrl`; a few checker paths report themselves
-    unported and are reached by no case. Where TypeScript overflows its
+    option diagnostics return none; module resolution and
+    module-name completions through `paths`/`baseUrl`. Where TypeScript overflows its
     stack (`typeof` an unexported generic reused across modules) the
     port prints the type structurally. The pinned file stays until the
     gaps close.

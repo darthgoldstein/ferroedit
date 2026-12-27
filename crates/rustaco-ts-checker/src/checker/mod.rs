@@ -194,6 +194,12 @@ pub struct Checker<'p> {
     pub(crate) intersection_types: HashMap<String, TypeId>,
     pub(crate) subtype_reductions: HashMap<String, Vec<TypeId>>,
     pub(crate) promised_types: HashMap<TypeId, TypeId>,
+    /// The types a module with `export =` has to an `import` that takes it as its default.
+    pub(crate) synthetic_default_types: HashMap<TypeId, TypeId>,
+    /// For each module, the names it has only through `export type *`, and that declaration.
+    pub(crate) type_only_export_stars: HashMap<SymbolId, HashMap<Atom, Node>>,
+    /// The types a JSON module has to an `import()` that can only take its default.
+    pub(crate) default_only_types: HashMap<TypeId, TypeId>,
     pub(crate) enum_literal_types: HashMap<(SymbolId, bool, u64), TypeId>,
     /// Computed enum type to its (fresh, regular) pair.
     pub(crate) computed_enum_types: HashMap<TypeId, (TypeId, TypeId)>,
@@ -471,6 +477,9 @@ impl<'p> Checker<'p> {
             potentially_unused: HashMap::default(),
             potential_weak_map_set_collisions: Vec::new(),
             potential_reflect_collisions: Vec::new(),
+            synthetic_default_types: Default::default(),
+            type_only_export_stars: Default::default(),
+            default_only_types: Default::default(),
             diagnostics: Vec::new(),
         };
         checker.load_symbols();

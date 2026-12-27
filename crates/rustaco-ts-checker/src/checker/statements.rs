@@ -553,12 +553,14 @@ impl<'p> Checker<'p> {
                         self.error(await_modifier, d::for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module, &[]);
                     }
                     let module_kind = self.program.options.emit_module_kind();
-                    if (100..=199).contains(&module_kind) && module_kind != 99 {
-                        self.unported("top level for await under Node module kinds");
-                    }
-                    let allowed = matches!(module_kind, 7 | 99 | 200 | 4) && self.program.options.emit_script_target() >= 4;
-                    if !allowed {
-                        self.error(await_modifier, d::Top_level_for_await_loops_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher, &[]);
+                    let node_kind = matches!(module_kind, 100..=102 | 199);
+                    if node_kind && self.program.files[node.file as usize].implied_format == 1 {
+                        self.error(await_modifier, d::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level, &[]);
+                    } else {
+                        let allowed = (matches!(module_kind, 7 | 99 | 200 | 4) || node_kind) && self.program.options.emit_script_target() >= 4;
+                        if !allowed {
+                            self.error(await_modifier, d::Top_level_for_await_loops_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher, &[]);
+                        }
                     }
                 }
             } else if !self.has_parse_diagnostics(node.file) {

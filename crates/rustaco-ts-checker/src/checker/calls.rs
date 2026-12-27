@@ -405,7 +405,7 @@ impl<'p> Checker<'p> {
             if !self.program.options.no_implicit_any() {
                 let declaration = self.signatures[signature as usize].declaration;
                 let void = self.intrinsics.void;
-                if declaration.is_some() && self.get_return_type_of_signature(signature) != void {
+                if declaration.is_some() && !self.is_js_constructor(declaration) && self.get_return_type_of_signature(signature) != void {
                     self.error(node, d::Only_a_void_function_can_be_called_with_the_new_keyword, &[]);
                 }
                 if self.get_this_type_of_signature(signature) == Some(void) {
@@ -1057,10 +1057,7 @@ impl<'p> Checker<'p> {
                 Arg::Node(_) => Node::NONE,
             });
         }
-        if names.iter().any(|n| n.is_none()) {
-            if names.iter().any(|n| n.is_some()) {
-                self.unported("partly labelled spread arguments");
-            }
+        if names.iter().all(|n| n.is_none()) {
             names.clear();
         }
         let readonly = const_context && !self.some_type(rest, |c, t| c.is_mutable_array_like_type(t));

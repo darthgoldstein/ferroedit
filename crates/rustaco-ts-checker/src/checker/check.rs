@@ -840,7 +840,13 @@ impl<'p> Checker<'p> {
             return;
         }
         let symbol = self.get_symbol_of_declaration(node);
-        if self.symbol(symbol).flags & sf::ALIAS != 0 && self.is_variable_declaration_initialized_to_require(node) {
+        if self.symbol(symbol).flags & sf::ALIAS != 0
+            && (self.is_variable_declaration_initialized_to_bare_require(node)
+                || self.kind(node) == k::BINDING_ELEMENT && {
+                    let declaration = self.parent(self.parent(node));
+                    self.is_variable_declaration_initialized_to_bare_require(declaration)
+                })
+        {
             self.check_alias_symbol(node);
             return;
         }
@@ -940,14 +946,6 @@ impl<'p> Checker<'p> {
             }
         }
         initializer
-    }
-
-    fn is_variable_declaration_initialized_to_require(&self, node: Node) -> bool {
-        if self.kind(node) != k::VARIABLE_DECLARATION || !self.is_in_js_file(node) {
-            return false;
-        }
-        let initializer = self.initializer(node);
-        initializer.is_some() && self.is_require_call(initializer, true)
     }
 
     pub(crate) fn error_next_variable_or_property_declaration_must_have_same_type(

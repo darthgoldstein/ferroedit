@@ -153,6 +153,10 @@ impl<'p> Checker<'p> {
                     let constructors = self.get_instantiated_constructors_for_type_arguments(static_base_type, &arguments, base_type_node);
                     let mut differs = false;
                     for signature in constructors {
+                        let declaration = self.signatures[signature as usize].declaration;
+                        if declaration.is_some() && self.is_js_constructor(declaration) {
+                            continue;
+                        }
                         let returned = self.get_return_type_of_signature(signature);
                         if !self.is_type_identical_to(returned, base_type) {
                             differs = true;
@@ -626,10 +630,12 @@ impl<'p> Checker<'p> {
         let ambient = self.node_flags(node) & node_flags::AMBIENT != 0;
         let value = self.symbol(declared).value_declaration;
         if has_override && value.is_some() && self.has_dynamic_member_name(value) {
-            if is_js {
-                self.unported("JSDoc override tags");
-            }
-            self.error(member, d::This_member_cannot_have_an_override_modifier_because_its_name_is_dynamic, &[]);
+            let message = if is_js {
+                d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_name_is_dynamic
+            } else {
+                d::This_member_cannot_have_an_override_modifier_because_its_name_is_dynamic
+            };
+            self.error(member, message, &[]);
             return;
         }
         let no_implicit_override = self.program.options.no_implicit_override;
@@ -641,17 +647,24 @@ impl<'p> Checker<'p> {
             let base_property = self.get_property_of_type(base_type, name);
             let base_class_name = self.type_to_string(base_with_this);
             if property != 0 && base_property == 0 && has_override {
-                if is_js {
-                    self.unported("JSDoc override tags");
-                }
                 let text = self.symbol_name(declared);
                 let candidates = self.get_properties_of_type(base_type).to_vec();
                 let suggestion = self.get_spelling_suggestion_for_name(&text, &candidates, sf::CLASS_MEMBER);
                 if suggestion != 0 {
                     let suggested = self.symbol_to_string(suggestion);
-                    self.error(member, d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1, &[&base_class_name, &suggested]);
+                    let message = if is_js {
+                        d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1
+                    } else {
+                        d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1
+                    };
+                    self.error(member, message, &[&base_class_name, &suggested]);
                 } else {
-                    self.error(member, d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0, &[&base_class_name]);
+                    let message = if is_js {
+                        d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0
+                    } else {
+                        d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0
+                    };
+                    self.error(member, message, &[&base_class_name]);
                 }
             } else if property != 0 && base_property != 0 && !self.symbol(base_property).declarations.is_empty() && no_implicit_override && !ambient {
                 let declarations = self.symbol(base_property).declarations.clone();
@@ -660,13 +673,11 @@ impl<'p> Checker<'p> {
                     return;
                 }
                 if !base_has_abstract {
-                    if is_js {
-                        self.unported("JSDoc override tags");
-                    }
-                    let message = if is_parameter_property {
-                        d::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0
-                    } else {
-                        d::This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0
+                    let message = match (is_parameter_property, is_js) {
+                        (true, true) => d::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0,
+                        (true, false) => d::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0,
+                        (false, true) => d::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0,
+                        (false, false) => d::This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0,
                     };
                     self.error(member, message, &[&base_class_name]);
                 } else if has_abstract {
@@ -674,11 +685,13 @@ impl<'p> Checker<'p> {
                 }
             }
         } else if has_override {
-            if is_js {
-                self.unported("JSDoc override tags");
-            }
             let class_name = self.type_to_string(t);
-            self.error(member, d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class, &[&class_name]);
+            let message = if is_js {
+                d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_containing_class_0_does_not_extend_another_class
+            } else {
+                d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class
+            };
+            self.error(member, message, &[&class_name]);
         }
     }
 

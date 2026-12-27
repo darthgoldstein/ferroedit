@@ -691,7 +691,11 @@ impl<'p> Checker<'p> {
         if types.is_empty() && !with_no_expression && (of_type_never || may_return_never) {
             return None;
         }
-        if self.program.options.strict_null_checks() && !types.is_empty() && with_no_expression {
+        let constructed = with_no_expression && !types.is_empty() && self.is_js_constructor(func) && {
+            let symbol = self.node_symbol(func);
+            types.iter().any(|&t| self.ty(t).symbol == symbol)
+        };
+        if self.program.options.strict_null_checks() && !types.is_empty() && with_no_expression && !constructed {
             let undefined = self.intrinsics.undefined;
             if !types.contains(&undefined) {
                 types.push(undefined);

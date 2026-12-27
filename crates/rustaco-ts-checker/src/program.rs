@@ -1,6 +1,7 @@
 //! The files of a compilation: which ones there are, in what order, parsed and bound. A port of
 //! the parts of `createProgram` a language service in the browser reaches.
 
+use crate::resolution::{Kind, Resolved, Resolver};
 use rustaco_ts_syntax::hash::HashMap;
 use std::rc::Rc;
 
@@ -68,6 +69,10 @@ pub struct SourceFile {
     pub ambient_module_names: Vec<Vec<u16>>,
     /// The file each specifier in `imports` resolves to.
     pub resolved_imports: HashMap<String, usize>,
+    /// Where each specifier was found, whether or not the file is part of the program.
+    pub resolutions: HashMap<String, Resolved>,
+    /// 99 for an ECMAScript module by Node's rules, 1 for CommonJS, 0 where they say nothing.
+    pub implied_format: u32,
     pub checker_reference_files: Vec<String>,
     /// The errors of the program's steps at this file's reference directives.
     pub reference_errors: Vec<Diagnostic>,
@@ -143,6 +148,39 @@ fn root_length(path: &str) -> usize {
         return if bytes.get(2) == Some(&b'/') { 3 } else { 2 };
     }
     0
+}
+
+/// `getImpliedNodeFormatForEmit`: under Node's module kinds every file has a format; otherwise
+/// only its extension or `package.json` gives one.
+fn implied_format(file_name: &str, node_kinds: bool, read: &dyn Fn(&str) -> Option<String>) -> u32 {
+    if file_name.ends_with(".mts") || file_name.ends_with(".mjs") {
+        return 99;
+    }
+    if file_name.ends_with(".cts") || file_name.ends_with(".cjs") {
+        return 1;
+    }
+    let other = if node_kinds { 1 } else { 0 };
+    let mut current = directory_path(file_name).to_string();
+    loop {
+        if let Some(text) = read(&combine_paths(&current, "package.json")) {
+            let package = serde_json::from_str::<serde_json::Value>(&text).ok();
+            return match package.as_ref().and_then(|p| p.get("type")).and_then(|t| t.as_str()) {
+                Some("module") => 99,
+                Some("commonjs") => 1,
+                _ => other,
+            };
+        }
+        let parent = directory_path(&current).to_string();
+        if parent == current || parent.is_empty() {
+            return other;
+        }
+        current = parent;
+    }
+}
+
+/// Whether Node would read a file as an ECMAScript module.
+fn is_esm_file(file_name: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
+    implied_format(file_name, true, read) == 99
 }
 
 pub fn normalize_path(path: &str) -> String {
@@ -412,26 +450,37 @@ impl Builder<'_> {
             }
         }
         let mut resolved_imports = HashMap::default();
+        let mut resolutions = HashMap::default();
         for (i, name) in module_names.iter().enumerate() {
             let Some(resolved) = self.resolve_module(name, file_name) else { continue };
-            let lower = resolved.to_ascii_lowercase();
-            let is_js_target = JS_EXTENSIONS.iter().any(|e| lower.ends_with(e));
+            let is_js_target = matches!(resolved.extension.as_str(), ".js" | ".jsx" | ".mjs" | ".cjs");
+            let needs_jsx = matches!(resolved.extension.as_str(), ".tsx" | ".jsx") && self.options.jsx.is_none();
+            // A script from a package is not read, nor one the options do not take.
             let should_add = !self.options.no_resolve
-                && !(is_js_target && !self.options.allow_js())
+                && !needs_jsx
+                && !(is_js_target && (resolved.is_external_library() || !self.options.allow_js() && self.options.no_implicit_any()))
+                && !(resolved.extension == ".json" && self.options.resolve_json_module != Some(true))
                 && (is_js || !in_jsdoc[i]);
             let target = if should_add {
-                self.find_source_file(&resolved, false, false)
+                self.find_source_file(&resolved.file_name, false, false)
             } else {
-                self.by_name.get(&resolved).copied().flatten()
+                self.by_name.get(&resolved.file_name).copied().flatten()
             };
+            let specifier = String::from_utf16_lossy(name);
             if let Some(target) = target {
-                resolved_imports.insert(String::from_utf16_lossy(name), target);
+                resolved_imports.insert(specifier.clone(), target);
             }
+            resolutions.insert(specifier, resolved);
         }
 
         let mut file = file;
         file.is_default_lib = is_default_lib;
         file.resolved_imports = resolved_imports;
+        file.resolutions = resolutions;
+        file.implied_format = {
+            let read = |t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text));
+            implied_format(file_name, matches!(self.options.emit_module_kind(), 100..=199), &read)
+        };
         file.checker_reference_files = checker_refs;
         file.reference_errors = reference_errors;
         self.files[index] = Some(file);
@@ -443,70 +492,25 @@ impl Builder<'_> {
         Some(index)
     }
 
-    /// Classic module resolution, the one a browser's host gets by default.
-    fn resolve_module(&mut self, name: &[u16], containing_file: &str) -> Option<String> {
+    /// Resolves an import as the language service does for a host that resolves nothing itself.
+    fn resolve_module(&self, name: &[u16], containing_file: &str) -> Option<Resolved> {
         let name = String::from_utf16_lossy(name);
-        let directory = directory_path(containing_file).to_string();
-        let try_file = |builder: &Self, candidate: &str| -> Option<String> {
-            let lower = candidate.to_ascii_lowercase();
-            let mut tries: Vec<String> = Vec::new();
-            // A specifier with a JavaScript extension names the TypeScript file it came from.
-            for (js, replacements) in [(".js", &[".ts", ".tsx", ".d.ts"][..]), (".jsx", &[".tsx", ".d.ts"]), (".mjs", &[".mts", ".d.mts"]), (".cjs", &[".cts", ".d.cts"])] {
-                if lower.ends_with(js) {
-                    let stem = &candidate[..candidate.len() - js.len()];
-                    tries.extend(replacements.iter().map(|r| format!("{stem}{r}")));
-                    if builder.options.allow_js() {
-                        tries.push(candidate.to_string());
-                    }
-                }
-            }
-            for ts in [".d.ts", ".ts", ".tsx"] {
-                if lower.ends_with(ts) {
-                    tries.push(candidate.to_string());
-                    break;
-                }
-            }
-            tries.extend(TS_EXTENSIONS.iter().map(|e| format!("{candidate}{e}")));
-            if builder.options.allow_js() {
-                tries.extend(JS_EXTENSIONS.iter().map(|e| format!("{candidate}{e}")));
-            }
-            tries.into_iter().find(|t| builder.by_name.get(t).map_or_else(|| builder.host.read(t).is_some(), |f| f.is_some()))
+        let exists = |t: &str| self.by_name.get(t).map_or_else(|| self.host.read(t).is_some(), |f| f.is_some());
+        let read = |t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text));
+        let kind = match self.options.emit_module_resolution_kind() {
+            1 => Kind::Classic,
+            2 => Kind::Node10,
+            3 | 99 => Kind::Node16,
+            _ => Kind::Bundler,
         };
-        if is_external_module_name_relative(&name.encode_utf16().collect::<Vec<_>>()) {
-            let candidate = normalize_path(&combine_paths(&directory, &name));
-            return try_file(self, &candidate);
-        }
-        let mut current = directory.clone();
-        loop {
-            let candidate = normalize_path(&combine_paths(&current, &name));
-            if let Some(found) = try_file(self, &candidate) {
-                return Some(found);
-            }
-            let parent = directory_path(&current).to_string();
-            if parent == current || parent.is_empty() {
-                break;
-            }
-            current = parent;
-        }
-        // `@types` in the `node_modules` of an ancestor.
-        let mangled = match name.strip_prefix('@') {
-            Some(scoped) => scoped.replacen('/', "__", 1),
-            None => name.clone(),
+        // The format of the importing file decides how Node reads its imports.
+        let esm = match kind {
+            Kind::Bundler => true,
+            Kind::Node16 => is_esm_file(containing_file, &read),
+            _ => false,
         };
-        let mut current = directory;
-        loop {
-            for candidate in [format!("node_modules/@types/{mangled}"), format!("node_modules/@types/{mangled}/index")] {
-                let candidate = normalize_path(&combine_paths(&current, &candidate));
-                if let Some(found) = try_file(self, &candidate) {
-                    return Some(found);
-                }
-            }
-            let parent = directory_path(&current).to_string();
-            if parent == current || parent.is_empty() {
-                return None;
-            }
-            current = parent;
-        }
+        let resolver = Resolver { exists: &exists, read: &read, kind, resolve_json: self.options.resolve_json_module == Some(true), esm };
+        resolver.resolve(&name, containing_file)
     }
 
     fn load(&mut self, file_name: &str, text: Vec<u16>) -> SourceFile {
@@ -535,6 +539,8 @@ impl Builder<'_> {
             module_augmentations,
             ambient_module_names,
             resolved_imports: HashMap::default(),
+            resolutions: HashMap::default(),
+            implied_format: 0,
             checker_reference_files: Vec::new(),
             synthetic_references,
             reference_errors: Vec::new(),

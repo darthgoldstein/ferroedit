@@ -2139,7 +2139,28 @@ impl<'p> Checker<'p> {
                 }
             }
             if source_flags & tf::CONDITIONAL != 0 {
-                self.unported("identity of conditional types");
+                let distributive = |c: &super::data::ConditionalType| c.root.as_ref().is_some_and(|root| root.is_distributive);
+                if distributive(self.conditional(source)) == distributive(self.conditional(target)) {
+                    let (a, b) = (self.conditional(source).check_type, self.conditional(target).check_type);
+                    result = self.is_related_to(r, a, b, RECURSION_BOTH, false, None, 0);
+                    if result != FALSE {
+                        let (a, b) = (self.conditional(source).extends_type, self.conditional(target).extends_type);
+                        result &= self.is_related_to(r, a, b, RECURSION_BOTH, false, None, 0);
+                    }
+                    if result != FALSE {
+                        let a = self.get_true_type_from_conditional_type(source);
+                        let b = self.get_true_type_from_conditional_type(target);
+                        result &= self.is_related_to(r, a, b, RECURSION_BOTH, false, None, 0);
+                    }
+                    if result != FALSE {
+                        let a = self.get_false_type_from_conditional_type(source);
+                        let b = self.get_false_type_from_conditional_type(target);
+                        result &= self.is_related_to(r, a, b, RECURSION_BOTH, false, None, 0);
+                    }
+                    if result != FALSE {
+                        return result;
+                    }
+                }
             }
             if let TypeData::Substitution { base_type, constraint } = self.ty(source).data {
                 if let TypeData::Substitution { base_type: b, constraint: c } = self.ty(target).data {
@@ -3613,6 +3634,20 @@ impl<'p> Checker<'p> {
     /// incompatibility reporter describes; `mark_unreliable` is whether rest types report
     /// unreliable variance.
     #[allow(clippy::too_many_arguments)]
+    /// The return type two signatures are compared by: a JavaScript constructor's is its instance.
+    fn compared_return_type(&mut self, signature: SignatureId) -> TypeId {
+        if self.is_resolving_return_type_of_signature(signature) {
+            return self.intrinsics.any;
+        }
+        let declaration = self.signatures[signature as usize].declaration;
+        if declaration.is_some() && self.is_js_constructor(declaration) {
+            let symbol = self.node_symbol(declaration);
+            let merged = self.get_merged_symbol(symbol);
+            return self.get_declared_type_of_class_or_interface(merged);
+        }
+        self.get_return_type_of_signature(signature)
+    }
+
     fn compare_signatures_related(
         &mut self,
         source: SignatureId,
@@ -3786,23 +3821,11 @@ impl<'p> Checker<'p> {
             result &= related;
         }
         if check_mode & scm::IGNORE_RETURN_TYPES == 0 {
-            let target_return = if self.is_resolving_return_type_of_signature(target) {
-                self.intrinsics.any
-            } else {
-                let declaration = self.signatures[target as usize].declaration;
-                if declaration.is_some() && self.is_js_constructor(declaration) {
-                    self.unported("JS constructor return type");
-                }
-                self.get_return_type_of_signature(target)
-            };
+            let target_return = self.compared_return_type(target);
             if target_return == self.intrinsics.void || target_return == self.intrinsics.any {
                 return result;
             }
-            let source_return = if self.is_resolving_return_type_of_signature(source) {
-                self.intrinsics.any
-            } else {
-                self.get_return_type_of_signature(source)
-            };
+            let source_return = self.compared_return_type(source);
             if let Some(target_predicate) = self.get_type_predicate_of_signature(target) {
                 if let Some(source_predicate) = self.get_type_predicate_of_signature(source) {
                     result &= self.compare_type_predicate_related_to(

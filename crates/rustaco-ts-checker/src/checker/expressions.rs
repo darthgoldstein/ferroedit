@@ -54,7 +54,7 @@ impl<'p> Checker<'p> {
         self.object_flags(t) & of::ANONYMOUS != 0 && symbol != 0 && self.symbol(symbol).flags & sf::CONST_ENUM != 0
     }
 
-    fn check_const_enum_access(&mut self, node: Node, _t: TypeId) {
+    fn check_const_enum_access(&mut self, node: Node, t: TypeId) {
         let parent = self.parent(node);
         let kind = self.kind(node);
         let ok = self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION && self.expression(parent) == node
@@ -69,8 +69,20 @@ impl<'p> Checker<'p> {
                 &[],
             );
         }
-        if self.program.options.isolated_modules || self.program.options.verbatim_module_syntax {
-            self.unported("const enum access under isolatedModules");
+        let options = &self.program.options;
+        let (isolated, verbatim) = (options.isolated_modules, options.verbatim_module_syntax);
+        let type_name = verbatim && ok && {
+            let first = self.get_first_identifier(node);
+            let name = self.text(first);
+            self.resolve_name(node, name, sf::ALIAS, None, false, true) == 0
+        };
+        if isolated || type_name {
+            let symbol = self.ty(t).symbol;
+            let declaration = self.symbol(symbol).value_declaration;
+            if declaration.is_some() && self.node_flags(declaration) & node_flags::AMBIENT != 0 && !self.is_valid_type_only_alias_use_site(node) {
+                let flag = utf16(if verbatim { "verbatimModuleSyntax" } else { "isolatedModules" });
+                self.error(node, d::Cannot_access_ambient_const_enums_when_0_is_enabled, &[&flag]);
+            }
         }
     }
 
@@ -1321,10 +1333,11 @@ impl<'p> Checker<'p> {
                     assume_uninitialized = true;
                 }
             }
-        } else if self.strict_null_checks() && declaration.is_some() && self.kind(declaration) == k::PROPERTY_ACCESS_EXPRESSION {
-            if self.is_in_js_file(declaration) {
-                self.unported("expando property initialization in JavaScript");
-            }
+        } else if self.strict_null_checks() && declaration.is_some() && self.kind(declaration) == k::PROPERTY_ACCESS_EXPRESSION
+            && u::assignment_declaration_property_access_kind(self.tree(declaration), declaration.id) != 0
+            && self.get_control_flow_container(node) == self.get_control_flow_container(declaration)
+        {
+            assume_uninitialized = true;
         }
         let initial = if assume_uninitialized { self.get_optional_type(property_type, false) } else { property_type };
         let flow_type = self.get_flow_type_of_reference(node, property_type, initial, Node::NONE);

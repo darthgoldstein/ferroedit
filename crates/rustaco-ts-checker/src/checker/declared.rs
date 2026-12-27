@@ -601,9 +601,20 @@ impl<'p> Checker<'p> {
             let text = self.type_to_string(base);
             let index = self.error(expression, d::Type_0_is_not_a_constructor_function_type, &[&text]);
             if self.flags(base) & tf::TYPE_PARAMETER != 0 {
-                self.unported("constraint hint for a base type parameter");
+                let mut constructed = self.intrinsics.unknown;
+                if let Some(constraint) = self.get_constraint_from_type_parameter(base) {
+                    if let Some(&signature) = self.get_signatures_of_type(constraint, true).first() {
+                        constructed = self.get_return_type_of_signature(signature);
+                    }
+                }
+                let symbol = self.ty(base).symbol;
+                if let Some(&declaration) = self.symbol(symbol).declarations.first() {
+                    let name = self.symbol_to_string(symbol);
+                    let returned = self.type_to_string(constructed);
+                    let related = self.diagnostic_for_node(declaration, d::Did_you_mean_for_0_to_be_constrained_to_type_new_args_Colon_any_1, &[&name, &returned]);
+                    self.diagnostics[index].related.push(related);
+                }
             }
-            let _ = index;
             return self.set_base_constructor_type(t, self.intrinsics.error);
         }
         self.set_base_constructor_type(t, base)
@@ -1141,6 +1152,12 @@ impl<'p> Checker<'p> {
             let resolved = self.resolve_structured_type_members(t);
             let symbol = self.table_get(resolved.members, name);
             if symbol != 0 {
+                let owner = self.ty(t).symbol;
+                if !include_type_only_members && owner != 0 && self.symbol(owner).flags & sf::VALUE_MODULE != 0
+                    && self.type_only_export_stars.get(&owner).is_some_and(|names| names.contains_key(&name))
+                {
+                    return 0;
+                }
                 let value = if include_type_only_members {
                     let flags = self.symbol(symbol).flags;
                     flags & sf::VALUE != 0 || flags & sf::ALIAS != 0
@@ -1289,8 +1306,13 @@ impl<'p> Checker<'p> {
                 this_parameter = symbol;
             }
         }
-        let class_type = if kind == k::CONSTRUCTOR {
-            let symbol = self.node_symbol(self.parent(declaration));
+        let mut host = declaration;
+        if kind == k::JS_DOC_SIGNATURE {
+            let found = u::effective_js_doc_host(self.tree(declaration), declaration.id);
+            host = if found != 0 { Node { file: declaration.file, id: found } } else { Node::NONE };
+        }
+        let class_type = if host.is_some() && self.kind(host) == k::CONSTRUCTOR {
+            let symbol = self.node_symbol(self.parent(host));
             let merged = self.get_merged_symbol(symbol);
             self.get_declared_type_of_class_or_interface(merged)
         } else {
@@ -1375,8 +1397,17 @@ impl<'p> Checker<'p> {
                 }
             }
             if self.is_in_js_file(declaration) && !self.js_docs(declaration).is_empty() {
-                if !self.js_doc_overload_tags(declaration).is_empty() {
-                    self.unported("@overload signatures");
+                let overloads = self.js_doc_overload_tags(declaration);
+                if !overloads.is_empty() {
+                    for tag in overloads {
+                        let signature = self.child(tag, F::TypeExpression);
+                        if self.child(signature, F::Type).is_none() && self.kind(declaration) != k::CONSTRUCTOR {
+                            let any = self.intrinsics.any;
+                            self.report_implicit_any(signature, any, None);
+                        }
+                        result.push(self.get_signature_from_declaration(signature));
+                    }
+                    continue;
                 }
                 let kind = self.kind(declaration);
                 let object_method = kind == k::METHOD_DECLARATION && self.kind(self.parent(declaration)) == k::OBJECT_LITERAL_EXPRESSION;
@@ -1487,6 +1518,10 @@ impl<'p> Checker<'p> {
 
     pub(crate) fn get_effective_return_type_node(&mut self, node: Node) -> Node {
         let annotation = self.type_node(node);
+        // A JSDoc signature keeps its return type inside its `@returns` tag.
+        if self.kind(node) == k::JS_DOC_SIGNATURE {
+            return if annotation.is_some() { self.tag_type_node(annotation) } else { Node::NONE };
+        }
         if annotation.is_some() {
             return annotation;
         }

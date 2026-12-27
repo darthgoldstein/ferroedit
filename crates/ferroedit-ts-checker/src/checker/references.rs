@@ -1312,7 +1312,9 @@ impl<'p> Checker<'p> {
 
     fn is_js_doc_tag_name(&self, node: Node) -> bool {
         let parent = self.parent(node);
-        parent.is_some() && self.child(parent, F::TagName) == node
+        parent.is_some()
+            && (k::JS_DOC_TAG..=k::JS_DOC_IMPORT_TAG).contains(&self.kind(parent))
+            && self.child(parent, F::TagName) == node
     }
 
     /// `literalIsName`

@@ -3262,10 +3262,8 @@ fn name_table(tree: &ferroedit_ts_syntax::ast::Tree, node: NodeId, add: &mut imp
         let parent = tree.node(child).parent;
         let parent_kind = tree.kind(parent);
         let tag_name = (k::JS_DOC_TAG..=k::JS_DOC_IMPORT_TAG).contains(&parent_kind) && tree.child(parent, F::TagName) == child;
-        let jsx_tag = matches!(parent_kind, k::JSX_OPENING_ELEMENT | k::JSX_CLOSING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT)
-            && tree.child(parent, F::TagName) == child;
         let text = || tree.text(child).to_vec();
-        if kind == k::IDENTIFIER && !tag_name && !jsx_tag && !tree.text(child).is_empty() || kind == k::PRIVATE_IDENTIFIER {
+        if kind == k::IDENTIFIER && !tag_name && !tree.text(child).is_empty() || kind == k::PRIVATE_IDENTIFIER {
             add(text(), tree.node(child).pos as usize);
         } else if matches!(kind, k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL) {
             let literal_is_name = u::is_declaration(tree, parent) && tree.child(parent, F::Name) == child

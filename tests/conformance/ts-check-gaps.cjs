@@ -444,4 +444,5 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   many('invalid-import', { 'eq.d.ts': 'declare function f(): void;\ndeclare namespace f { const a: number; }\nexport = f;\n', 'cls.d.ts': 'declare class C {}\ndeclare namespace C {}\nexport = C;\n', 'main.ts': "import * as f from './eq';\nimport * as C from './cls';\nimport g = require('./eq');\nf();\nnew C();\ndeclare function take(cb: () => void): void;\ntake(f);\nconst h: () => void = f;\n" }, { strict: true, module: 1, esModuleInterop: true }),
   many('invalid-import-bare', { 'eq.d.ts': 'declare function f(): void;\ndeclare namespace f { const a: number; }\nexport = f;\n', 'main.ts': "import * as f from \"./eq\"\nf()\n" }, { strict: true, module: 99, esModuleInterop: true, moduleResolution: 2 }),
   one('export-equals-scope', `declare const x: number;\nexport = x;\n\n`),
+  one('jsx-names-js', `function Box() { return <section><custom-tag data-x="1" /><Box.Inner></Box.Inner></section>; }\nBox;\n\n`, { allowJs: true, checkJs: true, jsx: 1 }, 'a.jsx'),
 ];

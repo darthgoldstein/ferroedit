@@ -65,6 +65,7 @@ mod location;
 mod doc_comments;
 pub mod definition;
 pub mod code_fixes;
+mod conversion_fixes;
 mod class_fixes;
 mod import_fixes;
 mod infer_fixes;

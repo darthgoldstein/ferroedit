@@ -1541,9 +1541,11 @@ divergences.
     (`checker/class_fixes.rs`; overloaded methods are not ported), missing
     parameters and annotating from JSDoc (`checker/param_fixes.rs`; a
     function declared in another file and JSDoc type literals are not
-    ported). Text the printer writes is formatted
+    ported), `require` to `import`, a JSDoc typedef to a type and
+    `undefined` on an optional property (`checker/conversion_fixes.rs`).
+    Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 240 of 240
+    `ts-check-run.cjs --feature=codefixes` compares those: 246 of 246
     cases, and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them.

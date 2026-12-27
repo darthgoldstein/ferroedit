@@ -339,6 +339,15 @@ export class A {
   one('implements-more', `interface A { a: string; m(x?: number, ...y: string[]): void; o?: () => Promise<this>; [n: number]: string }\ninterface B<T> { get(): T; set(value: T): void; readonly list: T[]; }\nclass C implements A, B<number> {\n  constructor(public z: number) {}\n}\nclass D implements B<string> {\n  own = 1;\n}\ndeclare class E { static s: number; private p; protected q: string; r(): any }\nclass F implements E {}\nabstract class G<T> { protected abstract get v(): T; abstract set v(x: T); public abstract f<U extends T>(u: U): U; }\nclass H extends G<string> { }\nconst I = class extends G<number> {};\n`),
   one('params-more', `function add(a: number, b?: string) {}\nadd(1, "x", true, [1]);\nconst obj = { deep: { flag: false } };\nfunction one() {}\none(obj.deep.flag, obj["deep"], 2);\nfunction over(a: string): void;\nfunction over(a: any) {}\nover("a", 1);\nconst arrow = (x: number) => x;\narrow(1, "y");\n`),
   one('jsdoc-annotate', `/** @type {?number} */\nlet a;\n/**\n * @template T\n * @param {T} x\n * @param {...String} rest\n * @returns {Object<string, T>}\n */\nfunction f(x, ...rest) { return {}; }\n/** @param {function(number, *): void} cb @param {{ a: number, b: Array }} o */\nconst g = (cb, o) => {};\n/** @param {number=} n */\nconst h = n => n;\nclass C { /** @type {promise} */ p; /** @return {!Object} */ m() { return {}; } }\n`),
+  many('require-ts', {
+    'lib.ts': 'export const a = 1;\nexport const b = 2;\n',
+    'main.ts': "const lib = require('./lib');\nconst { a, b: c } = require(\"./lib\");\nconst { b } = require(`./lib`)\nconst x = require('./lib'), y = 1;\nlet { a: d = 1 } = require('./lib');\n",
+  }),
+  one('typedef', `/** @typedef {{ a: number, b?: string }} Foo */\n/** @typedef {string | number} Id */\n/**\n * Some words.\n * @typedef {Object} Options\n * @property {string} name the name\n * @property {number=} count\n * @property {Object} nested\n * @property {boolean} nested.on\n */\n/**\n * @typedef {number} A\n * @typedef {Array<String>} B\n */\nclass C {\n  /** @typedef {(x: number) => void} Handler */\n  m() {}\n}\n`),
+  one('typedef-literal', `function a() {}\n\n/**\n * @typedef {Object} Options\n * @property {string} name the name\n * @property {number} [count]\n * @property {Object} nested\n * @property {boolean} nested.on\n * @property {{ x: number; y: string }} point\n */\n`),
+  one('typedef-text', `const v = 1;\n/**\n * Some words.\n * @typedef {{\n *   a: number,\n *   b: string\n * }} Shape\n */\n`),
+  one('typedef-indented', `namespace N {\n  export const v = 1;\n  /** @typedef {(x: number) => void} Handler */\n}\n`),
+  one('optional-undefined', `interface P { a?: number; b?: string | boolean; c: { d?: P } }\nconst p: P = { c: {} };\nlet u: undefined;\np.a = undefined;\np.b = u;\nconst q: P = { a: undefined, c: {} };\nfunction f(x: P) {}\nf({ a: u, c: {} });\nclass K { z?: number }\nnew K().z = undefined;\n`, { strict: true, exactOptionalPropertyTypes: true }),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

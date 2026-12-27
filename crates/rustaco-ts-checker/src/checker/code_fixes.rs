@@ -228,6 +228,19 @@ impl<'p> Checker<'p> {
         if is(&[d::JSDoc_types_may_be_moved_to_TypeScript_types]) {
             self.fix_annotate_from_jsdoc(fixes, start, out);
         }
+        if is(&[d::require_call_may_be_converted_to_an_import]) {
+            self.fix_require_in_ts(fixes, start, out);
+        }
+        if is(&[d::JSDoc_typedef_may_be_converted_to_TypeScript_type]) {
+            self.fix_convert_typedef(fixes, start, out);
+        }
+        if is(&[
+            d::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target,
+            d::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_types_of_the_target_s_properties,
+            d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_types_of_the_target_s_properties,
+        ]) {
+            self.fix_optional_undefined(fixes, start, length, out);
+        }
         if let Some(implements) = super::class_fixes::answers(code) {
             self.fix_class_members(fixes, start, implements, out);
         }

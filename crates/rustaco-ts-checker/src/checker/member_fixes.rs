@@ -257,7 +257,7 @@ impl<'p> Checker<'p> {
     }
 
     /// A new string literal with the file's quotes.
-    fn string_literal(&self, fixes: &Fixes, value: &[u16]) -> Vec<u16> {
+    pub(crate) fn string_literal(&self, fixes: &Fixes, value: &[u16]) -> Vec<u16> {
         let quote = self
             .elements(self.source_file_node(fixes.file), F::Statements)
             .into_iter()
@@ -769,6 +769,10 @@ impl<'p> Checker<'p> {
 
     /// The lines of a new node as the change tracker writes them: formatted by itself, as the
     /// file would be, and indented from `base`, between `prefix` and `suffix`.
+    pub(crate) fn printed(&self, fixes: &Fixes, prefix: &[u16], lines: &[Line], base: i64, suffix: &[u16], keep_indentation: bool) -> Vec<u16> {
+        self.inserted(fixes, Wrapper::Statements, prefix, lines, base, suffix, keep_indentation)
+    }
+
     fn inserted(&self, fixes: &Fixes, wrapper: Wrapper, prefix: &[u16], lines: &[Line], base: i64, suffix: &[u16], keep_indentation: bool) -> Vec<u16> {
         let mut settings = fixes.options.clone();
         if !self.probably_uses_semicolons(fixes.file) {

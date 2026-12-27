@@ -10,6 +10,7 @@ use rustaco_ts_syntax::schema::F;
 use rustaco_ts_syntax::utilities as u;
 
 use super::data::*;
+use super::iteration::iteration_use as iu;
 use super::Checker;
 use crate::generated::flags::{symbol_flags as sf, type_facts as facts, type_flags as tf};
 
@@ -265,7 +266,7 @@ impl<'p> Checker<'p> {
             && self.get_return_type_from_annotation(declaration).is_some_and(|t| self.flags(t) & tf::NEVER != 0)
     }
 
-    fn get_type_of_dotted_name(&mut self, node: Node, diagnostic: Option<usize>) -> Option<TypeId> {
+    pub(crate) fn get_type_of_dotted_name(&mut self, node: Node, diagnostic: Option<usize>) -> Option<TypeId> {
         if self.node_flags(node) & rustaco_ts_syntax::ast::flags::IN_WITH_STATEMENT != 0 {
             return None;
         }
@@ -302,7 +303,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The member of the type's own class that the private name spells.
-    fn get_private_property_of_type(&mut self, t: TypeId, name: Node) -> SymbolId {
+    pub(crate) fn get_private_property_of_type(&mut self, t: TypeId, name: Node) -> SymbolId {
         let class = self.ty(t).symbol;
         if class == 0 {
             return 0;
@@ -376,7 +377,16 @@ impl<'p> Checker<'p> {
                     return Some(self.get_type_of_symbol(symbol));
                 }
                 if self.kind(declaration) == k::VARIABLE_DECLARATION && self.kind(self.parent(self.parent(declaration))) == k::FOR_OF_STATEMENT {
-                    self.unported("explicit type of a for-of variable");
+                    let statement = self.parent(self.parent(declaration));
+                    let expression = self.expression(statement);
+                    if let Some(expression_type) = self.get_type_of_dotted_name(expression, None) {
+                        let mut use_ = iu::FOR_OF | iu::ALLOWS_SYNC_ITERABLES | iu::ALLOWS_STRING_INPUT;
+                        if self.child(statement, F::AwaitModifier).is_some() {
+                            use_ |= iu::ALLOWS_ASYNC_ITERABLES;
+                        }
+                        let undefined = self.intrinsics.undefined;
+                        return Some(self.check_iterated_type_or_element_type(use_, expression_type, undefined, Node::NONE));
+                    }
                 }
                 if let Some(index) = diagnostic {
                     let text = self.symbol_to_string(symbol);

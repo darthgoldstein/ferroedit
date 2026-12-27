@@ -1741,7 +1741,38 @@ impl<'p> Checker<'p> {
                 } else if element_flags[start] & ef::VARIADIC != 0 && element_flags[start + 1] & ef::REST != 0
                     || element_flags[start] & ef::REST != 0 && element_flags[start + 1] & ef::VARIADIC != 0
                 {
-                    self.unported("inference around a variadic and a rest element");
+                    let variadic_first = element_flags[start] & ef::VARIADIC != 0;
+                    let variadic_element = elements[if variadic_first { start } else { start + 1 }];
+                    let parameter = self
+                        .inference_index(state, variadic_element)
+                        .map(|i| self.inference_contexts[state.context as usize].inferences[i].type_parameter);
+                    let constraint = match parameter {
+                        Some(p) => self.get_base_constraint_of_type(p),
+                        None => 0,
+                    };
+                    if constraint != 0 && self.is_tuple_type(constraint) && self.tuple_combined_flags(constraint) & 12 == 0 {
+                        let implied = self.tuple_fixed_length(constraint);
+                        if variadic_first {
+                            let first = self.slice_tuple_type(source, start, source_arity.saturating_sub(start + implied));
+                            self.infer_from_types(state, first, elements[start]);
+                            if let Some(rest) = self.get_element_type_of_slice_of_tuple_type(source, start + implied, end, false, false) {
+                                self.infer_from_types(state, rest, elements[start + 1]);
+                            }
+                        } else {
+                            let target_tuple = self.object(target).target;
+                            let end_index = source_arity.saturating_sub(self.get_end_element_count(target_tuple, 3));
+                            let start_index = end_index.saturating_sub(implied);
+                            let arguments = self.get_type_arguments(source)[start_index..end_index].to_vec();
+                            let flags = self.tuple_element_flags(source)[start_index..end_index].to_vec();
+                            let labels = self.object(source_tuple).labeled_element_declarations.clone();
+                            let labels = labels.map(|l| l.iter().copied().skip(start_index).take(end_index - start_index).collect()).unwrap_or_default();
+                            let trailing = self.create_tuple_type(arguments, Some(flags), false, labels);
+                            if let Some(rest) = self.get_element_type_of_slice_of_tuple_type(source, start, end + implied, false, false) {
+                                self.infer_from_types(state, rest, elements[start]);
+                            }
+                            self.infer_from_types(state, trailing, elements[start + 1]);
+                        }
+                    }
                 }
             } else if middle == 1 && element_flags[start] & ef::VARIADIC != 0 {
                 let ends_optional = element_flags[target_arity - 1] & ef::OPTIONAL != 0;

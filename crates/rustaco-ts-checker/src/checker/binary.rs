@@ -612,13 +612,21 @@ impl<'p> Checker<'p> {
             d::The_left_hand_side_of_an_assignment_expression_must_be_a_variable_or_a_property_access,
             d::The_left_hand_side_of_an_assignment_expression_may_not_be_an_optional_property_access,
         ) {
+            let mut head = None;
             if self.program.options.exact_optional_property_types
                 && self.kind(left) == k::PROPERTY_ACCESS_EXPRESSION
                 && self.maybe_type_of_kind(value_type, tf::UNDEFINED)
             {
-                self.unported("exact optional property assignment");
+                let object = self.expression(left);
+                let object_type = self.get_type_of_expression(object);
+                let name = self.name(left);
+                let name = self.text(name);
+                let target = self.get_type_of_property_of_type(object_type, name);
+                if target.is_some_and(|t| self.contains_missing_type(t)) {
+                    head = Some(d::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target);
+                }
             }
-            self.check_type_assignable_to_and_optionally_elaborate(value_type, assignee, left, right, None);
+            self.check_type_assignable_to_and_optionally_elaborate(value_type, assignee, left, right, head);
         }
     }
 

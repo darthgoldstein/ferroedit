@@ -76,6 +76,7 @@ fn options(list: &str) -> CompilerOptions {
             "noLib" => o.no_lib = flag,
             "noResolve" => o.no_resolve = flag,
             "experimentalDecorators" => o.experimental_decorators = flag,
+            "emitDecoratorMetadata" => o.emit_decorator_metadata = flag,
             "esModuleInterop" => o.es_module_interop = Some(flag),
             "allowSyntheticDefaultImports" => o.allow_synthetic_default_imports = Some(flag),
             "isolatedModules" => o.isolated_modules = flag,

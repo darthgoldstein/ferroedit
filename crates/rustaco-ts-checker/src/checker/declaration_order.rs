@@ -44,7 +44,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn enclosing_block_scope_container(&self, node: Node) -> Node {
+    pub(crate) fn enclosing_block_scope_container(&self, node: Node) -> Node {
         let mut current = self.parent(node);
         while current.is_some() {
             let is_scope = match self.kind(current) {

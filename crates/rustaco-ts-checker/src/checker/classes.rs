@@ -402,35 +402,45 @@ impl<'p> Checker<'p> {
         }
     }
 
+    pub(crate) fn are_infer_declarations_identical(&mut self, declarations: &[Node], target: TypeId) -> bool {
+        let targets = [target];
+        let minimum = self.get_min_type_argument_count(&targets);
+        declarations.iter().all(|&declaration| self.type_parameters_match(&[declaration], &targets, minimum))
+    }
+
     fn are_type_parameters_identical(&mut self, declarations: &[Node], targets: &[TypeId]) -> bool {
-        let maximum = targets.len();
         let minimum = self.get_min_type_argument_count(targets);
-        for &declaration in declarations {
+        declarations.iter().all(|&declaration| {
             let sources = self.elements(declaration, F::TypeParameters);
-            if sources.len() < minimum || sources.len() > maximum {
+            self.type_parameters_match(&sources, targets, minimum)
+        })
+    }
+
+    fn type_parameters_match(&mut self, sources: &[Node], targets: &[TypeId], minimum: usize) -> bool {
+        let maximum = targets.len();
+        if sources.len() < minimum || sources.len() > maximum {
+            return false;
+        }
+        for (i, &source) in sources.iter().enumerate() {
+            let target = targets[i];
+            let source_name = self.name(source);
+            let target_symbol = self.ty(target).symbol;
+            if self.text(source_name) != self.symbol(target_symbol).name {
                 return false;
             }
-            for (i, source) in sources.into_iter().enumerate() {
-                let target = targets[i];
-                let source_name = self.name(source);
-                let target_symbol = self.ty(target).symbol;
-                if self.text(source_name) != self.symbol(target_symbol).name {
+            let constraint = self.child(source, F::Constraint);
+            let source_constraint = if constraint.is_some() { self.get_type_from_type_node(constraint) } else { 0 };
+            let target_constraint = self.get_constraint_of_type_parameter(target);
+            if let Some(target_constraint) = target_constraint {
+                if source_constraint != 0 && !self.is_type_identical_to(source_constraint, target_constraint) {
                     return false;
                 }
-                let constraint = self.child(source, F::Constraint);
-                let source_constraint = if constraint.is_some() { self.get_type_from_type_node(constraint) } else { 0 };
-                let target_constraint = self.get_constraint_of_type_parameter(target);
-                if let Some(target_constraint) = target_constraint {
-                    if source_constraint != 0 && !self.is_type_identical_to(source_constraint, target_constraint) {
-                        return false;
-                    }
-                }
-                let default = self.child(source, F::Default);
-                let source_default = if default.is_some() { self.get_type_from_type_node(default) } else { 0 };
-                let target_default = self.get_default_from_type_parameter(target);
-                if source_default != 0 && target_default != 0 && !self.is_type_identical_to(source_default, target_default) {
-                    return false;
-                }
+            }
+            let default = self.child(source, F::Default);
+            let source_default = if default.is_some() { self.get_type_from_type_node(default) } else { 0 };
+            let target_default = self.get_default_from_type_parameter(target);
+            if source_default != 0 && target_default != 0 && !self.is_type_identical_to(source_default, target_default) {
+                return false;
             }
         }
         true

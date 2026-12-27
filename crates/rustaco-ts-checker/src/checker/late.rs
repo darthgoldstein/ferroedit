@@ -62,7 +62,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn has_late_bindable_name(&mut self, node: Node) -> bool {
+    pub(crate) fn has_late_bindable_name(&mut self, node: Node) -> bool {
         let name = self.name_of_declaration(node);
         name.is_some() && self.is_late_bindable_name(name)
     }
@@ -188,8 +188,14 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        if !self.symbol(symbol).assignment_declaration_members.is_empty() {
-            self.unported("late binding of assignment declarations");
+        let owner = self.function_expression_parent_or_self(symbol);
+        for member in self.symbol(owner).assignment_declaration_members.clone() {
+            let kind = u::assignment_declaration_kind(self.tree(member), member.id);
+            let is_instance = matches!(kind, 3 | 6 | 9)
+                || self.kind(member) == k::BINARY_EXPRESSION && self.is_possibly_aliased_this_property(member, kind);
+            if exports != is_instance && self.has_late_bindable_name(member) {
+                self.late_bind_member(symbol, early, late, member);
+            }
         }
         let resolved = if self.table_len(late) == 0 {
             early

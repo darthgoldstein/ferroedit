@@ -2800,7 +2800,8 @@ impl<'p> Checker<'p> {
             let text = self.written_text(node).to_vec();
             (strip_quotes(&text), strip_quotes(&text))
         } else {
-            (self.symbol_name_as_written(symbol), self.get_fully_qualified_name(symbol))
+            let display = self.quoted_module_name(symbol).unwrap_or_else(|| self.symbol_name_as_written(symbol));
+            (display, self.get_fully_qualified_name(symbol))
         };
         let modifiers = self.symbol_modifiers(symbol);
         Some(self.rename_success(l, display, full, kind, modifiers))

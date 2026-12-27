@@ -22,7 +22,8 @@ impl<'p> Checker<'p> {
         let Some(&first) = modifiers.iter().find(|&&m| self.kind(m) == k::DECORATOR) else { return };
         if self.program.options.experimental_decorators {
             self.check_external_emit_helpers(first);
-            if self.program.options.emit_decorator_metadata {
+            // Metadata only reports anything when each file is compiled on its own.
+            if self.program.options.emit_decorator_metadata && self.program.options.isolated_modules() {
                 self.unported("decorator metadata references");
             }
         } else if self.program.options.emit_script_target() < 99 {

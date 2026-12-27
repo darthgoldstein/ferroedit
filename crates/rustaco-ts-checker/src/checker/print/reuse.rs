@@ -145,7 +145,7 @@ impl<'p> Checker<'p> {
     }
 
     /// Whether the name a written node starts with means the same where the type is printed.
-    fn entity_name_is_reusable(&mut self, name: Node, meaning: u32, builder: &Builder) -> bool {
+    pub(super) fn entity_name_is_reusable(&mut self, name: Node, meaning: u32, builder: &Builder) -> bool {
         if builder.enclosing.is_none() {
             return true;
         }
@@ -351,7 +351,17 @@ impl<'p> Checker<'p> {
             k::TYPE_PREDICATE => {
                 let asserts = if self.child(node, F::AssertsModifier).is_some() { "asserts " } else { "" };
                 let parameter = self.child(node, F::ParameterName);
-                if self.kind(parameter) == k::IDENTIFIER && !self.entity_name_is_reusable(parameter, sf::VALUE, builder) {
+                // A parameter of the signature the predicate is written on is in scope with it.
+                let signature = self.parent(node);
+                let own = self.kind(parameter) == k::IDENTIFIER
+                    && self
+                        .elements(signature, F::Parameters)
+                        .into_iter()
+                        .any(|p| {
+                            let name = self.name(p);
+                            self.kind(name) == k::IDENTIFIER && self.text(name) == self.text(parameter)
+                        });
+                if self.kind(parameter) == k::IDENTIFIER && !own && !self.entity_name_is_reusable(parameter, sf::VALUE, builder) {
                     *failed = true;
                 }
                 let mut text = concat(&[&utf16(asserts), &self.text_of_node(parameter)]);

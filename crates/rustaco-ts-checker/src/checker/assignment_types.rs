@@ -379,7 +379,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The variable a function expression is assigned to stands for the function.
-    fn function_expression_parent_or_self(&mut self, symbol: SymbolId) -> SymbolId {
+    pub(crate) fn function_expression_parent_or_self(&mut self, symbol: SymbolId) -> SymbolId {
         let value = self.symbol(symbol).value_declaration;
         if value.is_some() && matches!(self.kind(value), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION | k::CLASS_EXPRESSION) {
             let parent = self.parent(value);

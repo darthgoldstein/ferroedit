@@ -298,6 +298,7 @@ impl<'p> Checker<'p> {
 
     pub(crate) fn get_object_literal_index_info(&mut self, readonly: bool, offset: usize, properties: &[SymbolId], key: TypeId) -> IndexInfoId {
         let mut types = Vec::new();
+        let mut components = Vec::new();
         for &property in properties.iter().skip(offset) {
             let symbolic = self.is_symbol_with_symbol_name(property);
             let wanted = key == self.intrinsics.string && !symbolic
@@ -305,14 +306,26 @@ impl<'p> Checker<'p> {
                 || key == self.intrinsics.es_symbol && symbolic;
             if wanted {
                 types.push(self.get_type_of_symbol(property));
+                if let Some(&declaration) = self.symbol(property).declarations.first() {
+                    let name = self.name(declaration);
+                    if name.is_some() && self.kind(name) == k::COMPUTED_PROPERTY_NAME {
+                        components.push(declaration);
+                    }
+                }
             }
         }
+        let components = if components.is_empty() {
+            0
+        } else {
+            self.index_components.push(components);
+            self.index_components.len() as u32
+        };
         let union = if types.is_empty() {
             self.intrinsics.undefined
         } else {
             self.get_union_type_ex(&types, crate::generated::flags::union_reduction::SUBTYPE, 0, None, 0)
         };
-        self.create_index_info(key, union, readonly, Node::NONE, 0)
+        self.create_index_info(key, union, readonly, Node::NONE, components)
     }
 
     fn is_symbol_with_numeric_name(&mut self, symbol: SymbolId) -> bool {
@@ -790,7 +803,14 @@ impl<'p> Checker<'p> {
                 return right;
             }
             if self.flags(left) & tf::INTERSECTION != 0 {
-                self.unported("spreading onto an intersection with type variables");
+                let mut types = self.types_of(left);
+                let last = *types.last().unwrap();
+                let non_generic = |c: &mut Self, t: TypeId| c.flags(t) & tf::OBJECT != 0 && !c.is_generic_mapped_type(t);
+                if non_generic(self, last) && non_generic(self, right) {
+                    types.pop();
+                    types.push(self.get_spread_type(last, right, symbol, object_flags, readonly));
+                    return self.get_intersection_type(&types);
+                }
             }
             return self.get_intersection_type(&[left, right]);
         }

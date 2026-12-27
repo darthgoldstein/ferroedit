@@ -10,6 +10,7 @@ use rustaco_ts_syntax::schema::F;
 use rustaco_ts_syntax::utilities as u;
 
 use super::data::*;
+use crate::generated::flags::node_check_flags as ncf;
 use super::declared::utf16;
 use super::Checker;
 use crate::diagnostics::{Diagnostic, MessageChain};
@@ -954,10 +955,10 @@ impl<'p> Checker<'p> {
         self.check_collision_with_global_promise(node, name);
         let target = self.program.options.emit_script_target();
         if target <= 8 && (self.needs_collision_check(node, name, "WeakMap") || self.needs_collision_check(node, name, "WeakSet")) {
-            self.unported("WeakMap collisions");
+            self.potential_weak_map_set_collisions.push(node);
         }
         if (2..=8).contains(&target) && self.needs_collision_check(node, name, "Reflect") {
-            self.unported("Reflect collisions");
+            self.potential_reflect_collisions.push(node);
         }
         if self.is_class_like(node) {
             self.check_type_name_is_reserved(name, d::Class_name_cannot_be_0);
@@ -966,6 +967,34 @@ impl<'p> Checker<'p> {
             }
         } else if self.kind(node) == k::ENUM_DECLARATION {
             self.check_type_name_is_reserved(name, d::Enum_name_cannot_be_0);
+        }
+    }
+
+    pub(crate) fn check_potential_collisions(&mut self) {
+        for node in std::mem::take(&mut self.potential_weak_map_set_collisions) {
+            let scope = self.enclosing_block_scope_container(node);
+            if scope.is_some() && self.node_links(scope).flags & ncf::CONTAINS_CLASS_WITH_PRIVATE_IDENTIFIERS != 0 && !self.program.options.no_emit {
+                let name = self.name(node);
+                let text = self.text_u16(name).to_vec();
+                self.error(node, d::Compiler_reserves_name_0_when_emitting_private_identifier_downlevel, &[&text]);
+            }
+        }
+        for node in std::mem::take(&mut self.potential_reflect_collisions) {
+            let flag = ncf::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER;
+            let has_collision = match self.kind(node) {
+                k::CLASS_EXPRESSION => self.elements(node, F::Members).into_iter().any(|member| self.node_links(member).flags & flag != 0),
+                k::FUNCTION_EXPRESSION => self.node_links(node).flags & flag != 0,
+                _ => {
+                    let scope = self.enclosing_block_scope_container(node);
+                    scope.is_some() && self.node_links(scope).flags & flag != 0
+                }
+            };
+            if has_collision && !self.program.options.no_emit {
+                let name = self.name(node);
+                let text = self.declaration_name_to_string(name);
+                let reflect = utf16("Reflect");
+                self.error(node, d::Duplicate_identifier_0_Compiler_reserves_name_1_when_emitting_super_references_in_static_initializers, &[&text, &reflect]);
+            }
         }
     }
 
@@ -1112,9 +1141,6 @@ impl<'p> Checker<'p> {
         }
         let t = self.check_expression(expression, 0);
         self.node_links_mut(expression).resolved_type = Some(t);
-        if self.kind(parent) == k::PROPERTY_DECLARATION && !self.has_modifier(parent, mf::STATIC) && self.kind(grandparent) == k::CLASS_EXPRESSION {
-            self.unported("computed names in class expressions in loops");
-        }
         let symbol_like = tf::ES_SYMBOL | tf::UNIQUE_ES_SYMBOL;
         let string_number_symbol = self.intrinsics.string_number_symbol;
         if self.flags(t) & tf::NULLABLE != 0
@@ -1151,8 +1177,12 @@ impl<'p> Checker<'p> {
         let name = self.name(node);
         if name.is_some() && self.kind(name) == k::PRIVATE_IDENTIFIER {
             let target = self.program.options.emit_script_target();
-            if target < 9 || !self.program.options.use_define_for_class_fields() {
-                self.unported("private identifier emit helpers");
+            if target < 99 || !self.program.options.use_define_for_class_fields() {
+                let mut scope = self.enclosing_block_scope_container(node);
+                while scope.is_some() {
+                    self.node_links_mut(scope).flags |= ncf::CONTAINS_CLASS_WITH_PRIVATE_IDENTIFIERS;
+                    scope = self.enclosing_block_scope_container(scope);
+                }
             }
         }
     }
@@ -1523,11 +1553,9 @@ impl<'p> Checker<'p> {
         } else {
             self.expression(node)
         };
-        if !u::is_entity_name_expression(self.tree(expression), expression.id) {
-            self.unported("late-bindable dynamic names");
-        }
-        let _ = message;
-        false
+        !u::is_entity_name_expression(self.tree(expression), expression.id)
+            && !self.is_late_bindable_name(node)
+            && self.grammar_error_on_node(node, message, &[])
     }
 
     pub(crate) fn check_grammar_method(&mut self, node: Node) -> bool {
@@ -1977,7 +2005,21 @@ impl<'p> Checker<'p> {
         let symbol = self.get_symbol_of_declaration(type_parameter);
         if self.symbol(symbol).declarations.len() > 1 && !self.links(symbol).type_parameters_checked {
             self.links_mut(symbol).type_parameters_checked = true;
-            self.unported("duplicate infer declarations");
+            let declared = self.get_declared_type_of_type_parameter(symbol);
+            let declarations: Vec<Node> = self
+                .symbol(symbol)
+                .declarations
+                .clone()
+                .into_iter()
+                .filter(|&d| self.kind(d) == k::TYPE_PARAMETER)
+                .collect();
+            if !self.are_infer_declarations_identical(&declarations, declared) {
+                let name = self.symbol_to_string(symbol);
+                for declaration in declarations {
+                    let declaration_name = self.name(declaration);
+                    self.error(declaration_name, d::All_declarations_of_0_must_have_identical_constraints, &[&name]);
+                }
+            }
         }
         self.register_for_unused_identifiers_check(node);
     }

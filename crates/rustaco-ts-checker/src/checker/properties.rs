@@ -705,7 +705,14 @@ impl<'p> Checker<'p> {
                     _ => None,
                 }
             }
-            k::JSX_NAMESPACED_NAME => self.unported("JSX namespaced property names"),
+            k::JSX_NAMESPACED_NAME => {
+                let namespace = self.child(name, F::Namespace);
+                let local = self.name(name);
+                let mut text = self.text_u16(namespace).to_vec();
+                text.push(u16::from(b':'));
+                text.extend_from_slice(self.text_u16(local));
+                Some(self.atoms.intern(&text))
+            }
             _ => None,
         }
     }

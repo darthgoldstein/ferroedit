@@ -419,11 +419,105 @@ impl<'p> Checker<'p> {
         false
     }
 
-    fn is_enum_type_related_to(&mut self, source: SymbolId, target: SymbolId, _reporter: Option<&mut Rel>) -> bool {
-        if source == target {
+    fn is_enum_type_related_to(&mut self, source: SymbolId, target: SymbolId, reporter: Option<&mut Rel>) -> bool {
+        let source_symbol = if self.symbol(source).flags & sf::ENUM_MEMBER != 0 { self.get_parent_of_symbol(source) } else { source };
+        let target_symbol = if self.symbol(target).flags & sf::ENUM_MEMBER != 0 { self.get_parent_of_symbol(target) } else { target };
+        if source_symbol == target_symbol {
             return true;
         }
-        self.unported("enum type relations")
+        if self.symbol(source_symbol).name != self.symbol(target_symbol).name
+            || self.symbol(source_symbol).flags & sf::REGULAR_ENUM == 0
+            || self.symbol(target_symbol).flags & sf::REGULAR_ENUM == 0
+        {
+            return false;
+        }
+        let id = (source_symbol, target_symbol);
+        if let Some(&related) = self.enum_relation.get(&id) {
+            if related || reporter.is_none() {
+                return related;
+            }
+        }
+        let related = self.compare_enum_members(source_symbol, target_symbol, reporter);
+        self.enum_relation.insert(id, related);
+        related
+    }
+
+    fn compare_enum_members(&mut self, source: SymbolId, target: SymbolId, mut reporter: Option<&mut Rel>) -> bool {
+        let target_type = self.get_type_of_symbol(target);
+        let source_type = self.get_type_of_symbol(source);
+        for property in self.get_properties_of_type(source_type).iter().copied() {
+            if self.symbol(property).flags & sf::ENUM_MEMBER == 0 {
+                continue;
+            }
+            let name = self.symbol(property).name;
+            let target_property = self.get_property_of_type(target_type, name);
+            if target_property == 0 || self.symbol(target_property).flags & sf::ENUM_MEMBER == 0 {
+                if let Some(r) = reporter.as_deref_mut() {
+                    let property_name = self.symbol_name(property);
+                    let declared = self.get_declared_type_of_symbol(target);
+                    let type_name = self.get_type_name_for_error_display(declared);
+                    self.report_error(r, d::Property_0_is_missing_in_type_1, &[property_name, type_name]);
+                }
+                return false;
+            }
+            let source_declaration = self.get_declaration_of_kind(property, k::ENUM_MEMBER);
+            let source_value = self.get_enum_member_value(source_declaration).value;
+            let target_declaration = self.get_declaration_of_kind(target_property, k::ENUM_MEMBER);
+            let target_value = self.get_enum_member_value(target_declaration).value;
+            if source_value == target_value {
+                continue;
+            }
+            let Some(r) = reporter.as_deref_mut() else {
+                if source_value.is_some() && target_value.is_some()
+                    || matches!(source_value, Some(LiteralValue::String(_)))
+                    || matches!(target_value, Some(LiteralValue::String(_)))
+                {
+                    return false;
+                }
+                continue;
+            };
+            let target_name = self.symbol_name(target);
+            let property_name = self.symbol_name(target_property);
+            if source_value.is_some() && target_value.is_some() {
+                let escaped_source = self.enum_value_text(source_value);
+                let escaped_target = self.enum_value_text(target_value);
+                self.report_error(
+                    r,
+                    d::Each_declaration_of_0_1_differs_in_its_value_where_2_was_expected_but_3_was_given,
+                    &[target_name, property_name, escaped_target, escaped_source],
+                );
+                return false;
+            }
+            let known = source_value.or(target_value);
+            if matches!(known, Some(LiteralValue::String(_))) {
+                let escaped = self.enum_value_text(known);
+                self.report_error(
+                    r,
+                    d::One_value_of_0_1_is_the_string_2_and_the_other_is_assumed_to_be_an_unknown_numeric_value,
+                    &[target_name, property_name, escaped],
+                );
+                return false;
+            }
+        }
+        true
+    }
+
+    fn declared_name_or_anonymous(&mut self, symbol: SymbolId) -> Vec<u16> {
+        let declaration = if symbol != 0 { self.symbol(symbol).value_declaration } else { Node::NONE };
+        let name = if declaration.is_some() { self.name_of_declaration(declaration) } else { Node::NONE };
+        if name.is_some() && self.kind(name) == k::IDENTIFIER {
+            self.declaration_name_to_string(name)
+        } else {
+            "(anonymous)".encode_utf16().collect()
+        }
+    }
+
+    fn enum_value_text(&mut self, value: Option<LiteralValue>) -> Vec<u16> {
+        match value {
+            Some(LiteralValue::String(text)) => super::print::quoted(&self.atoms.get(text).to_vec(), u16::from(b'"')),
+            Some(LiteralValue::Number(number)) => rustaco_ts_syntax::scanner::number_to_string(number),
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn is_unknown_like_union_type(&mut self, t: TypeId) -> bool {
@@ -2894,8 +2988,17 @@ impl<'p> Checker<'p> {
         let source_symbol = self.ty(source).symbol;
         if declaration.is_some() && source_symbol != 0 && self.symbol(source_symbol).flags & sf::CLASS != 0 {
             let name = self.name_of_declaration(declaration);
-            if name.is_some() && self.kind(name) == k::PRIVATE_IDENTIFIER {
-                self.unported("private identifier mismatch");
+            if name.is_some() && self.kind(name) == k::PRIVATE_IDENTIFIER && self.get_private_property_of_type(source, name) != 0 {
+                let private_name = self.text_u16(name).to_vec();
+                let target_symbol = self.ty(target).symbol;
+                let source_name = self.declared_name_or_anonymous(source_symbol);
+                let target_name = self.declared_name_or_anonymous(target_symbol);
+                self.report_error(
+                    r,
+                    d::Property_0_in_type_1_refers_to_a_different_member_that_cannot_be_accessed_from_within_type_2,
+                    &[private_name, source_name, target_name],
+                );
+                return;
             }
         }
         let properties = self.get_unmatched_properties(source, target, require_optional, false);

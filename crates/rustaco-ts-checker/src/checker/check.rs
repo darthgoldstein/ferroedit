@@ -181,6 +181,8 @@ impl<'p> Checker<'p> {
             return;
         }
         self.check_grammar_source_file(root);
+        self.potential_weak_map_set_collisions.clear();
+        self.potential_reflect_collisions.clear();
         for statement in self.elements(root, F::Statements) {
             self.check_source_element(statement);
         }
@@ -200,6 +202,7 @@ impl<'p> Checker<'p> {
         if self.is_external_or_common_js_module(file) {
             self.check_external_module_exports(root);
         }
+        self.check_potential_collisions();
         self.node_links_mut(root).flags |= 1;
     }
 

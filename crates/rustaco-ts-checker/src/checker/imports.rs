@@ -8,6 +8,7 @@ use rustaco_ts_syntax::schema::F;
 use rustaco_ts_syntax::utilities as u;
 
 use super::data::*;
+use crate::generated::flags::node_check_flags as ncf;
 use super::Checker;
 use crate::generated::flags::{modifier_flags as mf, object_flags as of, symbol_flags as sf, type_flags as tf};
 
@@ -342,6 +343,21 @@ impl<'p> Checker<'p> {
             self.check_super_access_after_super_call(node, container);
         }
         let is_static = self.has_modifier(container, mf::STATIC) || self.kind(container) == k::CLASS_STATIC_BLOCK_DECLARATION;
+        let target = self.program.options.emit_script_target();
+        if !is_call
+            && is_static
+            && (2..=8).contains(&target)
+            && matches!(self.kind(container), k::PROPERTY_DECLARATION | k::CLASS_STATIC_BLOCK_DECLARATION)
+        {
+            let parent = self.parent(node);
+            let mut scope = self.enclosing_block_scope_container(parent);
+            while scope.is_some() {
+                if self.kind(scope) != k::SOURCE_FILE || self.is_external_or_common_js_module(scope.file) {
+                    self.node_links_mut(scope).flags |= ncf::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER;
+                }
+                scope = self.enclosing_block_scope_container(scope);
+            }
+        }
         let class = self.parent(container);
         if self.kind(class) == k::OBJECT_LITERAL_EXPRESSION {
             if self.program.options.emit_script_target() < 2 {

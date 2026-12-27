@@ -201,7 +201,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `diagnosticName` of the node the name was looked up from, or of the name alone.
-    fn diagnostic_name(&self, location: Node, name: Atom) -> Vec<u16> {
+    pub(crate) fn diagnostic_name(&self, location: Node, name: Atom) -> Vec<u16> {
         if self.kind(location) == k::IDENTIFIER && self.text(location) == name {
             self.declaration_name_to_string(location)
         } else {
@@ -273,7 +273,7 @@ impl<'p> Checker<'p> {
         false
     }
 
-    fn check_and_report_error_for_missing_prefix(&mut self, location: Node, name: Atom) -> bool {
+    pub(crate) fn check_and_report_error_for_missing_prefix(&mut self, location: Node, name: Atom) -> bool {
         if self.kind(location) != k::IDENTIFIER
             || self.text(location) != name
             || self.is_type_reference_identifier(location)

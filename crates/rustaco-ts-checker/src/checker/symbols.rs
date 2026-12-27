@@ -536,7 +536,14 @@ impl<'p> Checker<'p> {
         let exports = self.symbol(main).exports;
         let star = self.atom("__export");
         if exports != 0 && self.table_get(exports, star) != 0 && self.table_len(self.symbol(symbol).exports) != 0 {
-            self.unported("augmentation of a module with export stars");
+            // A name the module only passes on is augmented where it is declared.
+            let resolved = self.get_resolved_members_or_exports_of_symbol(main, true);
+            for (name, value) in self.table_entries(self.symbol(symbol).exports) {
+                let target = self.table_get(resolved, name);
+                if target != 0 && self.table_get(exports, name) == 0 {
+                    self.merge_symbol(target, value, false);
+                }
+            }
         }
         self.merge_symbol(main, symbol, false);
     }
@@ -772,7 +779,12 @@ impl<'p> Checker<'p> {
             return cached;
         }
         let exports = self.symbol(symbol).exports;
-        if exports != 0 && self.table_get(exports, self.names.export_star) == 0 && self.table_get(exports, self.names.export_equals) == 0 {
+        // `globalThis` exports the globals themselves, and a name may be reached through a copy of them.
+        if exports != 0
+            && symbol != self.global_this_symbol
+            && self.table_get(exports, self.names.export_star) == 0
+            && self.table_get(exports, self.names.export_equals) == 0
+        {
             self.links_mut(symbol).resolved_exports = exports;
             return exports;
         }
@@ -786,7 +798,18 @@ impl<'p> Checker<'p> {
         table
     }
 
+    /// A module is written as the string that names it, however its declarations spell it.
+    pub(crate) fn quoted_module_name(&mut self, s: SymbolId) -> Option<Vec<u16>> {
+        if self.atoms.get(self.symbol(s).name).first() != Some(&34) {
+            return None;
+        }
+        self.module_specifier_of(s).map(|specifier| super::print::quoted(&specifier, 34))
+    }
+
     pub(crate) fn symbol_to_string(&mut self, s: SymbolId) -> Vec<u16> {
+        if let Some(name) = self.quoted_module_name(s) {
+            return name;
+        }
         let symbol = self.symbol(s);
         if let Some(&declaration) = symbol.declarations.first() {
             if self.kind(declaration) == k::CALL_EXPRESSION {

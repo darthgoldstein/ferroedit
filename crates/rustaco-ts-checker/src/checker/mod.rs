@@ -150,6 +150,8 @@ pub struct Checker<'p> {
     pub signatures: Vec<Signature>,
     pub mappers: Vec<TypeMapper>,
     pub index_infos: Vec<IndexInfo>,
+    /// The computed-name declarations behind an index signature, numbered from 1.
+    pub(crate) index_components: Vec<Vec<Node>>,
 
     pub globals: TableId,
     pub empty_symbols: TableId,
@@ -186,6 +188,7 @@ pub struct Checker<'p> {
     /// Computed enum type to its (fresh, regular) pair.
     pub(crate) computed_enum_types: HashMap<TypeId, (TypeId, TypeId)>,
     pub(crate) enum_member_origin: HashMap<Node, (bool, bool)>,
+    pub(crate) enum_relation: HashMap<(SymbolId, SymbolId), bool>,
     pub(crate) assertion_expression_types: HashMap<Node, TypeId>,
     /// The patterns that contextual types are being made from.
     pub(crate) contextual_binding_patterns: Vec<Node>,
@@ -290,6 +293,8 @@ pub struct Checker<'p> {
     pub(crate) suggestion_count: u32,
     pub(crate) deferred_nodes: HashMap<Node, Vec<Node>>,
     pub(crate) potentially_unused: HashMap<u32, Vec<Node>>,
+    pub(crate) potential_weak_map_set_collisions: Vec<Node>,
+    pub(crate) potential_reflect_collisions: Vec<Node>,
 
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -334,6 +339,7 @@ impl<'p> Checker<'p> {
             types: Vec::new(),
             signatures: vec![Signature::default()],
             mappers: vec![TypeMapper::Array { sources: empty_list(), targets: None }],
+            index_components: Vec::new(),
             index_infos: vec![IndexInfo { key_type: 0, type_: 0, is_readonly: false, declaration: Node::NONE, components: 0 }],
             globals: 0,
             empty_symbols: 0,
@@ -362,6 +368,7 @@ impl<'p> Checker<'p> {
             enum_literal_types: HashMap::new(),
             computed_enum_types: HashMap::new(),
             enum_member_origin: HashMap::new(),
+            enum_relation: HashMap::new(),
             assertion_expression_types: HashMap::new(),
             contextual_binding_patterns: Vec::new(),
             renamed_binding_elements_in_types: Vec::new(),
@@ -451,6 +458,8 @@ impl<'p> Checker<'p> {
             suggestion_count: 0,
             deferred_nodes: HashMap::new(),
             potentially_unused: HashMap::new(),
+            potential_weak_map_set_collisions: Vec::new(),
+            potential_reflect_collisions: Vec::new(),
             diagnostics: Vec::new(),
         };
         checker.load_symbols();

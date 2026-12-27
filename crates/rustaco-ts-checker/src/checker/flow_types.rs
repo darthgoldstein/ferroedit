@@ -12,7 +12,7 @@ use super::data::*;
 use super::declared::utf16;
 use super::Checker;
 use crate::generated::flags::{
-    object_flags as of, symbol_flags as sf, type_facts as facts, type_flags as tf, union_reduction,
+    modifier_flags as mf, object_flags as of, symbol_flags as sf, type_facts as facts, type_flags as tf, union_reduction,
 };
 
 /// The type at a flow node; incomplete while a loop around it is still being worked out.
@@ -847,7 +847,22 @@ impl<'p> Checker<'p> {
             k::INSTANCE_OF_KEYWORD => return self.narrow_type_by_instanceof(r, t, expression, assume_true),
             k::IN_KEYWORD => {
                 if self.kind(left_node) == k::PRIVATE_IDENTIFIER {
-                    self.unported("narrowing by a private name");
+                    let target = self.get_reference_candidate(right_node);
+                    if !self.is_matching_reference(r.node, target) {
+                        return t;
+                    }
+                    let symbol = self.lookup_symbol_for_private_identifier(left_node);
+                    if symbol == 0 {
+                        return t;
+                    }
+                    let class = self.symbol(symbol).parent;
+                    let declaration = self.symbol(symbol).value_declaration;
+                    let target_type = if self.has_modifier(declaration, mf::STATIC) {
+                        self.get_type_of_symbol(class)
+                    } else {
+                        self.get_declared_type_of_symbol(class)
+                    };
+                    return self.get_narrowed_type(t, target_type, assume_true, true);
                 }
                 let target = self.get_reference_candidate(right_node);
                 if self.contains_missing_type(t) && self.is_access(r.node) {

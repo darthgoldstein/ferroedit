@@ -576,8 +576,28 @@ impl<'p> Checker<'p> {
         arguments.len() == 1 && (!require_string_literal || u::is_string_literal_like(self.tree(n), arguments[0].id))
     }
 
-    fn check_and_report_error_for_invalid_initializer(&mut self, _location: Node, _name: Atom, _property: Node, _result: SymbolId) -> bool {
-        self.unported("checkAndReportErrorForInvalidInitializer")
+    fn check_and_report_error_for_invalid_initializer(&mut self, location: Node, name: Atom, property: Node, result: SymbolId) -> bool {
+        if self.program.options.emit_standard_class_fields() {
+            return false;
+        }
+        if location.is_some() && result == 0 && self.check_and_report_error_for_missing_prefix(location, name) {
+            return true;
+        }
+        let type_node = self.child(property, F::Type);
+        let in_type = location.is_some()
+            && type_node.is_some()
+            && self.pos(type_node) <= self.pos(location)
+            && self.pos(location) <= self.end(type_node);
+        let message = if in_type {
+            d::Type_of_instance_member_variable_0_cannot_reference_identifier_1_declared_in_the_constructor
+        } else {
+            d::Initializer_of_instance_member_variable_0_cannot_reference_identifier_1_declared_in_the_constructor
+        };
+        let property_name = self.name(property);
+        let property_name = self.declaration_name_to_string(property_name);
+        let diagnostic_name = self.diagnostic_name(location, name);
+        self.error(location, message, &[&property_name, &diagnostic_name]);
+        true
     }
 
     fn on_successfully_resolved_symbol(

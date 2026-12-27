@@ -450,7 +450,7 @@ impl<'p> Checker<'p> {
             name.extend(self.symbol_name_as_written(symbol));
             name
         } else {
-            self.symbol_name_as_written(symbol)
+            self.quoted_module_name(symbol).unwrap_or_else(|| self.symbol_name_as_written(symbol))
         }
     }
 

@@ -98,7 +98,8 @@ impl<'p> Checker<'p> {
             if !u::is_dotted_name(self.tree(expression), expression.id) {
                 self.error(expression, d::Assertions_require_the_call_target_to_be_an_identifier_or_qualified_name, &[]);
             } else if self.get_effects_signature(node).is_none() {
-                self.unported("assertion calls without explicit annotations");
+                let diagnostic = self.error(expression, d::Assertions_require_every_name_in_the_call_target_to_be_declared_with_an_explicit_type_annotation, &[]);
+                self.get_type_of_dotted_name(expression, Some(diagnostic));
             }
         }
         if in_js {
@@ -851,7 +852,11 @@ impl<'p> Checker<'p> {
         let parent = self.parent(node);
         let instanceof_right = self.kind(parent) == k::BINARY_EXPRESSION && self.child(parent, F::Right) == node;
         if !instanceof_right && u::is_optional_chain(self.tree(parent), parent.id) {
-            self.unported("this arguments in optional chains");
+            return if u::is_optional_chain_root(self.tree(parent), parent.id) {
+                self.get_non_nullable_type(t)
+            } else {
+                self.remove_optional_type_marker(t)
+            };
         }
         t
     }

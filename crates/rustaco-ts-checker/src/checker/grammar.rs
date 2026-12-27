@@ -208,7 +208,15 @@ impl<'p> Checker<'p> {
                         self.grammar_error_on_first_token(node, d::Decorators_are_not_valid_here)
                     };
                 } else if legacy && matches!(kind, k::GET_ACCESSOR | k::SET_ACCESSOR) {
-                    self.unported("decorators on accessor pairs");
+                    let symbol = self.get_symbol_of_declaration(node);
+                    let other_kind = if kind == k::SET_ACCESSOR { k::GET_ACCESSOR } else { k::SET_ACCESSOR };
+                    let other = self.get_declaration_of_kind(symbol, other_kind);
+                    if other.is_some()
+                        && self.pos(other) < self.pos(node)
+                        && self.elements(other, F::Modifiers).iter().any(|&m| self.kind(m) == k::DECORATOR)
+                    {
+                        return self.grammar_error_on_first_token(node, d::Decorators_cannot_be_applied_to_multiple_get_Slashset_accessors_of_the_same_name);
+                    }
                 }
                 if flags & !(mf::EXPORT | mf::DEFAULT | mf::DECORATOR) != 0 {
                     return self.grammar_error_on_node(modifier, d::Decorators_are_not_valid_here, &[]);

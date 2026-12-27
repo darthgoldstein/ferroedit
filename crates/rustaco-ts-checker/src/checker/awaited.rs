@@ -11,6 +11,7 @@ use super::relations::Relation;
 use super::Checker;
 use crate::diagnostics::{Diagnostic, MessageChain};
 use crate::generated::flags::{symbol_flags as sf, type_facts, type_flags as tf, union_reduction};
+use super::declared::utf16;
 
 /// Where an error about a type that cannot be awaited goes.
 #[derive(Clone, Copy)]
@@ -430,7 +431,16 @@ impl<'p> Checker<'p> {
     pub(crate) fn check_async_function_return_type(&mut self, node: Node, type_node: Node, error_location: Node) {
         let return_type = self.get_type_from_type_node(type_node);
         if self.program.options.emit_script_target() < 2 {
-            self.unported("async return types before ES2015");
+            if !self.check_es5_async_return_type(node, type_node, error_location, return_type) {
+                return;
+            }
+            self.check_awaited_type(
+                return_type,
+                false,
+                node,
+                d::The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member,
+            );
+            return;
         }
         if self.is_error_type(return_type) {
             return;
@@ -457,12 +467,98 @@ impl<'p> Checker<'p> {
             }
             return;
         }
-        let _ = (node, F::Body);
         self.check_awaited_type(
             return_type,
             false,
             node,
             d::The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member,
         );
+    }
+
+    /// The branch of `checkAsyncFunctionReturnType` for targets before ES2015.
+    fn check_es5_async_return_type(&mut self, node: Node, type_node: Node, error_location: Node, return_type: TypeId) -> bool {
+        if self.is_error_type(return_type) {
+            return false;
+        }
+        let constructor_name = match self.kind(type_node) {
+            k::TYPE_REFERENCE => self.child(type_node, F::TypeName),
+            k::EXPRESSION_WITH_TYPE_ARGUMENTS => {
+                let expression = self.expression(type_node);
+                if u::is_entity_name_expression(self.tree(expression), expression.id) { expression } else { Node::NONE }
+            }
+            k::IDENTIFIER | k::QUALIFIED_NAME => type_node,
+            _ => Node::NONE,
+        };
+        let not_a_promise = d::Type_0_is_not_a_valid_async_function_return_type_in_ES5_because_it_does_not_refer_to_a_Promise_compatible_constructor_value;
+        if constructor_name.is_none() {
+            let text = self.type_to_string(return_type);
+            self.report_invalid_async_return_type(type_node, error_location, not_a_promise, &text);
+            return false;
+        }
+        let symbol = self.resolve_entity_name(constructor_name, sf::VALUE, true, false, Node::NONE);
+        let constructor_type = if symbol != 0 { self.get_type_of_symbol(symbol) } else { self.intrinsics.error };
+        if self.is_error_type(constructor_type) {
+            let is_promise = self.kind(constructor_name) == k::IDENTIFIER
+                && self.text_u16(constructor_name) == utf16("Promise").as_slice()
+                && {
+                    let promise = self.global_promise_type(false);
+                    promise != 0 && self.get_target_type(return_type) == promise
+                };
+            if is_promise {
+                self.error(
+                    error_location,
+                    d::An_async_function_or_method_in_ES5_requires_the_Promise_constructor_Make_sure_you_have_a_declaration_for_the_Promise_constructor_or_include_ES2015_in_your_lib_option,
+                    &[],
+                );
+            } else {
+                let text = self.entity_name_to_string(constructor_name);
+                self.report_invalid_async_return_type(type_node, error_location, not_a_promise, &text);
+            }
+            return false;
+        }
+        let mut constructor_like = self.get_global_type_or_zero("PromiseConstructorLike", 0);
+        if constructor_like == 0 {
+            constructor_like = self.get_global_type("PromiseConstructorLike", 0, true);
+        }
+        if constructor_like == self.intrinsics.empty_object {
+            let text = self.entity_name_to_string(constructor_name);
+            self.report_invalid_async_return_type(type_node, error_location, not_a_promise, &text);
+            return false;
+        }
+        let related = if type_node == error_location {
+            self.check_type_assignable_to(constructor_type, constructor_like, error_location, Some(not_a_promise))
+        } else {
+            let chain = MessageChain::new(d::The_return_type_of_an_async_function_or_method_must_be_the_global_Promise_T_type, &[]);
+            self.check_type_related_to(constructor_type, constructor_like, Relation::Assignable, error_location, Some(not_a_promise), Some(&chain), None)
+        };
+        if !related {
+            return false;
+        }
+        let root = self.get_first_identifier(constructor_name);
+        let name = self.text(root);
+        let locals = self.node_locals(node);
+        let colliding = if locals != 0 { self.get_symbol(locals, name, sf::VALUE) } else { 0 };
+        if colliding != 0 {
+            let declaration = self.symbol(colliding).value_declaration;
+            let root_text = self.text_u16(root).to_vec();
+            let text = self.entity_name_to_string(constructor_name);
+            self.error(
+                declaration,
+                d::Duplicate_identifier_0_Compiler_uses_declaration_1_to_support_async_functions,
+                &[&root_text, &text],
+            );
+            return false;
+        }
+        true
+    }
+
+    fn report_invalid_async_return_type(&mut self, type_node: Node, error_location: Node, message: Message, name: &[u16]) {
+        if type_node == error_location {
+            self.error(error_location, message, &[name]);
+        } else {
+            let index = self.error(error_location, d::The_return_type_of_an_async_function_or_method_must_be_the_global_Promise_T_type, &[]);
+            let related = self.diagnostic_for_node(type_node, message, &[name]);
+            self.diagnostics[index].related.push(related);
+        }
     }
 }

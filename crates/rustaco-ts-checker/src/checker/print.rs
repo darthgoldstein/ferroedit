@@ -8,6 +8,7 @@ use rustaco_ts_syntax::chars::{is_identifier_start, is_identifier_text};
 use rustaco_ts_syntax::kind as k;
 use rustaco_ts_syntax::scanner::number_to_string;
 use rustaco_ts_syntax::schema::F;
+use rustaco_ts_syntax::utilities as u;
 
 mod reuse;
 
@@ -1137,7 +1138,9 @@ impl<'p> Checker<'p> {
         }
         for &info in resolved.index_infos.iter() {
             let elided = self.object_flags(t) & of::REVERSE_MAPPED != 0;
-            members.push(self.print_index_signature(info, builder, elided));
+            if !self.print_computed_name_members(info, builder, elided, &mut members) {
+                members.push(self.print_index_signature(info, builder, elided));
+            }
         }
         let properties = resolved.properties.clone();
         for (index, &property) in properties.iter().enumerate() {
@@ -1152,11 +1155,50 @@ impl<'p> Checker<'p> {
         members
     }
 
-    fn print_index_signature(&mut self, info: IndexInfoId, builder: &mut Builder, elided: bool) -> Vec<u16> {
-        let IndexInfo { key_type, type_, is_readonly, declaration, components } = self.index_infos[info as usize];
-        if components != 0 {
-            self.unported("printing index signatures from computed names");
+    /// An index signature written as the computed names that made it, when all can be named here.
+    fn print_computed_name_members(&mut self, info: IndexInfoId, builder: &mut Builder, elided: bool, members: &mut Vec<Vec<u16>>) -> bool {
+        let IndexInfo { is_readonly, components, .. } = self.index_infos[info as usize];
+        if components == 0 || builder.enclosing.is_none() {
+            return false;
         }
+        let declarations = self.index_components[components as usize - 1].clone();
+        for &declaration in declarations.iter() {
+            let name = self.name(declaration);
+            let expression = self.expression(name);
+            if !u::is_entity_name_expression(self.tree(expression), expression.id)
+                || !self.entity_name_is_reusable(expression, sf::VALUE | sf::EXPORT_VALUE, builder)
+            {
+                return false;
+            }
+        }
+        for declaration in declarations {
+            if self.has_late_bindable_name(declaration) {
+                continue;
+            }
+            let name = self.name(declaration);
+            let expression = self.expression(name);
+            let entity = self.entity_name_to_string(expression);
+            let optional = matches!(
+                self.kind(declaration),
+                k::PROPERTY_SIGNATURE | k::PROPERTY_DECLARATION | k::METHOD_SIGNATURE | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR
+            ) && self.child(declaration, F::QuestionToken).is_some();
+            let value = if elided {
+                self.elided(builder).text
+            } else {
+                let symbol = self.get_symbol_of_declaration(declaration);
+                let t = self.get_type_of_symbol(symbol);
+                self.print_type(t, builder).text
+            };
+            let readonly = if is_readonly { "readonly " } else { "" };
+            let question = if optional { "?" } else { "" };
+            builder.length += entity.len() + 2;
+            members.push(concat(&[&utf16(readonly), &utf16("["), &entity, &utf16("]"), &utf16(question), &utf16(": "), &value, &utf16(";")]));
+        }
+        true
+    }
+
+    fn print_index_signature(&mut self, info: IndexInfoId, builder: &mut Builder, elided: bool) -> Vec<u16> {
+        let IndexInfo { key_type, type_, is_readonly, declaration, .. } = self.index_infos[info as usize];
         let name = if declaration.is_some() {
             match self.elements(declaration, F::Parameters).first().copied() {
                 Some(parameter) => {
@@ -1374,6 +1416,18 @@ impl<'p> Checker<'p> {
     // Signatures.
 
     fn print_signature(&mut self, signature: SignatureId, shape: SignatureShape, builder: &mut Builder) -> Printed {
+        // Types written inside an instantiated signature are read through its mapper.
+        let outer = builder.mapper;
+        let mapper = self.signatures[signature as usize].mapper;
+        if mapper != 0 {
+            builder.mapper = mapper;
+        }
+        let printed = self.print_signature_in_scope(signature, shape, builder);
+        builder.mapper = outer;
+        printed
+    }
+
+    fn print_signature_in_scope(&mut self, signature: SignatureId, shape: SignatureShape, builder: &mut Builder) -> Printed {
         let mut expanded = self.expanded_parameters(signature);
         // A spread before the end is written as the parameters are declared.
         let spread_early = expanded.len() > 1
@@ -1876,7 +1930,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The symbol behind the module's name, written as an import type writes it.
-    fn module_specifier_of(&mut self, symbol: SymbolId) -> Option<Vec<u16>> {
+    pub(crate) fn module_specifier_of(&mut self, symbol: SymbolId) -> Option<Vec<u16>> {
         if self.symbol(symbol).flags & sf::MODULE == 0 {
             return None;
         }
@@ -1897,6 +1951,11 @@ impl<'p> Checker<'p> {
     fn qualified_name(&mut self, symbol: SymbolId) -> Vec<u16> {
         let parent = self.get_parent_of_symbol(symbol);
         let name = self.symbol_name_as_written(symbol);
+        // An unresolved name is written back as the source qualified it.
+        if parent != 0 && self.get_check_flags(symbol) & cf::UNRESOLVED != 0 {
+            let outer = self.qualified_name(parent);
+            return concat(&[&outer, &utf16("."), &name]);
+        }
         if parent == 0 || parent == symbol || self.symbol(parent).flags & (sf::TYPE_LITERAL | sf::OBJECT_LITERAL) != 0 {
             return name;
         }

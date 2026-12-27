@@ -437,4 +437,6 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   one('members-two-space', `export class C {\n  a = 1;\n  m() {}\n}\nexport interface I {\n  b: string;\n}\ndeclare const c: C; declare const i: I;\nc.x = 2; c.go(1); i.y; i.run('a', 2);\n`),
   one('members-two-space-js', `export class C {\n  constructor() {\n    this.a = 1;\n  }\n}\nconst c = new C();\nc.b;\n`, { checkJs: true, allowJs: true, strict: true }, 'a.js'),
   many('functions-elsewhere', { 'lib.ts': "import './other';\nexport namespace N {\n  export const a = 1;\n}\nexport enum S {\n  A = \"A\",\n}\nexport const v = 1;\n", 'other.ts': 'export {};\n', 'main.ts': "import * as lib from './lib';\nimport { N, S } from './lib';\nlib.go(1); N.run('x'); S.B; lib.missing; new lib.Thing();\n" }, { strict: true }),
+  one('return-value', `function a(): number { 1 + 2 }\nfunction b(): { a: number } { a: 1 }\nconst c: () => number = () => { 42 };\ndeclare function f(g: () => { x: string }): void;\nf(() => { x: 'y' });\nf(function () { x: 'y' });\nconst d: () => { y: number } = () => { { y: 2 } };\nconst e: (n: number) => Promise<number> = async (n) => { n };\nclass C { m(): string { 'm' } get g(): number { 3 } }\nconst h: () => object = () => { a: 'b' };\n`),
+  one('return-value-bare', `const a: () => number = () => {\n  1\n}\nfunction b(): boolean {\n  true\n}\n`),
 ];

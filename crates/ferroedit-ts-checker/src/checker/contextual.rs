@@ -385,7 +385,7 @@ impl<'p> Checker<'p> {
         None
     }
 
-    fn get_contextual_type_for_argument(&mut self, call: Node, argument: Node) -> Option<TypeId> {
+    pub(crate) fn get_contextual_type_for_argument(&mut self, call: Node, argument: Node) -> Option<TypeId> {
         if self.kind(call) == k::CALL_EXPRESSION && self.kind(self.expression(call)) == k::IMPORT_KEYWORD {
             let index = self.elements(call, F::Arguments).iter().position(|&a| a == argument)?;
             return Some(match index {

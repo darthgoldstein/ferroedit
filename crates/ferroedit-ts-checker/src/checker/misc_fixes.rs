@@ -10,7 +10,15 @@ use ferroedit_ts_syntax::utilities as u;
 use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
 use super::data::*;
 use super::Checker;
-use crate::generated::flags::{type_flags as tf, union_reduction};
+use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf, type_flags as tf, union_reduction};
+
+struct ReturnValue {
+    declaration: Node,
+    statement: Node,
+    expression: Vec<u16>,
+    parentheses: bool,
+    wrap: bool,
+}
 
 /// The codes each of these answers.
 pub(crate) fn answers(code: u32) -> bool {
@@ -48,6 +56,169 @@ pub(crate) fn answers(code: u32) -> bool {
 }
 
 impl<'p> Checker<'p> {
+    /// `returnValueCorrect`: a function body that is one expression, or looks like one object,
+    /// where its value was meant to come back.
+    pub(crate) fn fix_return_value(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
+        const NAME: &str = "returnValueCorrect";
+        let Some(info) = self.return_value_info(fixes, code, start) else { return };
+        let body = self.body(info.declaration);
+        let arrow = self.kind(info.declaration) == k::ARROW_FUNCTION;
+        if info.wrap {
+            let mut tracker = Tracker::default();
+            let text = [units("("), info.expression, units(")")].concat();
+            self.replace(&mut tracker, body, text);
+            let message = d::Wrap_the_following_body_with_parentheses_which_should_be_an_object_literal;
+            self.fix(fixes, tracker, NAME, description(message, &[]), out);
+            return;
+        }
+        let mut tracker = Tracker::default();
+        let mut statement = [units("return "), info.expression.clone()].concat();
+        if self.probably_uses_semicolons(fixes.file) {
+            statement.push(u16::from(b';'));
+        }
+        self.replace(&mut tracker, info.statement, statement);
+        self.fix(fixes, tracker, NAME, description(d::Add_a_return_statement, &[]), out);
+        if arrow {
+            let mut tracker = Tracker::default();
+            let text = if info.parentheses {
+                [units("("), info.expression, units(")")].concat()
+            } else {
+                info.expression
+            };
+            self.replace(&mut tracker, body, text);
+            self.fix(fixes, tracker, NAME, description(d::Remove_braces_from_arrow_function_body, &[]), out);
+        }
+    }
+
+    fn return_value_info(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32) -> Option<ReturnValue> {
+        let token = self.token_for(fixes, start);
+        let node = token.node;
+        let parent = self.token_parent(token);
+        if parent.is_none() {
+            return None;
+        }
+        let declaration = self.find_ancestor(parent, |c, n| u::is_function_like_declaration_kind(c.kind(n)));
+        if code == d::A_function_whose_declared_type_is_neither_undefined_void_nor_any_must_return_a_value.code {
+            if declaration.is_none() || self.body(declaration).is_none() {
+                return None;
+            }
+            let annotation = self.type_node(declaration);
+            // The token the error starts at is inside the annotation.
+            if annotation.is_none() || start < self.pos(annotation) || start >= self.end(annotation) {
+                return None;
+            }
+            let expected = self.get_type_from_type_node(annotation);
+            return self.return_value_of(declaration, expected, false);
+        }
+        if code == d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1.code {
+            if declaration.is_none() || self.body(declaration).is_none() {
+                return None;
+            }
+            let call = self.parent(declaration);
+            if self.kind(call) != k::CALL_EXPRESSION || !self.elements(call, F::Arguments).contains(&declaration) {
+                return None;
+            }
+            let expected = self.get_contextual_type_for_argument(call, declaration)?;
+            return self.return_value_of(declaration, expected, true);
+        }
+        if !token.written || !self.is_declaration_name_node(node) || !(self.is_variable_like(parent) || self.kind(parent) == k::JSX_ATTRIBUTE) {
+            return None;
+        }
+        let initializer = match self.kind(parent) {
+            k::JSX_ATTRIBUTE => {
+                let value = self.initializer(parent);
+                if value.is_some() && self.kind(value) == k::JSX_EXPRESSION {
+                    self.expression(value)
+                } else {
+                    Node::NONE
+                }
+            }
+            k::VARIABLE_DECLARATION | k::PARAMETER | k::BINDING_ELEMENT | k::PROPERTY_DECLARATION | k::PROPERTY_ASSIGNMENT => self.initializer(parent),
+            _ => Node::NONE,
+        };
+        if initializer.is_none() || !u::is_function_like_declaration_kind(self.kind(initializer)) || self.body(initializer).is_none() {
+            return None;
+        }
+        let expected = self.get_type_of_node(parent);
+        self.return_value_of(initializer, expected, true)
+    }
+
+    /// `getFixInfo`
+    fn return_value_of(&mut self, declaration: Node, expected: TypeId, function: bool) -> Option<ReturnValue> {
+        let body = self.body(declaration);
+        if self.kind(body) != k::BLOCK {
+            return None;
+        }
+        let statements = self.elements(body, F::Statements);
+        let &[statement] = statements.as_slice() else { return None };
+        let arrow = self.kind(declaration) == k::ARROW_FUNCTION;
+        // `{ label: value }` reads as a block with a labelled statement in it.
+        let labelled = |checker: &Self, n: Node| {
+            if checker.kind(n) != k::LABELED_STATEMENT {
+                return None;
+            }
+            let inner = checker.child(n, F::Statement);
+            (checker.kind(inner) == k::EXPRESSION_STATEMENT).then(|| (checker.child(n, F::Label), checker.expression(inner)))
+        };
+        if self.kind(statement) == k::EXPRESSION_STATEMENT {
+            let expression = self.expression(statement);
+            let t = self.get_type_of_node(expression);
+            if !self.fixed_is_assignable(declaration, t, expected, function) {
+                return None;
+            }
+            let written = self.node_text(expression);
+            let parentheses = self.kind(expression) == k::OBJECT_LITERAL_EXPRESSION
+                || self.kind(expression) == k::BINARY_EXPRESSION && self.operator(expression) == k::COMMA_TOKEN;
+            return Some(ReturnValue { declaration, statement, expression: written, parentheses, wrap: false });
+        }
+        let (found, wrap) = if let Some(found) = labelled(self, statement) {
+            (found, arrow)
+        } else if self.kind(statement) == k::BLOCK {
+            let inner = self.elements(statement, F::Statements);
+            let &[only] = inner.as_slice() else { return None };
+            (labelled(self, only)?, false)
+        } else {
+            return None;
+        };
+        let (label, value) = found;
+        let name = self.text(label);
+        let value_type = self.get_type_of_node(value);
+        let property = self.create_symbol(sf::PROPERTY, name);
+        self.links_mut(property).type_ = Some(value_type);
+        let members = self.create_symbol_table();
+        self.table_set(members, name, property);
+        let object = self.create_anonymous_type(0, members, Default::default(), Default::default(), Default::default());
+        if !self.fixed_is_assignable(declaration, object, expected, function) {
+            return None;
+        }
+        let expression = [units("{ "), self.node_text(label), units(": "), self.node_text(value), units(" }")].concat();
+        Some(ReturnValue { declaration, statement, expression, parentheses: true, wrap })
+    }
+
+    /// `checkFixedAssignableTo`
+    fn fixed_is_assignable(&mut self, declaration: Node, mut t: TypeId, expected: TypeId, function: bool) -> bool {
+        if function {
+            let signature = self.get_signature_from_declaration(declaration);
+            if self.has_modifier(declaration, mf::ASYNC) {
+                t = self.create_promise_type(t);
+            }
+            let mut returning = self.signatures[signature as usize].clone();
+            returning.resolved_return_type = Some(t);
+            returning.resolved_type_predicate = Some(None);
+            returning.instantiations = None;
+            returning.erased_signature_cache = 0;
+            returning.canonical_signature_cache = 0;
+            returning.base_signature_cache = 0;
+            returning.implementation_signature_cache = 0;
+            returning.isolated_signature_type = 0;
+            returning.optional_call_signature_cache = (0, 0);
+            let returning = self.create_signature(returning);
+            let members = self.create_symbol_table();
+            t = self.create_anonymous_type(0, members, vec![returning].into(), Default::default(), Default::default());
+        }
+        self.is_type_assignable_to(t, expected)
+    }
+
     pub(crate) fn fix_misc(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
         if code == d::Module_0_declares_1_locally_but_it_is_not_exported.code {
             self.fix_not_exported(fixes, start, out);

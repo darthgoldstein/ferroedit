@@ -221,6 +221,13 @@ impl<'p> Checker<'p> {
             self.fix_spelling(fixes, code, start, out);
         }
         if is(&[
+            d::A_function_whose_declared_type_is_neither_undefined_void_nor_any_must_return_a_value,
+            d::Type_0_is_not_assignable_to_type_1,
+            d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1,
+        ]) {
+            self.fix_return_value(fixes, code, start, out);
+        }
+        if is(&[
             d::Property_0_does_not_exist_on_type_1,
             d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
             d::Property_0_is_missing_in_type_1_but_required_in_type_2,
@@ -714,7 +721,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The node a token is a child of.
-    fn token_parent(&self, token: Token) -> Node {
+    pub(crate) fn token_parent(&self, token: Token) -> Node {
         if token.written {
             self.parent(token.node)
         } else {
@@ -869,7 +876,7 @@ impl<'p> Checker<'p> {
     }
 
     /// Replaces a node with a node the printer writes as `text`.
-    fn replace(&self, tracker: &mut Tracker, n: Node, text: Vec<u16>) {
+    pub(crate) fn replace(&self, tracker: &mut Tracker, n: Node, text: Vec<u16>) {
         tracker.printed.push(tracker.changes.len());
         tracker.changes.push((n.file, self.fix_start(n), self.end(n), text));
     }
@@ -1138,7 +1145,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn fix(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
+    pub(crate) fn fix(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
         let changes = self.finish(fixes, tracker);
         out.push(CodeFix { fix_name, description, changes });
     }

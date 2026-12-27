@@ -695,7 +695,12 @@ impl<'p> Checker<'p> {
         let mut combined = 0;
         if u::is_declaration(self.tree(first), first.id) {
             combined = u::combined_modifier_flags(self.tree(first), first.id);
-            if self.is_deprecated_declaration(first) {
+            // A parameter's comment gives it no modifiers (`getRawJSDocModifierFlagsNoCache`).
+            let mut root = first;
+            while matches!(self.kind(root), k::BINDING_ELEMENT | k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
+                root = self.parent(root);
+            }
+            if self.kind(root) != k::PARAMETER && self.is_deprecated_declaration(first) {
                 combined |= mf::DEPRECATED;
             }
             combined &= !exclude;

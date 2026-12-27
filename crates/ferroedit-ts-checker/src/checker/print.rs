@@ -396,7 +396,6 @@ impl<'p> Checker<'p> {
     pub(crate) fn symbol_to_display(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
         self.external_aliases_only = true;
         let chain = self.symbol_chain(symbol, enclosing, meaning);
-        self.external_aliases_only = false;
         let mut names = Vec::new();
         for (i, &s) in chain.iter().enumerate() {
             let mut name = self.symbol_name_as_written(s);
@@ -412,6 +411,8 @@ impl<'p> Checker<'p> {
             }
             names.push(name);
         }
+        // The type arguments of a container are named the same way.
+        self.external_aliases_only = false;
         let mut text = Vec::new();
         for (i, name) in names.into_iter().enumerate() {
             if i == 0 {

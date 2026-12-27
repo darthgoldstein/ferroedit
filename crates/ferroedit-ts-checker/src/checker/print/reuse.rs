@@ -208,8 +208,13 @@ impl<'p> Checker<'p> {
             return false;
         }
         written == 0 || {
+            // `getSymbolIfSameReference`: two names of one thing.
             let a = self.get_export_symbol_of_value_symbol_if_exported(here);
             let b = self.get_export_symbol_of_value_symbol_if_exported(written);
+            let a = self.get_merged_symbol(a);
+            let b = self.get_merged_symbol(b);
+            let a = self.resolve_symbol(a);
+            let b = self.resolve_symbol(b);
             self.get_merged_symbol(a) == self.get_merged_symbol(b)
         }
     }

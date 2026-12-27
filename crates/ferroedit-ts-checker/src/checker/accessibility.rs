@@ -12,7 +12,8 @@ use crate::generated::flags::{symbol_flags as sf, type_flags as tf};
 struct Search {
     enclosing: Node,
     meaning: u32,
-    visited: Vec<TableId>,
+    /// The tables each symbol is being looked for in (`visitedSymbolTablesMap`).
+    visited: Vec<(SymbolId, TableId)>,
     /// Only aliases that import an external module may stand in the chain.
     external_only: bool,
 }
@@ -130,10 +131,10 @@ impl<'p> Checker<'p> {
         local: bool,
         search: &mut Search,
     ) -> Option<Vec<SymbolId>> {
-        if search.visited.contains(&table) {
+        if search.visited.contains(&(symbol, table)) {
             return None;
         }
-        search.visited.push(table);
+        search.visited.push((symbol, table));
         let result = self.try_symbol_table(symbol, table, ignore_qualification, local, search);
         search.visited.pop();
         result

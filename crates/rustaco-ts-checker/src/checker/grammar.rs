@@ -481,14 +481,28 @@ impl<'p> Checker<'p> {
                 }
                 k::IN_KEYWORD | k::OUT_KEYWORD => {
                     let (flag, text) = if token == k::IN_KEYWORD { (mf::IN, "in") } else { (mf::OUT, "out") };
+                    // A JSDoc `@template` belongs to what its comment is on, or to a typedef there.
+                    let mut owner = parent;
                     if self.kind(parent) == k::JS_DOC_TEMPLATE_TAG {
-                        self.unported("variance modifiers in JSDoc");
+                        let host = rustaco_ts_syntax::utilities::effective_js_doc_host(self.tree(parent), parent.id);
+                        if host != 0 {
+                            owner = self.at(parent, host);
+                        } else {
+                            let doc = self.find_ancestor(parent, |c, n| c.kind(n) == k::JS_DOC);
+                            let typedef = if doc.is_some() {
+                                self.elements(doc, F::Tags).iter().copied().find(|&t| self.kind(t) == k::JS_DOC_TYPEDEF_TAG)
+                            } else {
+                                None
+                            };
+                            owner = typedef.unwrap_or(parent);
+                        }
                     }
                     let allowed = kind == k::TYPE_PARAMETER
-                        && (parent.is_none()
-                            || self.kind(parent) == k::INTERFACE_DECLARATION
-                            || parent_is_class
-                            || self.kind(parent) == k::TYPE_ALIAS_DECLARATION);
+                        && (owner.is_none()
+                            || self.kind(owner) == k::INTERFACE_DECLARATION
+                            || self.is_class_like(owner)
+                            || self.kind(owner) == k::TYPE_ALIAS_DECLARATION
+                            || self.kind(owner) == k::JS_DOC_TYPEDEF_TAG);
                     if !allowed {
                         return self.modifier_error(modifier, d::_0_modifier_can_only_appear_on_a_type_parameter_of_a_class_interface_or_type_alias, &[text]);
                     }

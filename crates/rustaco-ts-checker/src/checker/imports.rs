@@ -507,8 +507,19 @@ impl<'p> Checker<'p> {
             self.grammar_error_on_node(attributes, message, &[]);
             return;
         }
-        if (101..=199).contains(&module_kind) {
-            self.unported("import attributes under node module resolution");
+        if (102..=199).contains(&module_kind) && !with {
+            self.grammar_error_on_first_token(attributes, d::Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert);
+            return;
+        }
+        let specifier = self.child(declaration, F::ModuleSpecifier);
+        if specifier.is_some() && self.emit_syntax_for(specifier) == 1 {
+            let message = if with {
+                d::Import_attributes_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls
+            } else {
+                d::Import_assertions_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls
+            };
+            self.grammar_error_on_node(attributes, message, &[]);
+            return;
         }
         if type_only {
             let message = if with {

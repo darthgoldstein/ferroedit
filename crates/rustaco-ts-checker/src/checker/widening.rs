@@ -210,7 +210,8 @@ impl<'p> Checker<'p> {
             }
             k::JS_DOC_SIGNATURE => {
                 if strict && self.kind(self.parent(declaration)) == k::JS_DOC_OVERLOAD_TAG {
-                    self.unported("implicit return of a JSDoc overload");
+                    let tag_name = self.child(self.parent(declaration), F::TagName);
+                    self.error(tag_name, d::This_overload_implicitly_returns_the_type_0_because_it_lacks_a_return_type_annotation, &[&type_text]);
                 }
                 return;
             }

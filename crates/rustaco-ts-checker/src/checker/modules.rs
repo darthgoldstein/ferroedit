@@ -132,7 +132,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getEmitSyntaxForUsageLocation`: 1 for `require`, 99 for `import`, 0 where neither.
-    fn emit_syntax_for(&self, specifier: Node) -> u32 {
+    pub(crate) fn emit_syntax_for(&self, specifier: Node) -> u32 {
         let parent = self.parent(specifier);
         if self.kind(parent) == k::EXTERNAL_MODULE_REFERENCE || self.is_require_call(parent, false) {
             return 1;
@@ -160,8 +160,8 @@ impl<'p> Checker<'p> {
         }
         let file = self.source_file_of_module(module);
         file.is_some() && {
-            let name = &self.program.files[file.file as usize].file_name;
-            name.ends_with(".json") || name.ends_with(".d.json.ts")
+            // The worker reads a `.json` file as whatever its settings say scripts are.
+            self.tree(file).script_kind == 6 || self.program.files[file.file as usize].file_name.ends_with(".d.json.ts")
         }
     }
 

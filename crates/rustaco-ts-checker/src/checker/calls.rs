@@ -1098,10 +1098,7 @@ impl<'p> Checker<'p> {
                 let instantiated = self.instantiate_type(constraint, mapper);
                 let target = self.get_type_with_this_argument(instantiated, argument, false);
                 let error_node = if report { nodes[i] } else { Node::NONE };
-                if chain.is_some() {
-                    self.unported("type argument errors under a head message");
-                }
-                if !self.check_type_related_to(argument, target, Relation::Assignable, error_node, Some(message), None, None) {
+                if !self.check_type_related_to(argument, target, Relation::Assignable, error_node, Some(message), chain.as_ref(), None) {
                     return None;
                 }
             }

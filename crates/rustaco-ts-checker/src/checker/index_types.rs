@@ -296,11 +296,7 @@ impl<'p> Checker<'p> {
                 return None;
             }
             return Some(if flags & access::WRITING != 0 {
-                let result = self.get_intersection_type(&types);
-                if alias_symbol != 0 {
-                    self.unported("aliased intersections of indexed accesses");
-                }
-                result
+                self.get_intersection_type_ex(&types, 0, alias_symbol, alias_type_arguments)
             } else {
                 self.get_union_type_ex(&types, union_reduction::LITERAL, alias_symbol, alias_type_arguments, 0)
             });

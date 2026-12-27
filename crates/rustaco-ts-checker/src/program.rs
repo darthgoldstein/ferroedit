@@ -173,6 +173,10 @@ fn implied_format(file_name: &str, node_kinds: bool, read: &dyn Fn(&str) -> Opti
     if file_name.ends_with(".cts") || file_name.ends_with(".cjs") {
         return 1;
     }
+    // Any other file, such as `.json`, has no format of its own.
+    if ![".ts", ".tsx", ".js", ".jsx"].iter().any(|e| file_name.ends_with(e)) {
+        return 0;
+    }
     let other = if node_kinds { 1 } else { 0 };
     let mut current = directory_path(file_name).to_string();
     loop {

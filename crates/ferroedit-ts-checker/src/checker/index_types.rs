@@ -148,7 +148,7 @@ impl<'p> Checker<'p> {
 
     fn get_literal_type_from_properties(&mut self, t: TypeId, include: u32, include_origin: bool) -> TypeId {
         let has_alias = self.ty(t).alias.is_some();
-        let origin = if include_origin && (self.object_flags(t) & (of::CLASS | of::INTERFACE) != 0 || has_alias) {
+        let origin = if include_origin && (self.object_flags(t) & (of::CLASS | of::INTERFACE | of::REFERENCE) != 0 || has_alias) {
             self.create_index_type(t, 0)
         } else {
             0
@@ -157,7 +157,7 @@ impl<'p> Checker<'p> {
         for &property in self.get_properties_of_type(t).iter() {
             types.push(self.get_literal_type_from_property(property, include, false));
         }
-        for &info in self.index_infos_of_structured_type(t).iter() {
+        for &info in self.get_index_infos_of_type(t).iter() {
             let key = self.index_infos[info as usize].key_type;
             types.push(if info != self.enum_number_index_info && self.is_key_type_included(key, include) {
                 if key == self.intrinsics.string && include & tf::NUMBER != 0 {

@@ -1313,8 +1313,18 @@ impl<'p> Checker<'p> {
                 return;
             }
         }
-        // As written, when the annotation says what the property's type is.
-        let declaration = self.symbol(property).value_declaration;
+        // As written, when the annotation says what the property's type is. A mapped property
+        // has only the declarations of the one it was made from.
+        let mut declaration = self.symbol(property).value_declaration;
+        if declaration.is_none() {
+            let declarations = self.symbol(property).declarations.clone();
+            declaration = declarations
+                .iter()
+                .copied()
+                .find(|&d| self.get_effective_type_annotation_node(d).is_some())
+                .or_else(|| declarations.first().copied())
+                .unwrap_or(Node::NONE);
+        }
         let written = if builder.enclosing.is_some()
             && declaration.is_some()
             && matches!(self.kind(declaration), k::PROPERTY_SIGNATURE | k::PROPERTY_DECLARATION | k::PARAMETER | k::VARIABLE_DECLARATION)
@@ -1324,7 +1334,17 @@ impl<'p> Checker<'p> {
             Node::NONE
         };
         let reused = if written.is_some() && property_type != 0 {
-            self.reuse_annotation(declaration, written, property_type, false, builder)
+            // `requiresAddingImplicitUndefined`: an optional property of a mapped type adds
+            // `undefined` again to what already says it.
+            let add = flags_ & (sf::PROPERTY | sf::OPTIONAL) == sf::PROPERTY | sf::OPTIONAL
+                && self.links(property).mapped_type != 0
+                && self.is_optional_declaration(declaration)
+                && {
+                    let t = self.get_type_of_symbol(property);
+                    let first = if self.ty(t).flags & tf::UNION != 0 { self.types_of(t)[0] } else { t };
+                    self.ty(first).flags & tf::UNDEFINED != 0 && first != self.intrinsics.missing
+                };
+            self.reuse_annotation(declaration, written, property_type, add, builder)
         } else {
             None
         };
@@ -1638,7 +1658,7 @@ impl<'p> Checker<'p> {
         builder.length += name.len() + 6;
         text.extend(name);
         if let Some(constraint) = self.get_constraint_of_type_parameter(t) {
-            let inferred = self.get_inferred_type_parameter_constraint(t);
+            let inferred = self.get_inferred_type_parameter_constraint(t, true);
             if !(inferred != 0 && self.is_type_identical_to(constraint, inferred)) {
                 builder.length += 9;
                 text.extend(utf16(" extends "));

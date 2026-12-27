@@ -263,7 +263,7 @@ impl<'p> Checker<'p> {
                 }
             } else {
                 match self.get_constraint_declaration(t) {
-                    None => self.get_inferred_type_parameter_constraint(t),
+                    None => self.get_inferred_type_parameter_constraint(t, false),
                     Some(node) => {
                         let mut constraint = self.get_type_from_type_node(node);
                         if self.flags(constraint) & tf::ANY != 0 && !self.is_error_type(constraint) {
@@ -285,7 +285,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getInferredTypeParameterConstraint`: of `infer T` in type positions.
-    pub(crate) fn get_inferred_type_parameter_constraint(&mut self, t: TypeId) -> TypeId {
+    pub(crate) fn get_inferred_type_parameter_constraint(&mut self, t: TypeId, omit_type_references: bool) -> TypeId {
         let symbol = self.ty(t).symbol;
         let mut inferences = Vec::new();
         if symbol != 0 {
@@ -299,6 +299,9 @@ impl<'p> Checker<'p> {
                 while self.kind(grand_parent) == k::PARENTHESIZED_TYPE {
                     child = grand_parent;
                     grand_parent = self.parent(grand_parent);
+                }
+                if omit_type_references && self.kind(grand_parent) == k::TYPE_REFERENCE {
+                    continue;
                 }
                 if let Some(inferred) = self.constraint_from_position(t, declaration, child, grand_parent) {
                     inferences.push(inferred);

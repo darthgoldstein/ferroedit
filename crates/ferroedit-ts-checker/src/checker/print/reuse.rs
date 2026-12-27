@@ -118,11 +118,8 @@ impl<'p> Checker<'p> {
         if !add_undefined {
             return Some(printed);
         }
-        let written = self.get_type_from_type_node(existing);
-        let types = if self.ty(written).flags & tf::UNION != 0 { self.types_of(written) } else { vec![written] };
-        if types.into_iter().any(|t| self.ty(t).flags & tf::UNDEFINED != 0) {
-            return Some(printed);
-        }
+        // A parameter that already says `undefined` needs no more (`declaredParameterTypeContainsUndefined`,
+        // which `requires_adding_implicit_undefined` asks); a property does.
         let mut text = printed.union_member();
         text.extend(utf16(" | undefined"));
         Some(Printed::of(Shape::Union, text))

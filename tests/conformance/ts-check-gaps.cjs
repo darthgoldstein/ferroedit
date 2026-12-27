@@ -445,4 +445,5 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   many('invalid-import-bare', { 'eq.d.ts': 'declare function f(): void;\ndeclare namespace f { const a: number; }\nexport = f;\n', 'main.ts': "import * as f from \"./eq\"\nf()\n" }, { strict: true, module: 99, esModuleInterop: true, moduleResolution: 2 }),
   one('export-equals-scope', `declare const x: number;\nexport = x;\n\n`),
   one('jsx-names-js', `function Box() { return <section><custom-tag data-x="1" /><Box.Inner></Box.Inner></section>; }\nBox;\n\n`, { allowJs: true, checkJs: true, jsx: 1 }, 'a.jsx'),
+  one('asserted-returns', `type A = 'x' | 'y';\nfunction f(v: unknown) { return v as 'y' | 'x'; }\nconst g = (v: any) => <A>v;\nclass C { m(v: any) { return (v as A | undefined); } get p() { return null as any as { b: number, a: string }; } }\nfunction h(v: any) { if (v) { return v as A; } return v as A; }\nasync function i(v: any) { return v as A; }\nfunction j(v: any) { return v as const; }\nfunction k(v: any) { function n() { return 1; } return v as Array<number>; }\nfunction l<T>(v: any) { return v as T; }\nl<string>(1); f(1); g(1); new C().m(1); h(1); i(1); j(1); k(1);\n`),
 ];

@@ -1534,7 +1534,10 @@ impl<'p> Checker<'p> {
                 let written = self.written_return_type(declaration);
                 let reused = match written {
                     Some(written) => self.reuse_annotation(declaration, written, returned, false, builder),
-                    None => None,
+                    None => match self.asserted_return_type(declaration) {
+                        Some(node) if self.get_type_from_type_node(node) == returned => self.try_reuse_type_node(node, builder),
+                        _ => None,
+                    },
                 };
                 reused.unwrap_or_else(|| self.print_type(returned, builder)).text
             }
@@ -1774,6 +1777,43 @@ impl<'p> Checker<'p> {
         }
         let written = self.get_effective_return_type_node(declaration);
         written.is_some().then_some(written)
+    }
+
+    /// The type a function without a written return type asserts in its one `return`, which is
+    /// written back as it stands.
+    fn asserted_return_type(&mut self, declaration: Node) -> Option<Node> {
+        if declaration.is_none()
+            || !matches!(
+                self.kind(declaration),
+                k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION | k::METHOD_DECLARATION | k::GET_ACCESSOR
+            )
+            || self.function_flags(declaration) & 3 != 0
+        {
+            return None;
+        }
+        let body = self.body(declaration);
+        if body.is_none() {
+            return None;
+        }
+        let mut expression = if self.kind(body) == k::BLOCK {
+            match self.return_statements(body)[..] {
+                [one] if self.parent(one) == body => self.expression(one),
+                _ => return None,
+            }
+        } else {
+            body
+        };
+        while expression.is_some() {
+            match self.kind(expression) {
+                k::PARENTHESIZED_EXPRESSION => expression = self.expression(expression),
+                k::AS_EXPRESSION | k::TYPE_ASSERTION_EXPRESSION => {
+                    let node = self.type_node(expression);
+                    return (node.is_some() && !self.is_const_type_reference(node)).then_some(node);
+                }
+                _ => break,
+            }
+        }
+        None
     }
 
     fn print_parameter(&mut self, parameter: Parameter, builder: &mut Builder) -> Vec<u16> {

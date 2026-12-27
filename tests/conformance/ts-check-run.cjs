@@ -425,7 +425,7 @@ const PORTED_FIXES = new Set(['addMissingConst', 'fixNaNEquality', 'extendsInter
   'addMissingAwait', 'addMissingAwaitToInitializer', 'fixAwaitInSyncFunction', 'disableJsDiagnostics',
   'addConvertToUnknownForNonOverlappingTypes', 'addMissingDeclareProperty', 'addMissingInvocationForDecorator', 'wrapDecoratorInParentheses',
   'addNameToNamelessParameter', 'correctQualifiedNameToIndexedAccessType', 'fixOverrideModifier', 'fixNoPropertyAccessFromIndexSignature',
-  'fixIncorrectNamedTupleSyntax', 'addMissingNewOperator', 'fixAddModuleReferTypeMissingTypeof', 'fixExpectedComma', 'strictClassInitialization']);
+  'fixIncorrectNamedTupleSyntax', 'addMissingNewOperator', 'fixAddModuleReferTypeMissingTypeof', 'fixExpectedComma', 'strictClassInitialization', 'import']);
 const unported = new Map();
 
 // Wider sources, checked only when asked for by name: each gap in the port shows as a crash.

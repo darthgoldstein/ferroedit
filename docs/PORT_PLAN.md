@@ -1503,7 +1503,7 @@ divergences.
     Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
     Monaco's worker methods from two modules: `rustaco-ts-wasm-syntax`
     (607KB, 200KB gzipped) loads with the worker, and
-    `rustaco-ts-wasm` (2.99MB, 931KB gzipped) on the first request
+    `rustaco-ts-wasm` (3.27MB, 1.02MB gzipped) on the first request
     that needs types. A page opts in through Monaco's own
     `MonacoEnvironment.getWorkerUrl`; the pinned worker is still the
     default. `ts-worker-run.cjs` compares the two through Monaco's
@@ -1525,14 +1525,20 @@ divergences.
     `override`, conversion to `unknown`, `declare` properties,
     decorator calls and parentheses, parameter names, indexed access
     types, element access, named tuple members, missing `new` and
-    `typeof`, and expected commas. Text the printer writes is formatted
+    `typeof`, expected commas, and auto-import of named and default
+    exports (a new import, a name added to an existing one with its
+    ordering and `type` rules, or qualifying by a namespace import;
+    `checker/import_fixes.rs`). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 213 of 213
+    `ts-check-run.cjs --feature=codefixes` compares those: 227 of 227
     cases, and 779 of 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them.
-    Gaps: the other quick fixes (import fixes, infer from usage,
-    missing member and the rest of the 72 registrations); emit (`getEmitOutput` returns
+    Gaps: the other quick fixes (infer from usage, missing function and
+    member, and the rest of the 72 registrations; of auto-import,
+    `export =`, UMD globals, `require`, JSX tags and `paths`/`baseUrl`
+    specifiers are not ported, and `verbatimModuleSyntax` has no
+    multi-file oracle case); emit (`getEmitOutput` returns
     none; transforms and printer are about 34,000 lines); compiler
     option diagnostics return none; module-name completions through
     `paths`/`baseUrl`; a few checker paths report themselves

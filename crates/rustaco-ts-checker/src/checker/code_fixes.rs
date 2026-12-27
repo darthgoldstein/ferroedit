@@ -44,8 +44,8 @@ pub struct CodeFix {
 
 /// What `ChangeTracker` collects: ranges to replace and declarations to delete.
 #[derive(Default)]
-struct Tracker {
-    changes: Vec<(u32, u32, u32, Vec<u16>)>,
+pub(crate) struct Tracker {
+    pub(crate) changes: Vec<(u32, u32, u32, Vec<u16>)>,
     /// The changes whose text is a node the printer writes, which is formatted in place.
     printed: Vec<usize>,
     deleted: Vec<Deleted>,
@@ -59,23 +59,48 @@ enum Deleted {
 
 /// A token of the file, with the written node it is or is part of.
 #[derive(Clone, Copy)]
-struct Token {
+pub(crate) struct Token {
     /// The token itself when it is a written node, else the node it is part of.
-    node: Node,
-    written: bool,
-    kind: u16,
-    start: u32,
-    end: u32,
+    pub(crate) node: Node,
+    pub(crate) written: bool,
+    pub(crate) kind: u16,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
 }
 
 /// One file as the fixes read it.
-struct Fixes<'a> {
-    file: u32,
-    text: &'a [u16],
+pub(crate) struct Fixes<'a> {
+    pub(crate) file: u32,
+    pub(crate) text: &'a [u16],
     tree: Tree,
     written: usize,
-    options: Settings,
+    pub(crate) options: Settings,
 }
+
+/// The errors the import fix answers.
+const IMPORT_CODES: &[Message] = &[
+    d::Cannot_find_name_0,
+    d::Cannot_find_name_0_Did_you_mean_1,
+    d::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
+    d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
+    d::Cannot_find_namespace_0,
+    d::_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead,
+    d::_0_only_refers_to_a_type_but_is_being_used_as_a_value_here,
+    d::No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer,
+    d::_0_cannot_be_used_as_a_value_because_it_was_imported_using_import_type,
+    d::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_jQuery_Try_npm_i_save_dev_types_Slashjquery,
+    d::Cannot_find_name_0_Do_you_need_to_change_your_target_library_Try_changing_the_lib_compiler_option_to_1_or_later,
+    d::Cannot_find_name_0_Do_you_need_to_change_your_target_library_Try_changing_the_lib_compiler_option_to_include_dom,
+    d::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_a_test_runner_Try_npm_i_save_dev_types_Slashjest_or_npm_i_save_dev_types_Slashmocha_and_then_add_jest_or_mocha_to_the_types_field_in_your_tsconfig,
+    d::Cannot_find_name_0_Did_you_mean_to_write_this_in_an_async_function,
+    d::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_jQuery_Try_npm_i_save_dev_types_Slashjquery_and_then_add_jquery_to_the_types_field_in_your_tsconfig,
+    d::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_a_test_runner_Try_npm_i_save_dev_types_Slashjest_or_npm_i_save_dev_types_Slashmocha,
+    d::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_node_Try_npm_i_save_dev_types_Slashnode,
+    d::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_node_Try_npm_i_save_dev_types_Slashnode_and_then_add_node_to_the_types_field_in_your_tsconfig,
+    d::Cannot_find_namespace_0_Did_you_mean_1,
+    d::Cannot_extend_an_interface_0_Did_you_mean_implements,
+    d::This_JSX_tag_requires_0_to_be_in_scope_but_it_could_not_be_found,
+];
 
 /// The errors a missing `await` can be behind.
 const AWAIT_CODES: &[Message] = &[
@@ -99,11 +124,11 @@ const AWAIT_CODES: &[Message] = &[
     d::This_expression_is_not_constructable,
 ];
 
-fn units(s: &str) -> Vec<u16> {
+pub(crate) fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-fn description(message: Message, args: &[&[u16]]) -> Vec<u16> {
+pub(crate) fn description(message: Message, args: &[&[u16]]) -> Vec<u16> {
     flatten(&MessageChain::new(message, args))
 }
 
@@ -148,6 +173,9 @@ impl<'p> Checker<'p> {
         }
         if is(&[d::Cannot_access_0_1_because_0_is_a_type_but_not_a_namespace_Did_you_mean_to_retrieve_the_type_of_the_property_1_in_0_with_0_1]) {
             self.fix_indexed_access_type(fixes, start, out);
+        }
+        if is(IMPORT_CODES) {
+            self.fix_import(fixes, code, start, out);
         }
         if is(&[
             d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0,
@@ -623,7 +651,7 @@ impl<'p> Checker<'p> {
 
     // ---- textChanges -------------------------------------------------------------------------
 
-    fn token_for(&self, fixes: &mut Fixes, position: u32) -> Token {
+    pub(crate) fn token_for(&self, fixes: &mut Fixes, position: u32) -> Token {
         let written = fixes.written;
         let mut cst = Cst::new(&mut fixes.tree, fixes.text);
         let mut id = cst.token_at(position as usize);
@@ -644,7 +672,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn fix_start(&self, n: Node) -> u32 {
+    pub(crate) fn fix_start(&self, n: Node) -> u32 {
         u::token_pos_of_node(self.tree(n), self.source(n), n.id) as u32
     }
 
@@ -684,7 +712,7 @@ impl<'p> Checker<'p> {
 
     /// `getAdjustedStartPosition` with `leadingTriviaOption`: 0 excludes, 1 takes all, 2 starts at
     /// the line of the JSDoc, 3 at the start of the line.
-    fn adjusted_start(&self, n: Node, leading: u8) -> u32 {
+    pub(crate) fn adjusted_start(&self, n: Node, leading: u8) -> u32 {
         let text = self.source(n);
         let start = self.fix_start(n) as usize;
         if leading == 0 {
@@ -695,6 +723,16 @@ impl<'p> Checker<'p> {
             return if line >= self.pos(n) as usize && line < self.end(n) as usize { line as u32 } else { start as u32 };
         }
         let full = self.pos(n) as usize;
+        if leading == 4 {
+            let full = self.pos(n) as usize;
+            if full == start {
+                return start as u32;
+            }
+            let full_line = Self::line_start_position(text, full);
+            if Self::line_start_position(text, start) == full_line {
+                return start as u32;
+            }
+        }
         if leading == 2 {
             if let Some(first) = self.js_doc_ranges(n).first() {
                 return Self::line_start_position(text, *first) as u32;
@@ -733,7 +771,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getAdjustedEndPosition`: `exclude` keeps the node's end, else the rest of its line goes.
-    fn adjusted_end(&self, n: Node, exclude: bool) -> u32 {
+    pub(crate) fn adjusted_end(&self, n: Node, exclude: bool) -> u32 {
         let text = self.source(n);
         let end = self.end(n) as usize;
         if exclude {
@@ -1051,14 +1089,14 @@ impl<'p> Checker<'p> {
     }
 
     /// `fix`, only when it changes something.
-    fn fix_if_changed(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
+    pub(crate) fn fix_if_changed(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
         let changes = self.finish(fixes, tracker);
         if !changes.is_empty() {
             out.push(CodeFix { fix_name, description, changes });
         }
     }
 
-    fn node_text(&self, n: Node) -> Vec<u16> {
+    pub(crate) fn node_text(&self, n: Node) -> Vec<u16> {
         self.source(n)[self.fix_start(n) as usize..self.end(n) as usize].to_vec()
     }
 

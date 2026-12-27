@@ -249,6 +249,72 @@ export class A {
   obj: { a: 1 };
 }
 `, { strict: true, target: 99 }),
+  many('import-new', {
+    'lib.ts': "export const alpha = 1;\nexport const beta = 2;\nexport const Gamma = 3;\nexport default function delta() {}\nexport class Thing {}\nexport interface Shape { a: number }\n",
+    'main.ts': "alpha;\ndelta();\nconst t = new Thing();\nlet s: Shape;\n",
+  }),
+  many('import-existing', {
+    'lib.ts': "export const alpha = 1;\nexport const beta = 2;\nexport const Gamma = 3;\nexport default function delta() {}\nexport class Thing {}\nexport interface Shape { a: number }\n",
+    'other.ts': "export const omega = 1;\n",
+    'main.ts': "import { beta } from './lib';\nimport { omega } from './other';\n\nalpha; Gamma; delta(); Thing; beta + omega;\n",
+  }),
+  many('import-multiline', {
+    'lib.ts': "export const alpha = 1;\nexport const beta = 2;\nexport const Gamma = 3;\nexport default function delta() {}\nexport class Thing {}\nexport interface Shape { a: number }\n",
+    'main.ts': "import {\n  beta,\n  Gamma\n} from \"./lib\";\nbeta; Gamma; alpha; Thing;\n",
+  }),
+  many('import-namespace', {
+    'lib.ts': "export const alpha = 1;\nexport const beta = 2;\nexport const Gamma = 3;\nexport default function delta() {}\nexport class Thing {}\nexport interface Shape { a: number }\n",
+    'main.ts': "import * as lib from './lib';\nalpha; lib.beta;\nlet s: Shape;\n",
+  }),
+  many('import-default-only', {
+    'lib.ts': "export const alpha = 1;\nexport const beta = 2;\nexport const Gamma = 3;\nexport default function delta() {}\nexport class Thing {}\nexport interface Shape { a: number }\n",
+    'main.ts': "import delta from './lib';\ndelta(); alpha;\n",
+  }),
+  many('import-nested', {
+    'a/b/deep.ts': "export const deep = 1;\n",
+    'a/index.ts': "export const top = 1;\nexport * from './b/deep';\n",
+    'a/c/main.ts': "// A comment about the file.\n\ndeep; top;\n",
+    'z.ts': "export const zed = 1;\n",
+    'a/c/two.ts': "'use strict';\nzed;\n",
+  }),
+  many('import-ambient', {
+    'globals.d.ts': "declare module 'pkg' { export function helper(): void; export const other: number; }\n",
+    'main.ts': "/// <reference path=\"./globals.d.ts\" />\nhelper();\nimport { other } from 'pkg';\nother;\n",
+  }),
+  many('import-header', {
+    'lib.ts': "export const alpha = 1;\n",
+    'main.ts': "/**\n * A file.\n */\n\n// About x.\nconst x = alpha;\n",
+  }),
+  many('import-pinned', {
+    'lib.ts': "export const alpha = 1;\n",
+    'main.ts': "#!/usr/bin/env node\n/*! license */\nconst x = alpha;\n",
+  }),
+  many('import-twice', {
+    'one.ts': "export const same = 1;\n",
+    'deep/er/two.ts': "export const same = 2;\nexport type Kind = string;\n",
+    'main.ts': "import { type Kind } from './deep/er/two';\nconst k: Kind = '';\nsame;\n",
+  }),
+  many('import-types', {
+    'lib.ts': "export type A = 1;\nexport const b = 1;\n",
+    'main.ts': "import type { A } from './lib';\nimport * as z from './lib';\nlet a: A; b;\n",
+  }),
+  many('import-unsorted', {
+    'b.ts': "export const bee = 1;\n",
+    'd.ts': "export const dee = 1;\nexport const Dot = 1;\n",
+    'f.ts': "export const eff = 1;\n",
+    'main.ts': "import { eff } from './f';\nimport { bee } from './b';\nimport {Dot} from './d';\ndee; bee; eff; Dot;\n",
+  }),
+  many('import-folder', {
+    'util/index.ts': "export function format() {}\n",
+    'main.ts': "format();\n",
+    'x/y/z.ts': "format();\n",
+  }),
+  many('import-sorted', {
+    'b.ts': "export const bee = 1;\n",
+    'd.ts': "export const dee = 1;\n",
+    'f.ts': "export const eff = 1;\n",
+    'main.ts': "import { bee } from './b';\nimport { eff } from './f';\ndee; bee; eff;\n",
+  }),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

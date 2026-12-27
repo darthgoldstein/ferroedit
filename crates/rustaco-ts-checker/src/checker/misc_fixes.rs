@@ -1,0 +1,309 @@
+//! Smaller quick fixes: an empty export, a missing `super` call, the return type of an async
+//! function, `void` in a resolved `Promise`, JSDoc types written in TypeScript and a missing
+//! constraint on a type parameter.
+
+use rustaco_ts_syntax::diagnostics as d;
+use rustaco_ts_syntax::kind as k;
+use rustaco_ts_syntax::schema::F;
+use rustaco_ts_syntax::utilities as u;
+
+use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
+use super::data::*;
+use super::Checker;
+use crate::generated::flags::{type_flags as tf, union_reduction};
+
+/// The codes each of these answers.
+pub(crate) fn answers(code: u32) -> bool {
+    [
+        d::await_expressions_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module,
+        d::await_using_statements_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module,
+        d::for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module,
+        d::Constructors_for_derived_classes_must_contain_a_super_call,
+        d::The_return_type_of_an_async_function_or_method_must_be_the_global_Promise_T_type_Did_you_mean_to_write_Promise_0,
+        d::Expected_1_argument_but_got_0_new_Promise_needs_a_JSDoc_hint_to_produce_a_resolve_that_can_be_called_without_arguments,
+        d::Expected_0_arguments_but_got_1_Did_you_forget_to_include_void_in_your_type_argument_to_Promise,
+        d::JSDoc_types_can_only_be_used_inside_documentation_comments,
+        d::_0_at_the_end_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1,
+        d::_0_at_the_start_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1,
+        d::Type_0_is_not_comparable_to_type_1,
+        d::Type_0_is_not_assignable_to_type_1_Two_different_types_with_this_name_exist_but_they_are_unrelated,
+        d::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_types_of_the_target_s_properties,
+        d::Type_0_is_not_assignable_to_type_1,
+        d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_types_of_the_target_s_properties,
+        d::Property_0_is_incompatible_with_index_signature,
+        d::Property_0_in_type_1_is_not_assignable_to_type_2,
+        d::Type_0_does_not_satisfy_the_constraint_1,
+    ]
+    .iter()
+    .any(|m| m.code == code)
+}
+
+impl<'p> Checker<'p> {
+    pub(crate) fn fix_misc(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        if code == d::Constructors_for_derived_classes_must_contain_a_super_call.code {
+            self.fix_super_call(fixes, start, out);
+        } else if code == d::The_return_type_of_an_async_function_or_method_must_be_the_global_Promise_T_type_Did_you_mean_to_write_Promise_0.code {
+            self.fix_async_return_type(fixes, start, out);
+        } else if code == d::Expected_1_argument_but_got_0_new_Promise_needs_a_JSDoc_hint_to_produce_a_resolve_that_can_be_called_without_arguments.code
+            || code == d::Expected_0_arguments_but_got_1_Did_you_forget_to_include_void_in_your_type_argument_to_Promise.code
+        {
+            self.fix_void_promise(fixes, start, out);
+        } else if code == d::JSDoc_types_can_only_be_used_inside_documentation_comments.code
+            || code == d::_0_at_the_end_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1.code
+            || code == d::_0_at_the_start_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1.code
+        {
+            self.fix_jsdoc_type(fixes, start, out);
+        } else if code == d::await_expressions_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module.code
+            || code == d::await_using_statements_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module.code
+            || code == d::for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module.code
+        {
+            let mut tracker = Tracker::default();
+            let scope = self.source_file_node(fixes.file);
+            self.insert_at_end_of_scope(fixes, &mut tracker, scope, &[(0, units("export {};"))]);
+            self.fix_if_changed(fixes, tracker, "addEmptyExportDeclaration", description(d::Add_export_to_make_this_file_into_a_module, &[]), out);
+        } else {
+            self.fix_missing_constraint(fixes, start, length, out);
+        }
+    }
+
+    fn fix_super_call(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let constructor = if token.written { self.parent(token.node) } else { token.node };
+        if constructor.is_none() || self.kind(constructor) != k::CONSTRUCTOR {
+            return;
+        }
+        let body = self.child(constructor, F::Body);
+        if body.is_none() {
+            return;
+        }
+        let statements = self.elements(body, F::Statements);
+        let (from, to) = (self.fix_start(body), self.end(body));
+        let multiline = fixes.text[from as usize..to as usize].iter().any(|&c| c == 10 || c == 13);
+        let mut tracker = Tracker::default();
+        match statements.first() {
+            Some(&first) if multiline => self.insert_before_statement(fixes, &mut tracker, first, units("super();")),
+            _ => self.replace_block(fixes, &mut tracker, body, &[units("super();")], &[]),
+        }
+        self.fix_if_changed(fixes, tracker, "constructorForDerivedNeedSuperCall", description(d::Add_missing_super_call, &[]), out);
+    }
+
+    fn fix_async_return_type(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        if self.is_in_js_file(self.source_file_node(fixes.file)) {
+            return;
+        }
+        let token = self.token_for(fixes, start);
+        let mut function = token.node;
+        while function.is_some() && !u::is_function_like_kind(self.kind(function)) {
+            function = self.parent(function);
+        }
+        if function.is_none() {
+            return;
+        }
+        let annotation = self.child(function, F::Type);
+        if annotation.is_none() {
+            return;
+        }
+        let returned = self.get_type_from_type_node(annotation);
+        let mut promised = self.get_awaited_type(returned);
+        if promised == 0 {
+            promised = self.intrinsics.void;
+        }
+        let printed = self.type_to_node_string_in(promised, annotation);
+        let text = self.formatted_type(fixes, &[units("Promise<"), printed, units(">")].concat());
+        let mut tracker = Tracker::default();
+        tracker.changes.push((fixes.file, self.fix_start(annotation), self.end(annotation), text));
+        let (returned, promised) = (self.type_to_string(returned), self.type_to_string(promised));
+        self.fix_if_changed(fixes, tracker, "fixReturnTypeInAsyncFunction", description(d::Replace_0_with_Promise_1, &[&returned, &promised]), out);
+    }
+
+    fn fix_void_promise(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let node = token.node;
+        if !token.written || self.kind(node) != k::IDENTIFIER {
+            return;
+        }
+        let call = self.parent(node);
+        if self.kind(call) != k::CALL_EXPRESSION || self.expression(call) != node || !self.elements(call, F::Arguments).is_empty() {
+            return;
+        }
+        let symbol = self.get_symbol_at_location(node);
+        if symbol == 0 {
+            return;
+        }
+        let declaration = self.symbol(symbol).value_declaration;
+        if declaration.is_none() || self.kind(declaration) != k::PARAMETER {
+            return;
+        }
+        let new = self.parent(self.parent(declaration));
+        if self.kind(new) != k::NEW_EXPRESSION {
+            return;
+        }
+        let javascript = self.is_in_js_file(declaration);
+        let mut tracker = Tracker::default();
+        let arguments = if javascript { Vec::new() } else { self.elements(new, F::TypeArguments) };
+        if let Some(&argument) = arguments.first() {
+            let parens = matches!(self.kind(argument), k::FUNCTION_TYPE | k::CONSTRUCTOR_TYPE | k::CONDITIONAL_TYPE);
+            if parens {
+                let at = self.pos(argument);
+                tracker.changes.push((fixes.file, at, at, units("(")));
+            }
+            let at = self.end(argument);
+            tracker.changes.push((fixes.file, at, at, units(if parens { ") | void" } else { " | void" })));
+        } else {
+            let signature = self.get_resolved_signature(call);
+            let parameter = self.signatures[signature as usize].parameters.first().copied();
+            let parameter_type = parameter.map(|p| self.get_type_of_symbol_at_location(p, new));
+            if javascript {
+                if parameter_type.is_none_or(|t| self.flags(t) & tf::ANY_OR_UNKNOWN != 0) {
+                    let end = self.end(new);
+                    tracker.changes.push((fixes.file, end, end, units(")")));
+                    let at = rustaco_ts_syntax::chars::skip_trivia(fixes.text, self.pos(new) as usize) as u32;
+                    tracker.changes.push((fixes.file, at, at, units("/** @type {Promise<void>} */(")));
+                }
+            } else if parameter_type.is_none_or(|t| self.flags(t) & tf::UNKNOWN != 0) {
+                let at = self.end(self.expression(new));
+                tracker.changes.push((fixes.file, at, at, units("<void>")));
+            }
+        }
+        self.fix_if_changed(fixes, tracker, "addVoidToPromise", description(d::Add_void_to_Promise_resolved_without_a_value, &[]), out);
+    }
+
+    fn fix_jsdoc_type(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let mut declaration = token.node;
+        while declaration.is_some()
+            && !matches!(
+                self.kind(declaration),
+                k::AS_EXPRESSION
+                    | k::CALL_SIGNATURE
+                    | k::CONSTRUCT_SIGNATURE
+                    | k::FUNCTION_DECLARATION
+                    | k::GET_ACCESSOR
+                    | k::INDEX_SIGNATURE
+                    | k::MAPPED_TYPE
+                    | k::METHOD_DECLARATION
+                    | k::METHOD_SIGNATURE
+                    | k::PARAMETER
+                    | k::PROPERTY_DECLARATION
+                    | k::PROPERTY_SIGNATURE
+                    | k::SET_ACCESSOR
+                    | k::TYPE_ALIAS_DECLARATION
+                    | k::TYPE_ASSERTION_EXPRESSION
+                    | k::VARIABLE_DECLARATION
+            )
+        {
+            declaration = self.parent(declaration);
+        }
+        if declaration.is_none() {
+            return;
+        }
+        let annotation = self.child(declaration, F::Type);
+        if annotation.is_none() {
+            return;
+        }
+        let nullable = self.kind(annotation) == k::JS_DOC_NULLABLE_TYPE;
+        let written = self.node_text(annotation);
+        let t = if nullable {
+            let inner = self.child(annotation, F::Type);
+            let t = self.get_type_from_type_node(inner);
+            if t == self.intrinsics.never || t == self.intrinsics.void {
+                t
+            } else {
+                // `?T` also admits `null`; `T?` only `undefined`.
+                let postfix = self.fix_start(annotation) == self.fix_start(inner);
+                let mut types = vec![t, self.intrinsics.undefined];
+                if !postfix {
+                    types.push(self.intrinsics.null);
+                }
+                self.get_union_type_ex(&types, union_reduction::LITERAL, 0, None, 0)
+            }
+        } else {
+            self.get_type_from_type_node(annotation)
+        };
+        let mut types = vec![t];
+        if nullable {
+            let both = [t, self.intrinsics.undefined];
+            types.push(if self.program.options.strict_null_checks() {
+                self.get_union_type_ex(&both, union_reduction::LITERAL, 0, None, 0)
+            } else {
+                t
+            });
+        }
+        for t in types {
+            let printed = self.type_to_node_string_in(t, annotation);
+            let text = self.formatted_type(fixes, &printed);
+            let mut tracker = Tracker::default();
+            tracker.changes.push((fixes.file, self.fix_start(annotation), self.end(annotation), text));
+            let name = self.type_to_string(t);
+            self.fix_if_changed(fixes, tracker, "jdocTypes", description(d::Change_0_to_1, &[&written, &name]), out);
+        }
+    }
+
+    fn fix_missing_constraint(&mut self, fixes: &mut Fixes<'p>, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        let diagnostics = self.semantic_diagnostics(fixes.file as usize);
+        let Some(diagnostic) = diagnostics.iter().find(|e| e.start == start && e.length == length) else { return };
+        let code = d::This_type_parameter_might_need_an_extends_0_constraint.code;
+        let Some(related) = diagnostic.related.iter().find(|r| r.message.code == code) else { return };
+        let Some(file) = related.file else { return };
+        if file != fixes.file as usize {
+            return;
+        }
+        let count = self.program.files[file].tree.nodes.len() as u32;
+        let found = (1..count).map(|id| Node { file: fixes.file, id }).find(|&n| {
+            self.end(n) == related.start + related.length && self.fix_start(n) == related.start
+        });
+        let Some(mut declaration) = found else { return };
+        if self.kind(declaration) == k::IDENTIFIER && self.kind(self.parent(declaration)) == k::TYPE_PARAMETER {
+            declaration = self.parent(declaration);
+        }
+        if self.kind(declaration) != k::TYPE_PARAMETER || self.kind(self.parent(declaration)) == k::MAPPED_TYPE {
+            return;
+        }
+        let token = self.token_for(fixes, start);
+        let constraint = self.constraint_for(token.node);
+        let mut tracker = Tracker::default();
+        let name = self.name(declaration);
+        match constraint {
+            Some(constraint) => {
+                let printed = self.type_to_node_string(constraint, 0);
+                let mut text = self.text_u16(name).to_vec();
+                text.extend(units(" extends "));
+                text.extend(self.formatted_type(fixes, &printed));
+                let default = self.child(declaration, F::Default);
+                if default.is_some() {
+                    text.extend(units(" = "));
+                    text.extend(self.node_text(default));
+                }
+                tracker.changes.push((fixes.file, self.fix_start(declaration), self.end(declaration), text));
+            }
+            None => return,
+        }
+        self.fix_if_changed(fixes, tracker, "addMissingConstraint", description(d::Add_extends_constraint, &[]), out);
+    }
+
+    /// `tryGetConstraintType`
+    fn constraint_for(&mut self, node: Node) -> Option<TypeId> {
+        let parent = self.parent(node);
+        if parent.is_some() && super::signature_help::is_type_node_kind(self.kind(parent)) {
+            // `getTypeArgumentConstraint`
+            let reference = self.parent(parent);
+            if !matches!(self.kind(reference), k::TYPE_REFERENCE | k::EXPRESSION_WITH_TYPE_ARGUMENTS | k::IMPORT_TYPE) {
+                return None;
+            }
+            let t = self.get_type_from_type_node(reference);
+            let parameters = self.get_type_parameters_for_type_reference(reference, t)?;
+            let arguments = self.elements(reference, F::TypeArguments);
+            let index = arguments.iter().position(|&a| a == parent)?;
+            let constraint = self.get_constraint_of_type_parameter(*parameters.get(index)?)?;
+            let given: Vec<TypeId> = arguments.iter().map(|&a| self.get_type_from_type_node(a)).collect();
+            let mapper = self.create_type_mapper(parameters.clone(), Some(given.into()));
+            return Some(self.instantiate_type(constraint, mapper));
+        }
+        if u::is_expression_node(self.tree(node), node.id) {
+            if let Some(t) = self.get_contextual_type(node, 0) {
+                return Some(t);
+            }
+        }
+        Some(self.get_type_of_node(node))
+    }
+}

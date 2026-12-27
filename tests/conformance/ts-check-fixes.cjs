@@ -323,6 +323,19 @@ export class A {
   many('infer-js-indented', {
     'main.js': "class C {\n    m(p) { p.toFixed(); }\n}\nnew C().m(1);\n function g(x) { return x * 2; }\ng(2);\nfunction outer() {\n\tfunction inner(y) { y.push(1); }\n  inner([]);\n      let z;\n      z = 1;\n}\n",
   }),
+  one('derived-super', `class A { constructor(a) {} }\nclass B extends A { x; constructor() { this.x = 1; } }\nclass C extends A { y; constructor() { this.y = 2; super(1); } }\nclass D extends Object { constructor() {} }\n`),
+  one('implements', `interface Shape { area(): number; readonly name: string; kind?: "a" | "b"; resize<T>(by: T, ...rest: number[]): this; [key: string]: unknown; }\nclass Square implements Shape { }\nabstract class Base { abstract run(x: number): void; protected abstract count: number; abstract get size(): number; }\nclass Impl extends Base {}\n`),
+  one('params', `function f(a: number) {}\nf(1, "two", true);\nfunction g(a: string, b: number) {}\ng("x");\nclass C { m() {} }\nnew C().m(1);\n`),
+  one('small-fixes', `await 1;\nfunction r(): Promise<number> { return 1; }\nasync function s(): number { return 1; }\ninterface I<T extends string> {}\nfunction t<K>(k: I<K>) {}\ntype A = { a?: number };\nconst a: A = { a: undefined };\nnew Promise((resolve) => resolve());\nfunction u() { await 2; }\nlet v: number = null;\nlet w: Array.<number>;\nlet x: ?string;\nfor (i of [1]) {}\n`),
+  many('module-fixes', {
+    'lib.ts': "export default class D {}\nexport interface T { a: number }\nexport const v = 1;\n",
+    'main.ts': "import D, { T } from './lib';\nimport * as lib from './lib';\nnew lib();\nexport { T };\nconst x = require('./lib');\n",
+  }),
+  many('jsdoc-js', {
+    'main.js': "/** @typedef {{ a: number }} Foo */\n/**\n * @param {number} b\n */\nfunction f(a) { return a; }\n/** @type {number} */\nvar y;\nfunction Animal(name) { this.name = name; }\nAnimal.prototype.speak = function () {};\nconst fs = require('./lib');\nmodule.exports = { f };\n",
+    'lib.js': "exports.a = 1;\n",
+  }),
+  one('jsdoc-ts', `/** @type {number} */\nlet a;\n/** @param {string} b\n * @returns {void} */\nfunction f(b) {}\n`),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

@@ -222,6 +222,9 @@ impl<'p> Checker<'p> {
         ]) {
             self.fix_missing_member(fixes, code, start, out);
         }
+        if super::misc_fixes::answers(code) {
+            self.fix_misc(fixes, code, start, length, out);
+        }
         if super::infer_fixes::infers(code) {
             self.fix_infer_from_usage(fixes, code, start, out);
         }

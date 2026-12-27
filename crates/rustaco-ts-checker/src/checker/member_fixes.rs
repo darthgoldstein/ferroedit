@@ -914,7 +914,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `insertNodeAtEndOfScope`
-    fn insert_at_end_of_scope(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, scope: Node, lines: &[Line]) {
+    pub(crate) fn insert_at_end_of_scope(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, scope: Node, lines: &[Line]) {
         // The last token: the end of the file, or the closing brace of a namespace.
         let (full, token_start) = if self.kind(scope) == k::SOURCE_FILE {
             let end_token = self.child(scope, F::EndOfFileToken);
@@ -965,6 +965,28 @@ impl<'p> Checker<'p> {
         let at = at as u32;
         let inserted = self.inserted(fixes, Wrapper::Statements, &prefix, lines, base, &units("\n"), keep);
         tracker.changes.push((fixes.file, at, at, inserted));
+    }
+
+    /// `insertNodeBefore` for a statement.
+    pub(crate) fn insert_before_statement(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, before: Node, line: Vec<u16>) {
+        let at = self.adjusted_start(before, 4);
+        let base = self.column_of_line(fixes, self.fix_start(before));
+        let keep = line_start(fixes.text, at as usize) == at as usize;
+        let text = self.inserted(fixes, Wrapper::Statements, &[], &[(0, line)], base, &units("\n"), keep);
+        tracker.changes.push((fixes.file, at, at, text));
+    }
+
+    /// Writes a block anew with statements before and after its own, one to a line.
+    pub(crate) fn replace_block(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, block: Node, before: &[Vec<u16>], after: &[Vec<u16>]) {
+        let (from, to) = (self.fix_start(block), self.end(block));
+        let base = self.column_of_line(fixes, from);
+        let mut lines: Vec<Line> = vec![(0, units("{"))];
+        lines.extend(before.iter().map(|s| (1, s.clone())));
+        lines.extend(self.elements(block, F::Statements).into_iter().map(|s| (1, self.node_text(s))));
+        lines.extend(after.iter().map(|s| (1, s.clone())));
+        lines.push((0, units("}")));
+        let text = self.inserted(fixes, Wrapper::Statements, &[], &lines, base, &[], false);
+        tracker.changes.push((fixes.file, from, to, text));
     }
 
     /// `probablyUsesSemicolons`

@@ -1533,11 +1533,14 @@ divergences.
     signature, enum member, function declaration and object-literal
     properties (`checker/member_fixes.rs`), and inferring types from
     usage, with JSDoc comments in JavaScript files
-    (`checker/infer_fixes.rs`). Text the printer writes is formatted
+    (`checker/infer_fixes.rs`), an empty export, a missing `super`
+    call, an async function's return type, `void` in a resolved
+    `Promise`, JSDoc types in TypeScript and missing constraints
+    (`checker/misc_fixes.rs`). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 231 of 231
-    cases, and 773 of 779 broken-code cases with
-    `WIDE=1` (the other six differ only on files with syntax errors: how
+    `ts-check-run.cjs --feature=codefixes` compares those: 237 of 237
+    cases, and 772 of 779 broken-code cases with
+    `WIDE=1` (the other seven differ only on files with syntax errors: how
     deeply an insertion at the end is indented, and one missing fix). It also lists the pinned compiler's other fixes by how
     often it offered them.
     Gaps: the other quick fixes (missing JSX attributes, missing members

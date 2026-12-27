@@ -68,6 +68,7 @@ pub mod code_fixes;
 mod import_fixes;
 mod infer_fixes;
 mod member_fixes;
+mod misc_fixes;
 pub mod quick_info;
 pub mod signature_help;
 mod suggestions;

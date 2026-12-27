@@ -523,6 +523,9 @@ impl<'p> Checker<'p> {
         if self.flags(t) & type_flags::FRESHABLE == 0 {
             return false;
         }
+        if let Some(&(fresh, _)) = self.computed_enum_types.get(&t) {
+            return fresh == t;
+        }
         match &self.ty(t).data {
             TypeData::Literal { fresh, .. } => *fresh == t,
             _ => t == self.intrinsics.true_ || t == self.intrinsics.false_,

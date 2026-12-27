@@ -182,6 +182,8 @@ impl<'p> Checker<'p> {
             d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class,
             d::This_member_must_have_an_override_modifier_because_it_overrides_an_abstract_method_that_is_declared_in_the_base_class_0,
             d::This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0,
+            d::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0,
+            d::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0,
             d::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0,
         ]) {
             self.fix_override_modifier(fixes, code, start, out);
@@ -1796,9 +1798,7 @@ impl<'p> Checker<'p> {
     }
 
     fn fix_override_modifier(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
-        if self.is_in_js_file(self.source_file_node(fixes.file)) {
-            return;
-        }
+        let javascript = self.is_in_js_file(self.source_file_node(fixes.file));
         let token = self.token_for(fixes, start);
         let mut element = token.node;
         loop {
@@ -1820,6 +1820,17 @@ impl<'p> Checker<'p> {
         let mut tracker = Tracker::default();
         let remove = code == d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0.code
             || code == d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class.code;
+        if javascript {
+            // JavaScript says it with a tag. Taking a tag out of a comment is not ported, and
+            // the codes for that are JavaScript's own, so only the adding ones arrive here.
+            if code == d::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0.code
+                || code == d::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0.code
+            {
+                self.insert_jsdoc(fixes, &mut tracker, element, vec![units("@override")]);
+                self.fix_if_changed(fixes, tracker, "fixOverrideModifier", description(d::Add_override_modifier, &[]), out);
+            }
+            return;
+        }
         if remove {
             let Some(modifier) = of(self, &[k::OVERRIDE_KEYWORD]) else { return };
             let text = self.source(modifier);

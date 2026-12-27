@@ -1551,7 +1551,7 @@ divergences.
     and export fixes, and exporting a member another file imports.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 305 of 313
+    `ts-check-run.cjs --feature=codefixes` compares those: 306 of 313
     cases (2 skipped), and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them. The cases that differ are new: ones for

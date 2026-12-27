@@ -281,8 +281,8 @@ impl<'p> Checker<'p> {
     }
 
     fn has_jsdoc(&self, n: Node) -> bool {
-        let text = self.source(n);
-        text[self.pos(n) as usize..self.fix_start(n) as usize].windows(3).any(|w| w == units("/**").as_slice())
+        // What the parser gave the node: a comment on the line of the token before is not its own.
+        !self.js_docs(n).is_empty()
     }
 
     /// A type as it is written in a JSDoc comment.
@@ -292,7 +292,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `insertJsdocCommentBefore`, where the node has no comment yet.
-    fn insert_jsdoc(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, host: Node, tags: Vec<Vec<u16>>) {
+    pub(crate) fn insert_jsdoc(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, host: Node, tags: Vec<Vec<u16>>) {
         if self.has_jsdoc(host) {
             return;
         }

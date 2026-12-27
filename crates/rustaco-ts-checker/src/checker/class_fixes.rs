@@ -8,7 +8,7 @@ use rustaco_ts_syntax::schema::F;
 
 use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
 use super::data::*;
-use super::member_fixes::Line;
+use super::member_fixes::{Line, MISSING_NAME};
 use super::Checker;
 use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
 
@@ -294,7 +294,8 @@ impl<'p> Checker<'p> {
             }
             let annotation = if declared.is_some() { self.child(declared, F::Type) } else { Node::NONE };
             let mut text = if rest { units("...") } else { Vec::new() };
-            text.extend(self.symbol_name(parameter));
+            let name = self.symbol_name(parameter);
+            text.extend(if name.is_empty() { units(MISSING_NAME) } else { name });
             if optional {
                 text.push(u16::from(b'?'));
             }

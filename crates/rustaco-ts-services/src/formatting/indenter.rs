@@ -150,11 +150,79 @@ fn actual_for_list_item(cst: &mut Cst, node: NodeId, options: &Settings, list_in
     column_in_line(cst, list.pos, options) + if list_indents_child { options.indent_size } else { 0 }
 }
 
+/// `getIndentation`: where a new line at `position` would start. Positions inside comments are
+/// not told apart.
+pub fn indentation_at(cst: &mut Cst, position: usize, assume_new_line_before_close_brace: bool, options: &Settings) -> i64 {
+    let Some(preceding) = cst.preceding_token(position, None, true) else { return base_indentation(options) };
+    let parent = cst.parent(preceding);
+    if cst.kind(preceding) == k::COMMA_TOKEN && cst.kind(parent) != k::BINARY_EXPRESSION {
+        let actual = actual_for_list_item(cst, preceding, options, false);
+        if actual != -1 {
+            return actual;
+        }
+    }
+    // Right before the first item of a list.
+    if parent != 0 {
+        if let Some(list) = list_by_range(cst, position, position, parent) {
+            let contains = list.pos <= cst.start(preceding) && cst.end(preceding) <= list.end;
+            if !contains {
+                let token = cst.token_at(position);
+                let around = cst.parent(token);
+                let size = match cst.kind(around) {
+                    k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION => 0,
+                    _ => options.indent_size,
+                };
+                return column_in_line(cst, list.pos, options) + size;
+            }
+        }
+    }
+    let line = cst.line(position);
+    let mut previous = None;
+    let mut current = preceding;
+    while current != 0 {
+        if cst.position_belongs(current, position) && should_indent_child(cst, options, current, previous, true) {
+            let start = cst.start(current);
+            // A curly brace after the preceding token, on the line of the position.
+            let brace = {
+                let next = cst.skip_trivia(cst.end(preceding));
+                match cst.text.get(next).copied() {
+                    Some(123) => 1,
+                    Some(125) if cst.line(next) == line => 2,
+                    _ => 0,
+                }
+            };
+            let delta = if brace != 0 {
+                if assume_new_line_before_close_brace && brace == 2 {
+                    options.indent_size
+                } else {
+                    0
+                }
+            } else if line != cst.line(start) {
+                options.indent_size
+            } else {
+                0
+            };
+            return indentation_from(cst, current, (0, 0), delta, true, options);
+        }
+        let actual = actual_for_list_item(cst, current, options, true);
+        if actual != -1 {
+            return actual;
+        }
+        previous = Some(current);
+        current = cst.parent(current);
+    }
+    base_indentation(options)
+}
+
 /// `getIndentationForNode`
 pub fn indentation_for_node(cst: &mut Cst, node: NodeId, ignore: (usize, usize), options: &Settings) -> i64 {
+    indentation_from(cst, node, ignore, 0, false, options)
+}
+
+/// `getIndentationForNodeWorker`
+fn indentation_from(cst: &mut Cst, node: NodeId, ignore: (usize, usize), mut delta: i64, is_next_child: bool, options: &Settings) -> i64 {
     let mut current = node;
     let mut current_start = cst.start(node);
-    let mut delta = 0;
     let mut parent = cst.parent(current);
     while parent != 0 {
         let start = cst.start(current);
@@ -182,7 +250,7 @@ pub fn indentation_for_node(cst: &mut Cst, node: NodeId, ignore: (usize, usize),
                 }
             }
         }
-        if should_indent_child(cst, options, parent, Some(current), false) && !share_line {
+        if should_indent_child(cst, options, parent, Some(current), is_next_child) && !share_line {
             delta += options.indent_size;
         }
         let use_true_start = argument_overlaps_called(cst, parent, current, cst.line(current_start));

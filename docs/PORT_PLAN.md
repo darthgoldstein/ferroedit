@@ -1544,9 +1544,8 @@ divergences.
     ported). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
     `ts-check-run.cjs --feature=codefixes` compares those: 240 of 240
-    cases, and 771 of 779 broken-code cases with
-    `WIDE=1` (the other eight differ only on files with syntax errors: how
-    deeply an insertion at the end is indented, and one missing fix). It also lists the pinned compiler's other fixes by how
+    cases, and all 779 broken-code cases with
+    `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them.
     Gaps: the other quick fixes (missing JSX attributes, missing members
     declared in another file, merging inferred JSDoc tags into an

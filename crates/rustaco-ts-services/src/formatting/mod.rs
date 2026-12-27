@@ -150,6 +150,11 @@ pub fn node_indentation(cst: &mut Cst, node: rustaco_ts_syntax::ast::NodeId, opt
     indenter::indentation_for_node(cst, node, (0, 0), options)
 }
 
+/// The column a new line at `position` would start in.
+pub fn indentation_at(cst: &mut Cst, position: usize, assume_new_line_before_close_brace: bool, options: &Settings) -> i64 {
+    indenter::indentation_at(cst, position, assume_new_line_before_close_brace, options)
+}
+
 /// `getFormattingEditsForDocument`
 pub fn format_document(tree: &mut Tree, text: &[u16], options: &Settings) -> Vec<Edit> {
     let mut cst = Cst::new(tree, text);

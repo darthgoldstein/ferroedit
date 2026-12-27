@@ -14,6 +14,10 @@ use crate::generated::flags::{modifier_flags as mf, object_flags as of, symbol_f
 
 const NO_TRUNCATION: u32 = 1;
 
+/// Stands for an empty name while a printed node is formatted: the compiler formats the node it
+/// made, where an empty name is still a name.
+pub(crate) const MISSING_NAME: &str = "missing_name__";
+
 /// What a new node's text parses inside.
 #[derive(Clone, Copy)]
 pub(crate) enum Wrapper {
@@ -81,8 +85,8 @@ impl<'p> Checker<'p> {
         if !token.written || !matches!(token_kind, k::IDENTIFIER | k::PRIVATE_IDENTIFIER) {
             return;
         }
-        if token_kind == k::IDENTIFIER && self.kind(parent) == k::VARIABLE_DECLARATION {
-            let initializer = self.child(parent, F::Initializer);
+        if token_kind == k::IDENTIFIER {
+            let initializer = self.initializer(parent);
             if initializer.is_some() && self.kind(initializer) == k::OBJECT_LITERAL_EXPRESSION {
                 let target = match self.get_contextual_type(node, 0) {
                     Some(t) => t,
@@ -807,6 +811,11 @@ impl<'p> Checker<'p> {
                 formatted.splice(edit.start - from..edit.start - from + edit.length, edit.new_text.iter().copied());
             }
         }
+        // The stand-ins for names that are missing come out again.
+        let missing = units(MISSING_NAME);
+        while let Some(at) = formatted.windows(missing.len()).position(|w| w == missing) {
+            formatted.drain(at..at + missing.len());
+        }
         let mut out = prefix.to_vec();
         for (j, line) in formatted.split(|&c| c == 10).enumerate() {
             if j > 0 {
@@ -837,7 +846,9 @@ impl<'p> Checker<'p> {
     fn open_brace_end(&self, fixes: &mut Fixes, n: Node) -> Option<u32> {
         let close = self.end(n).checked_sub(1)?;
         let mut cst = rustaco_ts_services::cst::Cst::new(&mut fixes.tree, fixes.text);
-        let token = cst.preceding_token(close as usize, None, false)?;
+        // Without its closing brace, a node ends on the opening one.
+        let last = cst.preceding_token(close as usize + 1, None, false)?;
+        let token = if cst.kind(last) == k::OPEN_BRACE_TOKEN { last } else { cst.preceding_token(close as usize, None, false)? };
         let members_end = self.elements(n, F::Members).last().map(|&m| self.end(m));
         match members_end {
             Some(_) => {
@@ -972,12 +983,13 @@ impl<'p> Checker<'p> {
             line_start(text, skipped)
         };
         let prefix = if text.get(full).is_some_and(|&c| is_line_break(c)) { units("\n") } else { units("\n\n") };
-        let base = if self.kind(scope) == k::SOURCE_FILE {
-            0
-        } else {
-            self.column_of_line(fixes, self.fix_start(scope)) + fixes.options.indent_size
-        };
         let keep = line_start(text, at) == at;
+        // An unclosed block around the end of the file indents what goes there.
+        let base = {
+            let options = fixes.options.clone();
+            let mut cst = rustaco_ts_services::cst::Cst::new(&mut fixes.tree, fixes.text);
+            rustaco_ts_services::formatting::indentation_at(&mut cst, at, prefix.len() == 1 || keep, &options)
+        };
         let at = at as u32;
         let inserted = self.inserted(fixes, Wrapper::Statements, &prefix, lines, base, &units("\n"), keep);
         tracker.changes.push((fixes.file, at, at, inserted));
@@ -998,7 +1010,38 @@ impl<'p> Checker<'p> {
         let base = self.column_of_line(fixes, from);
         let mut lines: Vec<Line> = vec![(0, units("{"))];
         lines.extend(before.iter().map(|s| (1, s.clone())));
-        lines.extend(self.elements(block, F::Statements).into_iter().map(|s| (1, self.node_text(s))));
+        // The statements keep the line breaks between them, as the printer preserves them.
+        let mut previous_end = None;
+        for statement in self.elements(block, F::Statements) {
+            let mut text = self.node_text(statement);
+            let terminated = matches!(
+                self.kind(statement),
+                k::VARIABLE_STATEMENT
+                    | k::EXPRESSION_STATEMENT
+                    | k::RETURN_STATEMENT
+                    | k::THROW_STATEMENT
+                    | k::BREAK_STATEMENT
+                    | k::CONTINUE_STATEMENT
+                    | k::DEBUGGER_STATEMENT
+                    | k::DO_STATEMENT
+            );
+            if terminated && text.last() != Some(&u16::from(b';')) {
+                text.push(u16::from(b';'));
+            }
+            let start = self.fix_start(statement) as usize;
+            let breaks = previous_end.map(|end: usize| fixes.text[end.min(start)..start].iter().filter(|&&c| c == 10).count());
+            match (breaks, lines.last_mut()) {
+                (Some(0), Some(last)) => {
+                    last.1.push(u16::from(b' '));
+                    last.1.extend(text);
+                }
+                (breaks, _) => {
+                    lines.extend((1..breaks.unwrap_or(1)).map(|_| (1, Vec::new())));
+                    lines.push((1, text));
+                }
+            }
+            previous_end = Some(self.end(statement) as usize);
+        }
         lines.extend(after.iter().map(|s| (1, s.clone())));
         lines.push((0, units("}")));
         let text = self.inserted(fixes, Wrapper::Statements, &[], &lines, base, &[], false);

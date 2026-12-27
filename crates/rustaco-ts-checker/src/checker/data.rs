@@ -366,7 +366,6 @@ pub enum FunctionMapper {
     /// `makeFunctionTypeMapper` over a list of type parameters being fixed by inference.
     Fixing(u32),
     NonFixing(u32),
-    ReturnMapper(u32),
 }
 
 #[derive(Clone, Debug)]

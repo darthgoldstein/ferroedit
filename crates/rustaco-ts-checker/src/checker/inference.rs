@@ -56,6 +56,10 @@ pub(crate) struct InferenceContext {
     pub return_mapper: MapperId,
     pub outer_return_mapper: MapperId,
     pub intra_expression_sites: Vec<(Node, TypeId)>,
+    /// Inferences another generic function's merge replaced, and whether the replaced one is
+    /// fixed. TypeScript's fixing mapper keeps the objects it was made with, so it goes on fixing
+    /// those, and the ones that took their places keep taking candidates.
+    pub replaced: Vec<(usize, bool)>,
     /// Type parameters an argument's generic function passes on to the result.
     pub inferred_type_parameters: Vec<TypeId>,
 }
@@ -72,6 +76,7 @@ impl InferenceContext {
             return_mapper: 0,
             outer_return_mapper: 0,
             intra_expression_sites: Vec::new(),
+            replaced: Vec::new(),
             inferred_type_parameters: Vec::new(),
         }
     }
@@ -129,6 +134,7 @@ impl<'p> Checker<'p> {
             return_mapper: 0,
             outer_return_mapper: 0,
             intra_expression_sites: Vec::new(),
+            replaced: Vec::new(),
             inferred_type_parameters: Vec::new(),
         });
         id
@@ -167,10 +173,18 @@ impl<'p> Checker<'p> {
         let found =
             self.inference_contexts[context as usize].inferences.iter().position(|i| i.type_parameter == t);
         let Some(index) = found else { return t };
-        if fix && !self.inference_contexts[context as usize].inferences[index].is_fixed {
+        let replaced = self.inference_contexts[context as usize].replaced.iter().position(|&(i, _)| i == index);
+        let fixed = match replaced {
+            Some(at) => self.inference_contexts[context as usize].replaced[at].1,
+            None => self.inference_contexts[context as usize].inferences[index].is_fixed,
+        };
+        if fix && !fixed {
             self.infer_from_intra_expression_sites(context);
             self.clear_cached_inferences(context);
-            self.inference_contexts[context as usize].inferences[index].is_fixed = true;
+            match replaced {
+                Some(at) => self.inference_contexts[context as usize].replaced[at].1 = true,
+                None => self.inference_contexts[context as usize].inferences[index].is_fixed = true,
+            }
         }
         self.get_inferred_type(context, index)
     }
@@ -292,8 +306,11 @@ impl<'p> Checker<'p> {
         if target.inferences.iter().zip(&found).any(|(a, b)| a.has_candidates() && b.has_candidates()) {
             return None;
         }
-        for (into, from) in target.inferences.iter_mut().zip(found) {
+        for (index, (into, from)) in target.inferences.iter_mut().zip(found).enumerate() {
             if !into.has_candidates() && from.has_candidates() {
+                if !target.replaced.iter().any(|&(i, _)| i == index) {
+                    target.replaced.push((index, into.is_fixed));
+                }
                 *into = from;
             }
         }

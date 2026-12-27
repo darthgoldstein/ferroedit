@@ -475,7 +475,7 @@ impl<'p> Checker<'p> {
         if self.signatures[signature as usize].type_parameters.is_none() {
             return t;
         }
-        let Some(contextual) = self.get_apparent_type_of_contextual_type(node, context_flags::NONE) else {
+        let Some(contextual) = self.get_apparent_type_of_contextual_type(node, context_flags::NO_CONSTRAINTS) else {
             return t;
         };
         let contextual = self.get_non_nullable_type(contextual);

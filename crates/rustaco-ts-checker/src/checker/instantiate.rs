@@ -145,7 +145,6 @@ impl<'p> Checker<'p> {
             }
             FunctionMapper::Fixing(context) => self.apply_fixing_mapper(context, t, true),
             FunctionMapper::NonFixing(context) => self.apply_fixing_mapper(context, t, false),
-            FunctionMapper::ReturnMapper(_) => self.unported("return mapper"),
         }
     }
 

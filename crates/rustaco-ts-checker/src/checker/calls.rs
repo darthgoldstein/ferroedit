@@ -337,11 +337,18 @@ impl<'p> Checker<'p> {
             && calls.iter().any(|&s| {
                 self.signatures[s as usize].type_parameters.is_some() && {
                     let returned = self.get_return_type_of_signature(s);
-                    !self.get_signatures_of_type(returned, false).is_empty()
+                    self.flags(returned) & tf::OBJECT != 0 && !self.get_signatures_of_type(returned, false).is_empty()
                 }
             })
         {
-            self.unported("skipped generic functions");
+            // `skippedGenericFunction`: the call is checked again once the arguments are fixed.
+            if mode & check_mode::INFERENTIAL != 0 {
+                let context = self.get_inference_context(node);
+                if context != 0 {
+                    self.inference_contexts[context as usize].flags |= iflags::SKIPPED_GENERIC_FUNCTION;
+                }
+            }
+            return self.resolving_signature;
         }
         let calls = calls.to_vec();
         self.resolve_call(node, calls, mode, chain_flags, None)

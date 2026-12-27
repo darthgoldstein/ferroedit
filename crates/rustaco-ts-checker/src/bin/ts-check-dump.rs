@@ -158,13 +158,18 @@ fn code_fixes(program: &Program, roots: &[String]) -> String {
             let source = &program.files[file];
             let syntactic = rustaco_ts_services::syntactic::syntactic_diagnostics(&source.tree, &source.text, program.options.experimental_decorators);
             let mut list: Vec<(u32, u32, u32)> = syntactic.iter().map(|d| (d.start, d.length, d.code)).collect();
-            list.extend(checker.semantic_diagnostics(file).iter().map(|d| (d.start, d.length, d.message.code)));
+            // One about no file has no place to show.
+            let semantic = checker.semantic_diagnostics(file);
+            let nowhere = semantic.iter().filter(|d| d.file.is_none()).count();
+            let from = list.len();
+            list.extend(semantic.iter().map(|d| (d.start, d.length, d.message.code)));
             list.extend(checker.suggestion_diagnostics_of(file).iter().map(|d| (d.start, d.length, d.message.code)));
             for (j, &(start, length, code)) in list.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
                 }
-                let mut line = format!("{start}:{length}:{code}").encode_utf16().collect::<Vec<u16>>();
+                let place = if (from..from + nowhere).contains(&j) { "undefined:undefined".to_string() } else { format!("{start}:{length}") };
+                let mut line = format!("{place}:{code}").encode_utf16().collect::<Vec<u16>>();
                 for fix in checker.code_fixes(file, start, start + length, &[code], &Default::default()) {
                     line.extend(format!(" [{}|", fix.fix_name).encode_utf16());
                     line.extend(&fix.description);

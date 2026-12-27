@@ -147,7 +147,8 @@ impl<'p> Checker<'p> {
         if declaration.is_none() {
             return;
         }
-        let name = self.name(declaration);
+        // An unnamed function goes by the variable it is put in.
+        let name = self.name_of_declaration(declaration);
         if name.is_none() {
             return;
         }

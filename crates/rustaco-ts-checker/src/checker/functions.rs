@@ -416,7 +416,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn get_contextual_signature_for_function_like_declaration(&mut self, node: Node) -> Option<SignatureId> {
+    pub(crate) fn get_contextual_signature_for_function_like_declaration(&mut self, node: Node) -> Option<SignatureId> {
         let kind = self.kind(node);
         let object_literal_method = kind == k::METHOD_DECLARATION && {
             let parent = self.parent(node);

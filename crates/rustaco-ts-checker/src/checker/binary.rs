@@ -9,6 +9,7 @@ use rustaco_ts_syntax::utilities as u;
 use super::data::*;
 use super::declared::utf16;
 use super::Checker;
+use crate::generated::flags::symbol_flags as sf;
 use crate::generated::flags::{type_facts as facts, type_flags as tf, union_reduction};
 
 /// What a failed operator check asks of the two operand types.
@@ -48,8 +49,12 @@ impl<'p> Checker<'p> {
             match top.stage {
                 0 => {
                     top.stage = 1;
-                    if self.is_in_js_file(node) {
-                        self.unported("binary expressions in JavaScript");
+                    // `x = x || {}` of JavaScript has the type of the `{}`.
+                    if self.is_in_js_file(node) && self.assigned_expando_initializer(node).is_some() {
+                        let right = self.child(node, F::Right);
+                        last = self.check_expression(right, mode);
+                        stack.pop();
+                        continue;
                     }
                     self.check_nullish_coalesce_operands(node);
                     let left = self.child(node, F::Left);
@@ -392,8 +397,29 @@ impl<'p> Checker<'p> {
                 result
             }
             k::EQUALS_TOKEN => {
-                self.check_assignment_operator(left, token, right, left_type, right_type);
-                right_type
+                let parent = self.parent(left);
+                let kind = if self.kind(parent) == k::BINARY_EXPRESSION {
+                    u::assignment_declaration_kind(self.tree(parent), parent.id)
+                } else {
+                    u::assignment::NONE
+                };
+                self.check_assignment_declaration(kind, right_type);
+                if self.is_assignment_declaration_operator(kind, left, right) {
+                    let flags = self.flags(right_type);
+                    if flags & tf::OBJECT == 0
+                        || kind != u::assignment::MODULE_EXPORTS
+                            && kind != u::assignment::PROTOTYPE
+                            && !self.is_empty_object_type(right_type)
+                            && !self.is_function_object_type(right_type)
+                            && self.object_flags(right_type) & crate::generated::flags::object_flags::CLASS == 0
+                    {
+                        self.check_assignment_operator(left, token, right, left_type, right_type);
+                    }
+                    left_type
+                } else {
+                    self.check_assignment_operator(left, token, right, left_type, right_type);
+                    right_type
+                }
             }
             k::COMMA_TOKEN => {
                 if self.program.options.allow_unreachable_code != Some(true) && self.is_side_effect_free(left) && !self.is_indirect_call(self.parent(left)) {
@@ -506,6 +532,69 @@ impl<'p> Checker<'p> {
             t
         } else {
             self.intrinsics.never
+        }
+    }
+
+    /// A class typed with a `@typedef` name of the same file is declared twice.
+    fn check_assignment_declaration(&mut self, kind: u8, right_type: TypeId) {
+        if kind != u::assignment::MODULE_EXPORTS {
+            return;
+        }
+        for property in self.get_properties_of_object_type(right_type).to_vec() {
+            let t = self.get_type_of_symbol(property);
+            let owner = self.ty(t).symbol;
+            if owner == 0 || self.symbol(owner).flags & sf::CLASS == 0 {
+                continue;
+            }
+            let value = self.symbol(property).value_declaration;
+            if value.is_none() {
+                continue;
+            }
+            let name = self.symbol(property).name;
+            let text = self.atoms.get(name).to_vec();
+            let found = self.resolve_name(value, name, sf::TYPE, None, false, false);
+            if found != 0 && self.symbol(found).declarations.iter().any(|&d| self.kind(d) == k::JS_DOC_TYPEDEF_TAG) {
+                self.add_duplicate_declaration_errors(found, &text, property);
+                self.add_duplicate_declaration_errors(property, &text, found);
+            }
+        }
+    }
+
+    fn add_duplicate_declaration_errors(&mut self, target: SymbolId, name: &[u16], other: SymbolId) {
+        for declaration in self.symbol(target).declarations.clone() {
+            let written = self.name_of_declaration(declaration);
+            let at = if written.is_some() { written } else { declaration };
+            let index = self.error(at, d::Duplicate_identifier_0, &[name]);
+            for related in self.symbol(other).declarations.clone() {
+                let written = self.name_of_declaration(related);
+                let related = if written.is_some() { written } else { related };
+                if related == at {
+                    continue;
+                }
+                let information = self.diagnostic_for_node(related, d::_0_was_also_declared_here, &[name]);
+                self.diagnostics[index].related.push(information);
+            }
+        }
+    }
+
+    /// Whether an assignment declares what it assigns to, rather than writing to it.
+    fn is_assignment_declaration_operator(&mut self, kind: u8, left: Node, right: Node) -> bool {
+        match kind {
+            u::assignment::MODULE_EXPORTS => true,
+            u::assignment::EXPORTS_PROPERTY
+            | u::assignment::PROPERTY
+            | u::assignment::PROTOTYPE
+            | u::assignment::PROTOTYPE_PROPERTY
+            | u::assignment::THIS_PROPERTY => {
+                let symbol = self.node_symbol(left);
+                let initializer = self.assigned_expando_initializer(right);
+                initializer.is_some()
+                    && self.kind(initializer) == k::OBJECT_LITERAL_EXPRESSION
+                    && symbol != 0
+                    && self.symbol(symbol).exports != 0
+                    && self.table_len(self.symbol(symbol).exports) > 0
+            }
+            _ => false,
         }
     }
 

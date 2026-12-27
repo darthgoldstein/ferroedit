@@ -348,11 +348,6 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn check_unmatched_js_doc_parameters(&mut self, node: Node) {
-        if self.is_in_js_file(node) && !self.js_docs(node).is_empty() {
-            self.unported("checkUnmatchedJSDocParameters");
-        }
-    }
 
     fn check_collision_with_arguments_in_generated_code(&mut self, node: Node) {
         if self.program.options.emit_script_target() >= 2
@@ -414,8 +409,17 @@ impl<'p> Checker<'p> {
                 self.get_return_type_of_signature(signature);
             }
         }
-        if self.is_in_js_file(node) && !self.js_docs(node).is_empty() {
-            self.unported("JSDoc type tags on functions");
+        if self.is_in_js_file(node) {
+            let tag = u::js_doc_type_tag(self.tree(node), node.id);
+            if tag != 0 {
+                let written = self.tag_type_node(self.at(node, tag));
+                if written.is_some() {
+                    let t = self.get_type_from_type_node(written);
+                    if self.get_contextual_call_signature(t, node).is_none() {
+                        self.error(written, d::The_type_of_a_function_declaration_must_match_the_function_s_signature, &[]);
+                    }
+                }
+            }
         }
     }
 
@@ -664,7 +668,7 @@ impl<'p> Checker<'p> {
                 }
             }
             if self.is_in_js_file(node) && self.is_function_like(node) && !self.js_docs(node).is_empty() {
-                self.unported("JSDoc overload tags");
+                has_overloads = !self.js_doc_overload_tags(node).is_empty();
             }
         }
         if multiple_constructors {
@@ -1327,10 +1331,34 @@ impl<'p> Checker<'p> {
         if self.has_question_token(node) {
             return true;
         }
-        if self.is_in_js_file(node) {
-            self.unported("JSDoc optional parameters");
+        self.is_js_doc_optional_property_like_tag(node)
+            || self.kind(node) == k::PARAMETER && self.is_js_doc_optional_parameter(node)
+    }
+
+    /// `isOptionalJSDocPropertyLikeTag`
+    pub(crate) fn is_js_doc_optional_property_like_tag(&self, node: Node) -> bool {
+        if !matches!(self.kind(node), k::JS_DOC_PARAMETER_TAG | k::JS_DOC_PROPERTY_TAG) {
+            return false;
         }
-        false
+        if self.tree(node).node(node.id).bits & rustaco_ts_syntax::ast::bits::BRACKETED != 0 {
+            return true;
+        }
+        let expression = self.child(node, F::TypeExpression);
+        expression.is_some() && {
+            let written = self.child(expression, F::Type);
+            written.is_some() && self.kind(written) == k::JS_DOC_OPTIONAL_TYPE
+        }
+    }
+
+    pub(crate) fn is_js_doc_optional_parameter(&self, node: Node) -> bool {
+        if !self.is_in_js_file(node) {
+            return false;
+        }
+        let written = self.type_node(node);
+        written.is_some() && self.kind(written) == k::JS_DOC_OPTIONAL_TYPE
+            || u::js_doc_parameter_tags(self.tree(node), node.id)
+                .into_iter()
+                .any(|tag| self.is_js_doc_optional_property_like_tag(self.at(node, tag)))
     }
 
     fn check_grammar_for_use_strict_simple_parameter_list(&mut self, node: Node) -> bool {

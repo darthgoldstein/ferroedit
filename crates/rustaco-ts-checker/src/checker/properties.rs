@@ -540,7 +540,11 @@ impl<'p> Checker<'p> {
         }
         let declaration = self.symbol(property).value_declaration;
         if declaration.is_some() && self.is_in_js_file(declaration) {
-            self.unported("JS prototype properties");
+            let parent = self.parent(declaration);
+            return parent.is_some()
+                && self.kind(parent) == k::BINARY_EXPRESSION
+                && rustaco_ts_syntax::utilities::assignment_declaration_kind(self.tree(parent), parent.id)
+                    == rustaco_ts_syntax::utilities::assignment::PROTOTYPE_PROPERTY;
         }
         false
     }

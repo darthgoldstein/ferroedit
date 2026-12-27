@@ -390,8 +390,13 @@ impl<'p> Checker<'p> {
                 return Some(constraint);
             }
             let parent = self.parent(declaration);
-            if self.kind(parent) == k::JS_DOC_TEMPLATE_TAG {
-                self.unported("JSDoc template constraints");
+            if self.kind(parent) == k::JS_DOC_TEMPLATE_TAG
+                && self.elements(parent, F::TypeParameters).first() == Some(&declaration)
+            {
+                let constraint = self.child(parent, F::Constraint);
+                if constraint.is_some() {
+                    return Some(constraint);
+                }
             }
         }
         None

@@ -147,7 +147,7 @@ impl<'p> Checker<'p> {
             return self.intrinsics.any;
         }
         if flags & sf::MODULE_EXPORTS != 0 && self.symbol(symbol).value_declaration.is_some() {
-            self.unported("module exports symbol");
+            return self.module_exports_symbol_type(symbol);
         }
         let declaration = self.symbol(symbol).value_declaration;
         let kind = self.kind(declaration);
@@ -278,10 +278,21 @@ impl<'p> Checker<'p> {
             return annotation;
         }
         if self.is_in_js_file(node) {
+            if matches!(self.kind(node), k::JS_DOC_PROPERTY_TAG | k::JS_DOC_PARAMETER_TAG) {
+                return self.tag_type_node(node);
+            }
             let tag = u::js_doc_type_tag(self.tree(node), node.id);
             if tag != 0 {
                 let expression = self.child(self.at(node, tag), F::TypeExpression);
                 return self.type_node(expression);
+            }
+            if self.kind(node) == k::PARAMETER {
+                for tag in u::js_doc_parameter_tags(self.tree(node), node.id) {
+                    let written = self.tag_type_node(self.at(node, tag));
+                    if written.is_some() {
+                        return written;
+                    }
+                }
             }
         }
         Node::NONE
@@ -505,7 +516,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The symbol of a function with the properties assigned to the variable it initializes.
-    fn merge_js_symbols(&mut self, target: SymbolId, source: SymbolId) -> SymbolId {
+    pub(crate) fn merge_js_symbols(&mut self, target: SymbolId, source: SymbolId) -> SymbolId {
         let inferred = if self.symbol(target).flags & sf::TRANSIENT != 0 { target } else { self.clone_symbol(target) };
         if self.symbol(inferred).exports == 0 {
             let table = self.create_symbol_table();
@@ -545,7 +556,21 @@ impl<'p> Checker<'p> {
             && self.kind(declaration) == k::SOURCE_FILE
             && self.is_common_js_module(declaration.file)
         {
-            self.unported("type of a CommonJS module");
+            let resolved = self.resolve_external_module_symbol(symbol, false);
+            if resolved != symbol {
+                if !self.push_type_resolution(Target::Symbol(symbol), Resolving::Type) {
+                    return self.intrinsics.error;
+                }
+                let exports = self.symbol(symbol).exports;
+                let export_equals = self.table_get(exports, self.names.export_equals);
+                let export_equals = self.get_merged_symbol(export_equals);
+                let other = if export_equals == resolved { 0 } else { resolved };
+                let t = self.get_widened_type_for_assignment_declaration(export_equals, other);
+                if !self.pop_type_resolution() {
+                    return self.report_circularity_error(symbol);
+                }
+                return t;
+            }
         }
         let t = self.create_object_type(of::ANONYMOUS, symbol);
         if flags & sf::CLASS != 0 {
@@ -750,8 +775,14 @@ impl<'p> Checker<'p> {
                     return Some(self.get_return_type_of_signature(signature));
                 }
             }
-            if self.is_in_js_file(declaration) {
-                self.unported("JSDoc parameter types");
+            if let Some(signature) = self.signature_of_type_tag(function) {
+                if let Some(position) = self.elements(function, F::Parameters).iter().position(|&p| p == declaration) {
+                    return Some(if self.child(declaration, F::DotDotDotToken).is_some() {
+                        self.get_rest_type_at_position(signature, position, false)
+                    } else {
+                        self.get_type_at_position(signature, position)
+                    });
+                }
             }
             let symbol = self.node_symbol(declaration);
             let symbol_name = self.symbol(symbol).name;
@@ -766,7 +797,17 @@ impl<'p> Checker<'p> {
         }
         if self.has_only_expression_initializer(declaration) && self.initializer(declaration).is_some() {
             if self.is_in_js_file(declaration) && kind != k::PARAMETER {
-                self.unported("JavaScript container types");
+                // `getDeclaredExpandoInitializer`
+                let initializer = self.get_effective_initializer(declaration);
+                if initializer.is_some() {
+                    let name = self.name(declaration);
+                    let prototype = name.is_some() && u::is_prototype_access(self.tree(name), name.id);
+                    let expando = self.expando_initializer_of(initializer, prototype);
+                    let symbol = self.get_symbol_of_declaration(declaration);
+                    if let Some(t) = self.get_js_container_object_type(declaration, symbol, expando) {
+                        return Some(t);
+                    }
+                }
             }
             let initializer_type = self.check_declaration_initializer(declaration, check_mode, None);
             let t = self.widen_type_inferred_from_initializer(declaration, initializer_type);

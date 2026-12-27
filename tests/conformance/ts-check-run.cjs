@@ -203,14 +203,14 @@ function atPositions(ts, c, answer) {
 
 const FEATURES = {
   diagnostics: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')()],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       return JSON.stringify(c.files.map(([name]) => s.getSemanticDiagnostics(name).map((d) => diagnostic(ts, d))));
     },
   },
   suggestions: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')()],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       return JSON.stringify(c.files.map(([name]) => s.getSuggestionDiagnostics(name).map((d) => diagnostic(ts, d))));
@@ -218,7 +218,7 @@ const FEATURES = {
   },
   // What every name refers to and its type: the ground under hover, definitions and references.
   locations: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')()],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       const program = s.getProgram();
@@ -250,7 +250,7 @@ const FEATURES = {
   },
   // Hover at every name: kind, modifiers, span, text, documentation and tags.
   quickinfo: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')()],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       const program = s.getProgram();
@@ -328,7 +328,7 @@ const FEATURES = {
   },
   // Signature help at and around every bracket and comma, asked for and set off by typing.
   signaturehelp: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')()],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')(), ...require('./ts-check-js.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       const program = s.getProgram();
@@ -354,7 +354,7 @@ const FEATURES = {
   },
   // The completion list at and around every token, and the details of some of its entries.
   completions: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')(), ...require('./ts-check-completion.cjs')()],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-hover.cjs')(), ...require('./ts-check-signature.cjs')(), ...require('./ts-check-completion.cjs')(), ...require('./ts-check-js.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       const program = s.getProgram();

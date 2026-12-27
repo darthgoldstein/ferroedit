@@ -79,6 +79,7 @@ fn options(list: &str) -> CompilerOptions {
             "esModuleInterop" => o.es_module_interop = Some(flag),
             "allowSyntheticDefaultImports" => o.allow_synthetic_default_imports = Some(flag),
             "isolatedModules" => o.isolated_modules = flag,
+            "noEmit" => o.no_emit = flag,
             "useDefineForClassFields" => o.use_define_for_class_fields = Some(flag),
             "exactOptionalPropertyTypes" => o.exact_optional_property_types = flag,
             "noUncheckedIndexedAccess" => o.no_unchecked_indexed_access = flag,

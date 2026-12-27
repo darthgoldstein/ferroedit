@@ -235,8 +235,8 @@ impl<'p> Checker<'p> {
             let declared = self.get_declared_type_of_class_or_interface(symbol);
             return self.object(declared).this_type;
         }
-        if self.is_in_js_file(node) {
-            self.unported("this type in JavaScript");
+        if let Some(this_type) = self.js_this_type(node, container) {
+            return this_type;
         }
         self.error(node, d::A_this_type_is_available_only_in_a_non_static_member_of_a_class_or_interface, &[]);
         self.intrinsics.error
@@ -269,11 +269,27 @@ impl<'p> Checker<'p> {
             return t;
         }
         let meaning = sf::TYPE;
-        if self.is_in_js_file(node) || self.node_flags(node) & node_flags::JSDOC != 0 {
-            self.unported("JSDoc type references");
+        let mut symbol = 0;
+        let mut t = None;
+        if self.is_js_doc_type_reference(node) {
+            t = self.intended_type_from_js_doc_reference(node);
+            if t.is_none() {
+                symbol = self.resolve_type_reference_name(node, meaning, true);
+                if symbol == self.unknown_symbol {
+                    symbol = self.resolve_type_reference_name(node, meaning | sf::VALUE, false);
+                } else {
+                    self.resolve_type_reference_name(node, meaning, false);
+                }
+                t = Some(self.get_type_reference_type(node, symbol));
+            }
         }
-        let symbol = self.resolve_type_reference_name(node, meaning, false);
-        let t = self.get_type_reference_type(node, symbol);
+        let t = match t {
+            Some(t) => t,
+            None => {
+                symbol = self.resolve_type_reference_name(node, meaning, false);
+                self.get_type_reference_type(node, symbol)
+            }
+        };
         let links = self.node_links_mut(node);
         links.resolved_symbol = Some(symbol);
         links.resolved_type = Some(t);
@@ -367,6 +383,8 @@ impl<'p> Checker<'p> {
         if symbol == self.unknown_symbol {
             return self.intrinsics.error;
         }
+        let expando = self.get_expando_symbol(symbol);
+        let symbol = if expando != 0 { expando } else { symbol };
         let flags = self.symbol(symbol).flags;
         if flags & (sf::CLASS | sf::INTERFACE) != 0 {
             return self.get_type_from_class_or_interface_reference(node, symbol);
@@ -382,10 +400,14 @@ impl<'p> Checker<'p> {
                 self.intrinsics.error
             };
         }
+        if flags & sf::VALUE != 0 && self.is_js_doc_type_reference(node) {
+            // A value used as a type: `/** @type {someVariable} */`.
+            return self.get_type_of_symbol(symbol);
+        }
         self.intrinsics.error
     }
 
-    fn check_no_type_arguments(&mut self, node: Node, symbol: SymbolId) -> bool {
+    pub(crate) fn check_no_type_arguments(&mut self, node: Node, symbol: SymbolId) -> bool {
         if self.has_list(node, F::TypeArguments) && !self.elements(node, F::TypeArguments).is_empty() {
             let name = if symbol != 0 {
                 self.symbol_to_string(symbol)

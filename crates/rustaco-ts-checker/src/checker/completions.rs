@@ -1493,7 +1493,6 @@ impl<'p> Checker<'p> {
             k::JS_DOC_PARAMETER_TAG
             | k::JS_DOC_PROPERTY_TAG
             | k::JS_DOC_RETURN_TAG
-            | k::JS_DOC_THIS_TAG
             | k::JS_DOC_TYPEDEF_TAG
             | k::JS_DOC_THROWS_TAG
             | k::JS_DOC_SATISFIES_TAG

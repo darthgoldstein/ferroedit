@@ -388,7 +388,7 @@ impl<'p> Checker<'p> {
         let import = self.parent(reference);
         if (self.kind(import) == k::IMPORT_TYPE && self.tree(import).node(import.id).bits & rustaco_ts_syntax::ast::bits::TYPE_OF == 0)
             || self.kind(self.parent(reference)) == k::TYPE_REFERENCE
-            || (self.kind(self.parent(reference)) == k::EXPRESSION_WITH_TYPE_ARGUMENTS && !u::is_expression_node(self.tree(node), self.parent(reference).id))
+            || (self.kind(self.parent(reference)) == k::EXPRESSION_WITH_TYPE_ARGUMENTS && u::is_part_of_type_node(self.tree(node), self.parent(reference).id))
             || (self.kind(reference) == k::THIS_KEYWORD && !u::is_expression_node(self.tree(node), reference.id))
             || self.kind(reference) == k::THIS_TYPE
         {
@@ -435,6 +435,19 @@ impl<'p> Checker<'p> {
 
     pub(crate) fn meaning_from_declaration(&mut self, node: Node) -> u32 {
         match self.kind(node) {
+            k::VARIABLE_DECLARATION
+                if self.is_in_js_file(node)
+                    && u::js_doc_tags(self.tree(node), node.id).into_iter().any(|t| self.tree(node).kind(t) == k::JS_DOC_ENUM_TAG) =>
+            {
+                meaning::ALL
+            }
+            k::JS_DOC_TYPEDEF_TAG => {
+                if self.name(node).is_none() {
+                    meaning::VALUE | meaning::TYPE
+                } else {
+                    meaning::TYPE
+                }
+            }
             k::VARIABLE_DECLARATION
             | k::PARAMETER
             | k::BINDING_ELEMENT

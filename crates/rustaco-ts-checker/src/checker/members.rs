@@ -120,7 +120,19 @@ impl<'p> Checker<'p> {
                 for &signature in calls.iter() {
                     let declaration = self.signatures[signature as usize].declaration;
                     if declaration.is_some() && self.is_js_constructor(declaration) {
-                        self.unported("construct signatures of JavaScript constructors");
+                        let s = &self.signatures[signature as usize];
+                        let construct = Signature {
+                            declaration,
+                            type_parameters: s.type_parameters.clone(),
+                            this_parameter: s.this_parameter,
+                            parameters: s.parameters.clone(),
+                            min_argument_count: s.min_argument_count,
+                            flags: s.flags & crate::generated::flags::signature_flags::PROPAGATING_FLAGS,
+                            resolved_return_type: Some(class_type),
+                            ..Default::default()
+                        };
+                        let construct = self.create_signature(construct);
+                        constructs.push(construct);
                     }
                 }
             }
@@ -281,15 +293,14 @@ impl<'p> Checker<'p> {
                 let first = self.get_first_identifier(name);
                 self.get_cannot_find_name_diagnostic_for_name(first)
             };
-            if in_js {
-                self.unported("entity names in JavaScript");
-            }
+            let from_prototype = if in_js { self.resolve_entity_name_from_assignment_declaration(name, meaning) } else { 0 };
             let at = if location.is_some() { location } else { name };
             let text = self.text(name);
-            let found = self.resolve_name(at, text, meaning, if ignore_errors { None } else { Some(message) }, true, false);
+            let message = if ignore_errors || from_prototype != 0 { None } else { Some(message) };
+            let found = self.resolve_name(at, text, meaning, message, true, false);
             let symbol = self.get_merged_symbol(found);
             if symbol == 0 {
-                return 0;
+                return self.get_merged_symbol(from_prototype);
             }
             symbol
         } else if kind == k::QUALIFIED_NAME || kind == k::PROPERTY_ACCESS_EXPRESSION {
@@ -302,6 +313,21 @@ impl<'p> Checker<'p> {
                 return namespace;
             }
             let right_name = self.text(right);
+            let value = self.symbol(namespace).value_declaration;
+            if value.is_some() && self.is_in_js_file(value) && self.kind(value) == k::VARIABLE_DECLARATION {
+                // A namespace that is a `require` is the module it loads.
+                let initializer = self.initializer(value);
+                if initializer.is_some() && self.is_common_js_require(initializer) {
+                    let argument = self.elements(initializer, F::Arguments)[0];
+                    let module = self.resolve_external_module_name(argument, argument, false);
+                    if module != 0 {
+                        let resolved = self.resolve_external_module_symbol(module, false);
+                        if resolved != 0 {
+                            namespace = resolved;
+                        }
+                    }
+                }
+            }
             let exports = self.get_exports_of_symbol(namespace);
             let found = self.get_symbol(exports, right_name, meaning);
             let mut symbol = self.get_merged_symbol(found);

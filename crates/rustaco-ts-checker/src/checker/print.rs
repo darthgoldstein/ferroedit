@@ -1711,7 +1711,7 @@ impl<'p> Checker<'p> {
         }
         let reused = match declaration {
             Some(declaration) => {
-                let written = self.type_node(declaration);
+                let written = self.get_effective_type_annotation_node(declaration);
                 if written.is_some() {
                     let add = self.requires_adding_implicit_undefined(declaration);
                     self.reuse_annotation(declaration, written, t, add, builder)
@@ -1809,10 +1809,7 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn is_optional_parameter(&mut self, node: Node) -> bool {
-        if self.is_in_js_file(node) {
-            self.unported("optional parameters in JavaScript");
-        }
-        if self.child(node, F::QuestionToken).is_some() {
+        if self.has_effective_question_token(node) {
             return true;
         }
         if self.kind(node) != k::PARAMETER {
@@ -1850,6 +1847,10 @@ impl<'p> Checker<'p> {
         if let Some(&first) = declarations.first() {
             let named = declarations.iter().copied().find(|&d| self.name_of_declaration(d).is_some());
             if let Some(declaration) = named {
+                // A property made by `Object.defineProperty` is written by its name, unquoted.
+                if self.kind(declaration) == k::CALL_EXPRESSION {
+                    return self.symbol_name(symbol);
+                }
                 let name = self.name_of_declaration(declaration);
                 if self.kind(name) == k::COMPUTED_PROPERTY_NAME && self.get_check_flags(symbol) & cf::LATE == 0 {
                     if let Some(name_type) = self.links(symbol).name_type {
@@ -1931,9 +1932,15 @@ impl<'p> Checker<'p> {
 
     fn print_symbol(&mut self, symbol: SymbolId, builder: &mut Builder, meaning: u32, arguments: Option<Vec<Printed>>) -> Printed {
         let query = meaning == sf::VALUE;
-        if let Some(specifier) = self.module_specifier_of(symbol) {
+        // The names the symbol is written with here; a module at their head is written as an import.
+        let chain = if builder.enclosing.is_some() { self.symbol_chain(symbol, builder.enclosing, meaning) } else { vec![symbol] };
+        if let Some(specifier) = self.module_specifier_of(chain[0]) {
             builder.length += specifier.len() + 10;
-            let import = concat(&[&utf16("import("), &quoted(&specifier, 34), &utf16(")")]);
+            let mut import = concat(&[&utf16("import("), &quoted(&specifier, 34), &utf16(")")]);
+            for &part in &chain[1..] {
+                import.push(u16::from(b'.'));
+                import.extend(self.symbol_name_as_written(part));
+            }
             return if query {
                 Printed::of(Shape::Query, concat(&[&utf16("typeof "), &import]))
             } else {
@@ -1946,7 +1953,6 @@ impl<'p> Checker<'p> {
             self.symbol_name_as_written(symbol)
         };
         if builder.enclosing.is_some() {
-            let chain = self.symbol_chain(symbol, builder.enclosing, meaning);
             if chain.len() > 1 {
                 let names: Vec<Vec<u16>> = chain.iter().map(|&s| self.symbol_name_as_written(s)).collect();
                 name = join(names, ".");

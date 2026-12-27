@@ -99,6 +99,7 @@ pub struct SymbolLinks {
     pub is_discriminant_property: Option<bool>,
     pub has_never_type: Option<bool>,
     pub is_reachable: Option<bool>,
+    pub is_constructor_declared: Option<bool>,
     pub late_symbol: SymbolId,
     pub resolved_members: TableId,
     pub resolved_exports: TableId,

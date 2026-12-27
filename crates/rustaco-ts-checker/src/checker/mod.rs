@@ -5,6 +5,7 @@
 pub mod data;
 mod access;
 mod assignment_types;
+mod jsdoc;
 mod accessibility;
 mod awaited;
 mod binary;

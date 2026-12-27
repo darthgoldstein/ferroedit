@@ -11,6 +11,7 @@ use rustaco_ts_syntax::utilities as u;
 use super::data::*;
 use super::declared::utf16;
 use super::Checker;
+use crate::generated::flags::modifier_flags as mf;
 use crate::generated::flags::element_flags as ef;
 
 /// What opened the popup.
@@ -277,11 +278,11 @@ impl<'p> Checker<'p> {
         let (candidates, resolved) = match info.invocation {
             Invocation::Call(node) => {
                 if syntactic && !self.is_syntactic_owner(&mut finder, start, node) {
-                    return None;
+                    return self.js_signature_help(file, &info);
                 }
                 let (resolved, candidates) = self.get_resolved_signature_for_signature_help(node, info.argument_count);
                 if candidates.is_empty() {
-                    return None;
+                    return self.js_signature_help(file, &info);
                 }
                 (candidates, resolved)
             }
@@ -290,7 +291,7 @@ impl<'p> Checker<'p> {
                     let identifier = self.kind(called) == k::IDENTIFIER;
                     let container = if identifier { self.parent(called) } else { called };
                     if !finder.contains_preceding_token(start, container.id) {
-                        return None;
+                        return self.js_signature_help(file, &info);
                     }
                 }
                 let candidates = self.possible_generic_signatures(called, info.argument_count);
@@ -299,7 +300,7 @@ impl<'p> Checker<'p> {
                     None => {
                         let symbol = self.get_symbol_at_location(called);
                         if symbol == 0 {
-                            return None;
+                            return self.js_signature_help(file, &info);
                         }
                         return self.type_help(symbol, &info, called);
                     }
@@ -317,10 +318,21 @@ impl<'p> Checker<'p> {
             Invocation::Contextual { enclosing, symbol, .. } => (enclosing, symbol),
         };
         let target = if symbol == 0 { Vec::new() } else { self.symbol_to_display(symbol, Node::NONE, 0) };
+        Some(self.signature_help_of(&info, candidates, resolved, &target, enclosing))
+    }
+
+    fn signature_help_of(
+        &mut self,
+        info: &ArgumentInfo,
+        candidates: Vec<SignatureId>,
+        resolved: SignatureId,
+        target: &[u16],
+        enclosing: Node,
+    ) -> SignatureHelp {
         let mut items = Vec::new();
         let mut selected = 0;
         for candidate in candidates {
-            let new = self.signature_help_items(candidate, &target, info.type_parameter_list, enclosing);
+            let new = self.signature_help_items(candidate, target, info.type_parameter_list, enclosing);
             if candidate == resolved {
                 selected = items.len();
                 if new.len() > 1 {
@@ -341,7 +353,149 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        Some(SignatureHelp { selected, argument_index, items })
+        SignatureHelp { selected, argument_index, items }
+    }
+
+    /// `createJSSignatureHelpItems`: in JavaScript, any function of the called property's name.
+    fn js_signature_help(&mut self, file: usize, info: &ArgumentInfo) -> Option<SignatureHelp> {
+        let script_kind = self.program.files[file].tree.script_kind;
+        if script_kind != 1 && script_kind != 2 {
+            return None;
+        }
+        let (expression, enclosing) = match info.invocation {
+            Invocation::Call(node) => (self.invoked_expression(node), node),
+            Invocation::TypeArguments(called) => (called, called),
+            Invocation::Contextual { .. } => return None,
+        };
+        if self.kind(expression) != k::PROPERTY_ACCESS_EXPRESSION {
+            return None;
+        }
+        let name = self.name(expression);
+        let wanted = self.text_u16(name).to_vec();
+        for other in 0..self.program.files.len() {
+            for declaration in self.declarations_named(other as u32, &wanted) {
+                let symbol = self.node_symbol(declaration);
+                if symbol == 0 {
+                    continue;
+                }
+                let t = self.get_type_of_symbol_at_location(symbol, declaration);
+                let signatures = self.get_signatures_of_type(t, false);
+                if let Some(&first) = signatures.first() {
+                    let mut target_symbol = self.get_symbol_at_location(expression);
+                    if target_symbol == 0 {
+                        let written = self.signatures[first as usize].declaration;
+                        if written.is_some() {
+                            target_symbol = self.node_symbol(written);
+                        }
+                    }
+                    let source_file = self.source_file_node(other as u32);
+                    let target = if target_symbol == 0 {
+                        Vec::new()
+                    } else {
+                        self.symbol_to_display(target_symbol, source_file, 0)
+                    };
+                    return Some(self.signature_help_of(info, signatures.to_vec(), first, &target, enclosing));
+                }
+            }
+        }
+        None
+    }
+
+    /// The declarations `getNamedDeclarations` lists for a name, in its order.
+    fn declarations_named(&mut self, file: u32, wanted: &[u16]) -> Vec<Node> {
+        let mut found = Vec::new();
+        let root = self.source_file_node(file);
+        self.collect_named(root, wanted, &mut found);
+        found
+    }
+
+    fn collect_named(&mut self, node: Node, wanted: &[u16], out: &mut Vec<Node>) {
+        let named = |c: &Self, declaration: Node| -> bool {
+            let name = if c.kind(declaration) == k::BINARY_EXPRESSION {
+                let left = c.child(declaration, F::Left);
+                return u::element_or_property_access_name(c.tree(left), left.id).is_some_and(|n| n == wanted);
+            } else {
+                c.name(declaration)
+            };
+            let name = if name.is_some() && c.kind(name) == k::COMPUTED_PROPERTY_NAME {
+                let expression = c.expression(name);
+                if c.kind(expression) == k::PROPERTY_ACCESS_EXPRESSION { c.name(expression) } else { expression }
+            } else {
+                name
+            };
+            name.is_some()
+                && matches!(
+                    c.kind(name),
+                    k::IDENTIFIER | k::PRIVATE_IDENTIFIER | k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::NUMERIC_LITERAL
+                )
+                && c.text_u16(name) == wanted
+        };
+        match self.kind(node) {
+            k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::METHOD_DECLARATION | k::METHOD_SIGNATURE => {
+                if named(self, node) {
+                    let previous = out.last().copied();
+                    match previous {
+                        Some(last) if self.parent(node) == self.parent(last) && self.node_symbol(node) == self.node_symbol(last) => {
+                            if self.body(node).is_some() && self.body(last).is_none() {
+                                *out.last_mut().expect("a declaration") = node;
+                            }
+                        }
+                        _ => out.push(node),
+                    }
+                }
+            }
+            k::CLASS_DECLARATION
+            | k::CLASS_EXPRESSION
+            | k::INTERFACE_DECLARATION
+            | k::TYPE_ALIAS_DECLARATION
+            | k::ENUM_DECLARATION
+            | k::MODULE_DECLARATION
+            | k::IMPORT_EQUALS_DECLARATION
+            | k::EXPORT_SPECIFIER
+            | k::IMPORT_SPECIFIER
+            | k::IMPORT_CLAUSE
+            | k::NAMESPACE_IMPORT
+            | k::GET_ACCESSOR
+            | k::SET_ACCESSOR
+            | k::TYPE_LITERAL => {
+                if named(self, node) {
+                    out.push(node);
+                }
+            }
+            k::PARAMETER if !self.has_modifier(node, mf::PARAMETER_PROPERTY_MODIFIER) => return,
+            k::PARAMETER | k::VARIABLE_DECLARATION | k::BINDING_ELEMENT => {
+                let name = self.name(node);
+                if name.is_some() && matches!(self.kind(name), k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
+                    for child in self.children(name) {
+                        self.collect_named(child, wanted, out);
+                    }
+                    return;
+                }
+                let initializer = self.initializer(node);
+                if initializer.is_some() {
+                    self.collect_named(initializer, wanted, out);
+                }
+                if named(self, node) {
+                    out.push(node);
+                }
+                return;
+            }
+            k::ENUM_MEMBER | k::PROPERTY_DECLARATION | k::PROPERTY_SIGNATURE => {
+                if named(self, node) {
+                    out.push(node);
+                }
+                return;
+            }
+            k::BINARY_EXPRESSION => {
+                if u::assignment_declaration_kind(self.tree(node), node.id) != u::assignment::NONE && named(self, node) {
+                    out.push(node);
+                }
+            }
+            _ => {}
+        }
+        for child in self.children(node) {
+            self.collect_named(child, wanted, out);
+        }
     }
 
     fn signature_help_items(&mut self, signature: SignatureId, target: &[u16], type_arguments: bool, enclosing: Node) -> Vec<Item> {

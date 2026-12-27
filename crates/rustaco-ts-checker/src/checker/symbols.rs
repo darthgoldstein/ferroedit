@@ -623,7 +623,29 @@ impl<'p> Checker<'p> {
         declarations.iter().rev().copied().find(|&n| self.is_alias_symbol_declaration(n)).unwrap_or(Node::NONE)
     }
 
-    pub(crate) fn is_alias_symbol_declaration(&self, n: Node) -> bool {
+    /// `isAliasableExpression`, or a JavaScript constructor function.
+    fn is_aliasable_or_js_expression(&mut self, e: Node) -> bool {
+        e.is_some()
+            && (self.kind(e) == k::CLASS_EXPRESSION
+                || u::is_entity_name_expression(self.tree(e), e.id)
+                || self.kind(e) == k::FUNCTION_EXPRESSION && self.is_js_constructor(e))
+    }
+
+    /// `isVariableDeclarationInitializedToBareOrAccessedRequire`
+    pub(crate) fn is_variable_declaration_initialized_to_bare_require(&self, node: Node) -> bool {
+        if node.is_none() || self.kind(node) != k::VARIABLE_DECLARATION {
+            return false;
+        }
+        let mut initializer = self.initializer(node);
+        while initializer.is_some()
+            && matches!(self.kind(initializer), k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION)
+        {
+            initializer = self.expression(initializer);
+        }
+        initializer.is_some() && self.is_require_call(initializer, true)
+    }
+
+    pub(crate) fn is_alias_symbol_declaration(&mut self, n: Node) -> bool {
         match self.kind(n) {
             k::IMPORT_EQUALS_DECLARATION | k::NAMESPACE_EXPORT_DECLARATION | k::NAMESPACE_IMPORT | k::NAMESPACE_EXPORT | k::IMPORT_SPECIFIER | k::EXPORT_SPECIFIER => true,
             k::IMPORT_CLAUSE => self.name(n).is_some(),
@@ -631,12 +653,34 @@ impl<'p> Checker<'p> {
                 let expression = self.expression(n);
                 self.kind(expression) == k::CLASS_EXPRESSION || u::is_entity_name_expression(self.tree(expression), expression.id)
             }
-            _ => {
-                if self.is_in_js_file(n) {
-                    self.unported("alias declarations in JavaScript");
-                }
-                false
+            k::BINARY_EXPRESSION => {
+                u::assignment_declaration_kind(self.tree(n), n.id) == u::assignment::MODULE_EXPORTS
+                    && {
+                        let right = self.child(n, F::Right);
+                        self.is_aliasable_or_js_expression(right)
+                    }
             }
+            k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION => {
+                let parent = self.parent(n);
+                self.kind(parent) == k::BINARY_EXPRESSION
+                    && self.child(parent, F::Left) == n
+                    && self.operator(parent) == k::EQUALS_TOKEN
+                    && {
+                        let right = self.child(parent, F::Right);
+                        self.is_aliasable_or_js_expression(right)
+                    }
+            }
+            k::SHORTHAND_PROPERTY_ASSIGNMENT => true,
+            k::PROPERTY_ASSIGNMENT => {
+                let initializer = self.initializer(n);
+                self.is_aliasable_or_js_expression(initializer)
+            }
+            k::VARIABLE_DECLARATION => self.is_variable_declaration_initialized_to_bare_require(n),
+            k::BINDING_ELEMENT => {
+                let above = self.parent(self.parent(n));
+                self.is_variable_declaration_initialized_to_bare_require(above)
+            }
+            _ => false,
         }
     }
 
@@ -745,11 +789,14 @@ impl<'p> Checker<'p> {
     pub(crate) fn symbol_to_string(&mut self, s: SymbolId) -> Vec<u16> {
         let symbol = self.symbol(s);
         if let Some(&declaration) = symbol.declarations.first() {
+            if self.kind(declaration) == k::CALL_EXPRESSION {
+                return self.atoms.get(self.symbol(s).name).to_vec();
+            }
             let name = self.name_of_declaration(declaration);
             if name.is_some() {
                 return self.declaration_name_to_string(name);
             }
         }
-        self.atoms.get(self.symbol(s).name).to_vec()
+        self.symbol_name_as_written(s)
     }
 }

@@ -2,6 +2,7 @@
 
 use rustaco_ts_syntax::diagnostics as d;
 use rustaco_ts_syntax::kind as k;
+use rustaco_ts_syntax::utilities as u;
 use rustaco_ts_syntax::schema::F;
 
 use super::data::*;
@@ -744,22 +745,67 @@ impl<'p> Checker<'p> {
         result
     }
 
+    /// `getSymbolOfExpando`: the symbol that a function or object literal gets properties on.
     pub(crate) fn get_symbol_of_expando(&mut self, node: Node) -> SymbolId {
+        self.symbol_of_expando(node, false)
+    }
+
+    /// `getSymbolOfExpando`; `allow_declaration` takes a function declaration as its own.
+    pub(crate) fn symbol_of_expando(&mut self, node: Node, allow_declaration: bool) -> SymbolId {
         let parent = self.parent(node);
         if parent.is_none() {
             return 0;
         }
-        if self.is_in_js_file(node) {
-            self.unported("expando symbols in JavaScript");
-        }
+        let mut name = Node::NONE;
+        let mut declaration = Node::NONE;
         if self.kind(parent) == k::VARIABLE_DECLARATION && self.initializer(parent) == node {
-            let block_scope = self.combined_node_flags(parent) & 7;
-            let constant = matches!(block_scope, 2 | 4 | 6);
-            if constant && matches!(self.kind(node), k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION | k::METHOD_DECLARATION) {
-                return self.node_symbol(parent);
+            if !self.is_in_js_file(node) {
+                let block_scope = self.combined_node_flags(parent) & 7;
+                let constant = matches!(block_scope, 2 | 4 | 6);
+                if !(constant && self.is_function_like_declaration(node)) {
+                    return 0;
+                }
+            }
+            name = self.name(parent);
+            declaration = parent;
+        } else if self.kind(parent) == k::BINARY_EXPRESSION {
+            let operator = self.operator(parent);
+            let left = self.child(parent, F::Left);
+            if operator == k::EQUALS_TOKEN && (allow_declaration || self.child(parent, F::Right) == node) {
+                name = left;
+                declaration = left;
+            } else if matches!(operator, k::BAR_BAR_TOKEN | k::QUESTION_QUESTION_TOKEN) {
+                let above = self.parent(parent);
+                if self.kind(above) == k::VARIABLE_DECLARATION && self.initializer(above) == parent {
+                    name = self.name(above);
+                    declaration = above;
+                } else if self.kind(above) == k::BINARY_EXPRESSION
+                    && self.operator(above) == k::EQUALS_TOKEN
+                    && (allow_declaration || self.child(above, F::Right) == parent)
+                {
+                    name = self.child(above, F::Left);
+                    declaration = name;
+                }
+                if name.is_none()
+                    || !u::is_bindable_static_name_expression(self.tree(name), name.id, false)
+                    || !self.is_same_entity_name(name, left)
+                {
+                    return 0;
+                }
             }
         }
-        0
+        if allow_declaration && declaration.is_none() && self.kind(node) == k::FUNCTION_DECLARATION {
+            name = self.name(node);
+            declaration = node;
+        }
+        if declaration.is_none() || name.is_none() {
+            return 0;
+        }
+        let prototype = u::is_prototype_access(self.tree(name), name.id);
+        if !allow_declaration && self.expando_initializer_of(node, prototype).is_none() {
+            return 0;
+        }
+        self.get_symbol_of_declaration(declaration)
     }
 
     pub(crate) fn mark_property_as_referenced(&mut self, property: SymbolId, node: Node, left: Node, containing: Option<SymbolId>) {

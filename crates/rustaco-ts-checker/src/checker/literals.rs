@@ -63,9 +63,16 @@ impl<'p> Checker<'p> {
         });
         let in_const_context = self.is_const_context(node);
         let check_flags = if in_const_context { cf::READONLY } else { 0 };
-        if self.is_in_js_file(node) && !self.program.files[node.file as usize].file_name.ends_with(".json") {
-            self.unported("object literals in JavaScript");
-        }
+        let is_js = self.is_in_js_file(node) && !self.program.files[node.file as usize].file_name.ends_with(".json");
+        let enum_tag = if is_js {
+            u::js_doc_tags(self.tree(node), node.id)
+                .into_iter()
+                .find(|&t| self.tree(node).kind(t) == k::JS_DOC_ENUM_TAG)
+                .map(|t| self.at(node, t))
+        } else {
+            None
+        };
+        let js_object_literal = contextual.is_none() && is_js && enum_tag.is_none();
         let mut object_flags = of::FRESH_LITERAL;
         let mut pattern_with_computed = false;
         let properties = self.elements(node, F::Properties);
@@ -97,6 +104,19 @@ impl<'p> Checker<'p> {
                     }
                     _ => self.check_object_literal_method(declaration, mode),
                 };
+                let mut t = t;
+                if is_js {
+                    if let Some(written) = self.get_type_for_declaration_from_js_doc_comment(declaration) {
+                        self.check_type_assignable_to(t, written, declaration, None);
+                        t = written;
+                    } else if let Some(tag) = enum_tag {
+                        let written = self.tag_type_node(tag);
+                        if written.is_some() {
+                            let written = self.get_type_from_type_node(written);
+                            self.check_type_assignable_to(t, written, declaration, None);
+                        }
+                    }
+                }
                 object_flags |= self.object_flags(t) & of::PROPAGATING_FLAGS;
                 let name_type = computed_type.filter(|&n| self.is_type_usable_as_property_name(n));
                 let source_flags = self.symbol(source).flags;
@@ -164,7 +184,7 @@ impl<'p> Checker<'p> {
                     self.check_external_emit_helpers(declaration);
                 }
                 if !gathered.properties.is_empty() {
-                    let literal = self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring);
+                    let literal = self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring, js_object_literal);
                     let symbol = self.node_symbol(node);
                     spread = self.get_spread_type(spread, literal, symbol, object_flags, in_const_context);
                     gathered = Gathered { table: self.create_symbol_table(), ..Default::default() };
@@ -223,20 +243,20 @@ impl<'p> Checker<'p> {
         }
         if spread != empty_object {
             if !gathered.properties.is_empty() {
-                let literal = self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring);
+                let literal = self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring, js_object_literal);
                 let symbol = self.node_symbol(node);
                 spread = self.get_spread_type(spread, literal, symbol, object_flags, in_const_context);
                 gathered = Gathered { table: self.create_symbol_table(), ..Default::default() };
             }
             return self.map_type(spread, |c, t| {
                 if t == empty_object {
-                    c.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring)
+                    c.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring, js_object_literal)
                 } else {
                     t
                 }
             });
         }
-        self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring)
+        self.create_object_literal_type(node, &gathered, offset, object_flags, pattern_with_computed, in_destructuring, js_object_literal)
     }
 
     fn create_object_literal_type(
@@ -247,6 +267,7 @@ impl<'p> Checker<'p> {
         object_flags: u32,
         pattern_with_computed: bool,
         in_destructuring: bool,
+        js_object_literal: bool,
     ) -> TypeId {
         let mut index_infos = Vec::new();
         let readonly = self.is_const_context(node);
@@ -264,6 +285,9 @@ impl<'p> Checker<'p> {
         let mut flags = object_flags | of::OBJECT_LITERAL | of::CONTAINS_OBJECT_OR_ARRAY_LITERAL;
         if pattern_with_computed {
             flags |= of::OBJECT_LITERAL_PATTERN_WITH_COMPUTED_PROPERTIES;
+        }
+        if js_object_literal {
+            flags |= of::JS_LITERAL;
         }
         self.ty_mut(t).object_flags |= flags;
         if in_destructuring {

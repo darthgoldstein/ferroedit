@@ -355,7 +355,10 @@ impl<'p> Checker<'p> {
             return true;
         }
         if self.is_in_js_file(node) {
-            self.unported("explicit types in JavaScript");
+            let initializer = self.initializer(node);
+            return initializer.is_some()
+                && matches!(self.kind(initializer), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION)
+                && self.get_effective_return_type_node(initializer).is_some();
         }
         false
     }

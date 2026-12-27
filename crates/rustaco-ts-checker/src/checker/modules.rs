@@ -108,11 +108,53 @@ impl<'p> Checker<'p> {
         let exports = self.symbol(module).exports;
         let export_equals = self.table_get(exports, self.names.export_equals);
         let resolved = self.resolve_symbol_ex(export_equals, dont_resolve_alias);
-        if resolved != 0 {
-            self.get_merged_symbol(resolved)
+        let resolved = self.get_merged_symbol(resolved);
+        let merged_module = self.get_merged_symbol(module);
+        let exported = self.common_js_export_equals(resolved, merged_module);
+        if exported != 0 {
+            self.get_merged_symbol(exported)
         } else {
             module
         }
+    }
+
+    /// `getCommonJsExportEquals`: `module.exports = x` together with other `exports.y`.
+    fn common_js_export_equals(&mut self, exported: SymbolId, module: SymbolId) -> SymbolId {
+        if exported == 0 || exported == self.unknown_symbol || exported == module || self.symbol(exported).flags & sf::ALIAS != 0 {
+            return exported;
+        }
+        let module_exports = self.symbol(module).exports;
+        if self.table_len(module_exports) == 1 {
+            return exported;
+        }
+        let existing = self.links(exported).cjs_exports_merged;
+        if existing != 0 {
+            return existing;
+        }
+        let merged = if self.symbol(exported).flags & sf::TRANSIENT != 0 { exported } else { self.clone_symbol(exported) };
+        self.sym(merged).flags |= sf::VALUE_MODULE;
+        if self.symbol(merged).exports == 0 {
+            let table = self.create_symbol_table();
+            self.sym(merged).exports = table;
+        }
+        let target = self.symbol(merged).exports;
+        let export_equals = self.names.export_equals;
+        for (name, s) in self.table_entries(module_exports) {
+            if name == export_equals {
+                continue;
+            }
+            let present = self.table_get(target, name);
+            let value = if present != 0 { self.merge_symbol(present, s, false) } else { s };
+            self.table_set(target, name, value);
+        }
+        if merged == exported {
+            let links = self.links_mut(merged);
+            links.resolved_exports = 0;
+            links.resolved_members = 0;
+        }
+        self.links_mut(merged).cjs_exports_merged = merged;
+        self.links_mut(exported).cjs_exports_merged = merged;
+        merged
     }
 
     pub(crate) fn get_exports_of_module_worker(&mut self, module: SymbolId) -> TableId {
@@ -250,13 +292,75 @@ impl<'p> Checker<'p> {
                 let initializer = self.initializer(node);
                 self.get_target_of_alias_like_expression(initializer, dont_resolve_alias)
             }
-            _ => self.unported("alias targets of JavaScript assignments"),
+            k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION => {
+                let parent = self.parent(node);
+                if self.kind(parent) != k::BINARY_EXPRESSION
+                    || self.child(parent, F::Left) != node
+                    || self.operator(parent) != k::EQUALS_TOKEN
+                {
+                    return 0;
+                }
+                let right = self.child(parent, F::Right);
+                self.get_target_of_alias_like_expression(right, dont_resolve_alias)
+            }
+            _ => self.unported("alias targets of this kind"),
         }
+    }
+
+    /// The `"m"` of `const x = require("m")` or `require("m").y`.
+    fn require_argument_of_declaration(&mut self, node: Node) -> Node {
+        if self.kind(node) != k::VARIABLE_DECLARATION || !self.is_in_js_file(node) {
+            return Node::NONE;
+        }
+        let mut call = self.initializer(node);
+        while call.is_some() && u::is_access_expression(self.tree(call), call.id) {
+            call = self.expression(call);
+        }
+        if call.is_none() || !self.is_require_call(call, true) {
+            return Node::NONE;
+        }
+        self.elements(call, F::Arguments)[0]
+    }
+
+    /// `const x = require("m")` and `const x = require("m").y` of JavaScript.
+    fn get_target_of_require_declaration(&mut self, node: Node) -> SymbolId {
+        let initializer = self.initializer(node);
+        if initializer.is_some() && self.kind(initializer) == k::PROPERTY_ACCESS_EXPRESSION {
+            let mut call = self.expression(initializer);
+            while matches!(self.kind(call), k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION) {
+                call = self.expression(call);
+            }
+            let Some(&specifier) = self.elements(call, F::Arguments).first() else { return 0 };
+            let name = self.name(initializer);
+            if self.kind(name) != k::IDENTIFIER {
+                return 0;
+            }
+            let module = self.resolve_external_module_name(specifier, specifier, false);
+            let t = if module != 0 {
+                let resolved = self.resolve_external_module_symbol(module, false);
+                if resolved != 0 { self.get_type_of_symbol(resolved) } else { self.intrinsics.any }
+            } else {
+                self.intrinsics.any
+            };
+            let text = self.text(name);
+            let property = self.get_property_of_type(t, text);
+            return if property != 0 { self.resolve_symbol(property) } else { 0 };
+        }
+        let specifier = if initializer.is_some() && self.kind(initializer) == k::CALL_EXPRESSION {
+            self.elements(initializer, F::Arguments).first().copied()
+        } else {
+            None
+        };
+        let Some(specifier) = specifier else { return 0 };
+        let immediate = self.resolve_external_module_name(node, specifier, false);
+        let resolved = self.resolve_external_module_symbol(immediate, false);
+        self.mark_symbol_of_alias_declaration_if_type_only(node, immediate, resolved, false);
+        resolved
     }
 
     fn get_target_of_import_equals_declaration(&mut self, node: Node, dont_resolve_alias: bool) -> SymbolId {
         if self.kind(node) == k::VARIABLE_DECLARATION {
-            self.unported("require aliases");
+            return self.get_target_of_require_declaration(node);
         }
         let reference = self.child(node, F::ModuleReference);
         if self.kind(reference) == k::EXTERNAL_MODULE_REFERENCE {
@@ -613,9 +717,16 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_external_module_member(&mut self, node: Node, specifier: Node, dont_resolve_alias: bool) -> SymbolId {
-        let module_specifier = self.child(node, F::ModuleSpecifier);
+        let mut module_specifier = self.require_argument_of_declaration(node);
+        if module_specifier.is_none() {
+            module_specifier = self.child(node, F::ModuleSpecifier);
+        }
         let module = self.resolve_external_module_name(node, module_specifier, false);
-        let property = self.child(specifier, F::PropertyName);
+        let property = if self.kind(specifier) == k::PROPERTY_ACCESS_EXPRESSION {
+            Node::NONE
+        } else {
+            self.child(specifier, F::PropertyName)
+        };
         let name = if property.is_some() { property } else { self.name(specifier) };
         if !matches!(self.kind(name), k::IDENTIFIER | k::STRING_LITERAL) {
             return 0;
@@ -775,9 +886,6 @@ impl<'p> Checker<'p> {
     }
 
     fn get_target_of_import_specifier(&mut self, node: Node, dont_resolve_alias: bool) -> SymbolId {
-        if self.kind(node) == k::BINDING_ELEMENT {
-            self.unported("require destructuring aliases");
-        }
         let property = self.child(node, F::PropertyName);
         let name = if property.is_some() { property } else { self.name(node) };
         if self.text_u16(name) == utf16("default").as_slice() {
@@ -789,8 +897,29 @@ impl<'p> Checker<'p> {
                 }
             }
         }
-        let root = self.parent(self.parent(self.parent(node)));
-        self.get_external_module_member(root, node, dont_resolve_alias)
+        if self.kind(node) != k::BINDING_ELEMENT {
+            let root = self.parent(self.parent(self.parent(node)));
+            return self.get_external_module_member(root, node, dont_resolve_alias);
+        }
+        let root = self.at(node, u::root_declaration(self.tree(node), node.id));
+        // `const { a } = require("m").b`
+        let initializer = if self.kind(root) == k::VARIABLE_DECLARATION { self.initializer(root) } else { Node::NONE };
+        let access = if initializer.is_some() && self.kind(initializer) == k::PROPERTY_ACCESS_EXPRESSION {
+            initializer
+        } else {
+            Node::NONE
+        };
+        let specifier = if access.is_some() { access } else { node };
+        let resolved = self.get_external_module_member(root, specifier, dont_resolve_alias);
+        let property = self.child(node, F::PropertyName);
+        let name = if property.is_some() { property } else { self.name(node) };
+        if access.is_some() && resolved != 0 && self.kind(name) == k::IDENTIFIER {
+            let t = self.get_type_of_symbol(resolved);
+            let text = self.text(name);
+            let found = self.get_property_of_type(t, text);
+            return self.resolve_symbol_ex(found, dont_resolve_alias);
+        }
+        resolved
     }
 
     fn get_target_of_export_specifier(&mut self, node: Node, meaning: u32, dont_resolve_alias: bool) -> SymbolId {

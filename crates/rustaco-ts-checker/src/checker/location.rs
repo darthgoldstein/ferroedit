@@ -91,14 +91,67 @@ impl<'p> Checker<'p> {
             && self.is_class_like(self.parent(clause))
     }
 
+    fn is_this_property_and_this_typed(&mut self, node: Node) -> bool {
+        let expression = self.expression(node);
+        if self.kind(expression) != k::THIS_KEYWORD {
+            return false;
+        }
+        let container = self.at(node, u::this_container(self.tree(node), node.id, false, false));
+        if !self.is_function_like(container) {
+            return false;
+        }
+        let literal = self.containing_object_literal(container);
+        if literal.is_none() {
+            return false;
+        }
+        let contextual = self.get_apparent_type_of_contextual_type(literal, 0);
+        match self.get_this_type_of_object_literal_from_contextual_type(literal, contextual) {
+            Some(t) => self.flags(t) & tf::ANY == 0,
+            None => false,
+        }
+    }
+
+    fn special_property_assignment_symbol(&mut self, name: Node) -> SymbolId {
+        let access = self.parent(name);
+        let binary = self.parent(access);
+        match u::assignment_declaration_kind(self.tree(binary), binary.id) {
+            u::assignment::EXPORTS_PROPERTY | u::assignment::PROTOTYPE_PROPERTY => {
+                self.get_symbol_of_declaration(access)
+            }
+            kind @ (u::assignment::PROPERTY | u::assignment::THIS_PROPERTY | u::assignment::MODULE_EXPORTS) => {
+                if kind == u::assignment::PROPERTY && self.kind(access) == k::PROPERTY_ACCESS_EXPRESSION {
+                    let mut leftmost = access;
+                    while u::is_access_expression(self.tree(leftmost), leftmost.id) {
+                        leftmost = self.expression(leftmost);
+                    }
+                    if leftmost == name {
+                        return 0;
+                    }
+                }
+                self.get_symbol_of_declaration(binary)
+            }
+            _ => 0,
+        }
+    }
+
     fn symbol_of_name_or_property_access(&mut self, mut name: Node) -> SymbolId {
         if self.is_declaration_name_node(name) {
             let parent = self.parent(name);
             return self.get_symbol_of_declaration(parent);
         }
         let parent = self.parent(name);
-        if self.is_in_js_file(name) {
-            self.unported("symbol of a name in a JavaScript file");
+        if self.is_in_js_file(name)
+            && self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION
+            && self.parent(parent).is_some()
+            && self.kind(self.parent(parent)) == k::BINARY_EXPRESSION
+            && self.child(self.parent(parent), F::Left) == parent
+            && !matches!(self.kind(name), k::PRIVATE_IDENTIFIER | k::JS_DOC_MEMBER_NAME)
+            && !self.is_this_property_and_this_typed(parent)
+        {
+            let symbol = self.special_property_assignment_symbol(name);
+            if symbol != 0 {
+                return symbol;
+            }
         }
         if self.kind(parent) == k::EXPORT_ASSIGNMENT && u::is_entity_name_expression(self.tree(name), name.id) {
             let found = self.resolve_entity_name(name, VALUE_TYPE_NAMESPACE | sf::ALIAS, true, false, Node::NONE);
@@ -232,7 +285,7 @@ impl<'p> Checker<'p> {
         0
     }
 
-    fn parameter_symbol_from_js_doc(&mut self, tag: Node) -> SymbolId {
+    pub(crate) fn parameter_symbol_from_js_doc(&mut self, tag: Node) -> SymbolId {
         let own = self.node_symbol(tag);
         if own != 0 {
             return own;
@@ -420,6 +473,14 @@ impl<'p> Checker<'p> {
             k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::NUMERIC_LITERAL => {
                 if self.kind(node) != k::NUMERIC_LITERAL && self.is_module_specifier(node) {
                     return self.resolve_external_module_name(node, node, false);
+                }
+                // The name given to `Object.defineProperty`.
+                if parent.is_some()
+                    && self.kind(parent) == k::CALL_EXPRESSION
+                    && u::is_bindable_object_define_property_call(self.tree(parent), parent.id)
+                    && self.elements(parent, F::Arguments).get(1) == Some(&node)
+                {
+                    return self.get_symbol_of_declaration(parent);
                 }
                 let object = if self.kind(parent) == k::ELEMENT_ACCESS_EXPRESSION {
                     if self.child(parent, F::ArgumentExpression) == node {

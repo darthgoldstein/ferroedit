@@ -89,7 +89,8 @@ impl<'p> Checker<'p> {
         let mut bind: Vec<Diagnostic> = source.bound.bind_diagnostics.iter().map(|d| from_syntax(file, d)).collect();
         let mut check = self.checker_diagnostics(file);
         if is_plain_js {
-            self.unported("plain JavaScript diagnostics");
+            bind.retain(|d| super::jsdoc::PLAIN_JS_ERRORS.contains(&d.message.code));
+            check.retain(|d| super::jsdoc::PLAIN_JS_ERRORS.contains(&d.message.code));
         }
         bind.append(&mut check);
         if is_check_js {
@@ -355,10 +356,133 @@ impl<'p> Checker<'p> {
                 self.check_js_doc_type(node);
             }
             k::JS_DOC_VARIADIC_TYPE => self.check_js_doc_variadic_type(node),
+            k::JS_DOC_AUGMENTS_TAG => self.check_js_doc_augments_tag(node),
+            k::JS_DOC_IMPLEMENTS_TAG => self.check_js_doc_implements_tag(node),
+            k::JS_DOC_TYPEDEF_TAG | k::JS_DOC_CALLBACK_TAG | k::JS_DOC_ENUM_TAG => self.check_js_doc_type_alias_tag(node),
+            k::JS_DOC_TEMPLATE_TAG => {
+                let constraint = self.child(node, F::Constraint);
+                if constraint.is_some() {
+                    self.check_source_element(constraint);
+                }
+                for parameter in self.elements(node, F::TypeParameters) {
+                    self.check_source_element(parameter);
+                }
+            }
+            k::JS_DOC_TYPE_TAG | k::JS_DOC_PARAMETER_TAG | k::JS_DOC_PROPERTY_TAG => {
+                let expression = self.child(node, F::TypeExpression);
+                if expression.is_some() {
+                    self.check_source_element(expression);
+                }
+            }
+            k::JS_DOC_SATISFIES_TAG => self.check_js_doc_satisfies_tag(node),
+            k::JS_DOC_THIS_TAG => {
+                let host = u::effective_js_doc_host(self.tree(node), node.id);
+                if host != 0 && self.tree(node).kind(host) == k::ARROW_FUNCTION {
+                    let name = self.child(node, F::TagName);
+                    self.error(name, d::An_arrow_function_cannot_have_a_this_parameter, &[]);
+                }
+            }
+            k::JS_DOC_PUBLIC_TAG | k::JS_DOC_PRIVATE_TAG | k::JS_DOC_PROTECTED_TAG => {
+                let host = u::js_doc_host(self.tree(node), node.id);
+                if host != 0 && self.is_private_identifier_class_element_declaration(self.at(node, host)) {
+                    self.error(node, d::An_accessibility_modifier_cannot_be_used_with_a_private_identifier, &[]);
+                }
+            }
             _ => {
                 if (k::JS_DOC_TYPE_EXPRESSION..=k::JS_DOC_IMPORT_TAG).contains(&kind) {
                     self.check_js_doc(node);
                 }
+            }
+        }
+    }
+
+    fn check_js_doc_augments_tag(&mut self, node: Node) {
+        let host = u::effective_js_doc_host(self.tree(node), node.id);
+        let class = if host == 0 { Node::NONE } else { self.at(node, host) };
+        let tag_name = self.child(node, F::TagName);
+        let tag = self.text_of_node(tag_name);
+        if class.is_none() || !matches!(self.kind(class), k::CLASS_DECLARATION | k::CLASS_EXPRESSION) {
+            let at = if class.is_some() { class } else { node };
+            self.error(at, d::JSDoc_0_is_not_attached_to_a_class, &[&tag]);
+            return;
+        }
+        let augments: Vec<Node> = u::js_doc_tags(self.tree(class), class.id)
+            .into_iter()
+            .map(|t| self.at(class, t))
+            .filter(|&t| self.kind(t) == k::JS_DOC_AUGMENTS_TAG)
+            .collect();
+        if augments.len() > 1 {
+            self.error(augments[1], d::Class_declarations_cannot_have_more_than_one_augments_or_extends_tag, &[]);
+        }
+        let written = self.child(node, F::Class);
+        let written = self.expression(written);
+        let name = self.identifier_of_entity_name(written);
+        let clause = self.get_heritage_clause(class, k::EXTENDS_KEYWORD);
+        let extends = if clause.is_some() { self.elements(clause, F::Types).first().copied() } else { None };
+        if let Some(extends) = extends.filter(|_| name.is_some()) {
+            let base = self.expression(extends);
+            let base_name = self.identifier_of_entity_name(base);
+            if base_name.is_some() && self.text(name) != self.text(base_name) {
+                let a = self.text_of_node(name);
+                let b = self.text_of_node(base_name);
+                self.error(name, d::JSDoc_0_1_does_not_match_the_extends_2_clause, &[&tag, &a, &b]);
+            }
+        }
+    }
+
+    /// `getIdentifierFromEntityNameExpression`
+    fn identifier_of_entity_name(&self, node: Node) -> Node {
+        match self.kind(node) {
+            k::IDENTIFIER => node,
+            k::PROPERTY_ACCESS_EXPRESSION => self.name(node),
+            _ => Node::NONE,
+        }
+    }
+
+    fn check_js_doc_implements_tag(&mut self, node: Node) {
+        let host = u::effective_js_doc_host(self.tree(node), node.id);
+        let class = if host == 0 { Node::NONE } else { self.at(node, host) };
+        if class.is_none() || !matches!(self.kind(class), k::CLASS_DECLARATION | k::CLASS_EXPRESSION) {
+            let tag_name = self.child(node, F::TagName);
+            let tag = self.text_of_node(tag_name);
+            let at = if class.is_some() { class } else { node };
+            self.error(at, d::JSDoc_0_is_not_attached_to_a_class, &[&tag]);
+        }
+    }
+
+    fn check_js_doc_type_alias_tag(&mut self, node: Node) {
+        let expression = self.child(node, F::TypeExpression);
+        let name = self.name(node);
+        if expression.is_none() && name.is_some() {
+            self.error(name, d::JSDoc_typedef_tag_should_either_have_a_type_annotation_or_be_followed_by_property_or_member_tags, &[]);
+        }
+        if name.is_some() {
+            self.check_type_name_is_reserved(name, d::Type_alias_name_cannot_be_0);
+        }
+        if expression.is_some() {
+            self.check_source_element(expression);
+        }
+        let parameters = self.get_effective_type_parameter_declarations(node);
+        self.check_type_parameters(&parameters);
+    }
+
+    fn check_js_doc_satisfies_tag(&mut self, node: Node) {
+        let expression = self.child(node, F::TypeExpression);
+        if expression.is_some() {
+            self.check_source_element(expression);
+        }
+        let host = u::effective_js_doc_host(self.tree(node), node.id);
+        if host != 0 {
+            let host = self.at(node, host);
+            let tags: Vec<Node> = u::js_doc_tags(self.tree(host), host.id)
+                .into_iter()
+                .map(|t| self.at(host, t))
+                .filter(|&t| self.kind(t) == k::JS_DOC_SATISFIES_TAG)
+                .collect();
+            for &tag in tags.iter().skip(1) {
+                let name = self.child(tag, F::TagName);
+                let text = self.text_of_node(name);
+                self.error(name, d::_0_tag_already_specified, &[&text]);
             }
         }
     }
@@ -379,7 +503,7 @@ impl<'p> Checker<'p> {
 
     fn check_js_doc_type_is_in_js_file(&mut self, node: Node) {
         if self.is_in_js_file(node) {
-            self.unported("JSDoc types in JavaScript");
+            return;
         }
         let kind = self.kind(node);
         if !matches!(kind, k::JS_DOC_NON_NULLABLE_TYPE | k::JS_DOC_NULLABLE_TYPE) {
@@ -427,7 +551,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn is_js_doc_construct_signature(&self, node: Node) -> bool {
+    pub(crate) fn is_js_doc_construct_signature(&self, node: Node) -> bool {
         let parameters = self.elements(node, F::Parameters);
         parameters.first().is_some_and(|&p| {
             let name = self.name(p);
@@ -438,7 +562,11 @@ impl<'p> Checker<'p> {
     fn check_js_doc(&mut self, node: Node) {
         // Comment links resolve names; tags only matter in JavaScript.
         if self.is_in_js_file(node) {
-            self.unported("JSDoc checks in JavaScript");
+            for doc in self.js_docs(node) {
+                for tag in self.elements(doc, F::Tags) {
+                    self.check_source_element(tag);
+                }
+            }
         }
         for doc in self.js_docs(node) {
             let mut stack = vec![doc];
@@ -792,10 +920,23 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_effective_initializer(&mut self, node: Node) -> Node {
-        if self.is_in_js_file(node) {
-            self.unported("getEffectiveInitializer in JavaScript");
+        let initializer = self.initializer(node);
+        // `var x = x || {}` of JavaScript stands for `{}`.
+        if self.is_in_js_file(node)
+            && initializer.is_some()
+            && self.kind(initializer) == k::BINARY_EXPRESSION
+            && matches!(self.operator(initializer), k::BAR_BAR_TOKEN | k::QUESTION_QUESTION_TOKEN)
+        {
+            let name = self.name(node);
+            let left = self.child(initializer, F::Left);
+            if name.is_some()
+                && u::is_entity_name_expression(self.tree(name), name.id)
+                && self.is_same_entity_name(name, left)
+            {
+                return self.child(initializer, F::Right);
+            }
         }
-        self.initializer(node)
+        initializer
     }
 
     fn is_variable_declaration_initialized_to_require(&self, node: Node) -> bool {
@@ -806,7 +947,7 @@ impl<'p> Checker<'p> {
         initializer.is_some() && self.is_require_call(initializer, true)
     }
 
-    fn error_next_variable_or_property_declaration_must_have_same_type(
+    pub(crate) fn error_next_variable_or_property_declaration_must_have_same_type(
         &mut self,
         first: Node,
         first_type: TypeId,

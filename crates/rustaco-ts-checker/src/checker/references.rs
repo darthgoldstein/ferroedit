@@ -1395,6 +1395,9 @@ impl<'p> Checker<'p> {
                     && (self.is_literal_name_of_property_or_index(node)
                         || self.kind(parent) == k::MODULE_DECLARATION && self.name(parent) == node
                         || self.is_external_module_import_equals_expression(node)
+                        || self.kind(parent) == k::CALL_EXPRESSION
+                            && u::is_bindable_object_define_property_call(self.tree(parent), parent.id)
+                            && self.elements(parent, F::Arguments).get(1) == Some(&node)
                         || matches!(self.kind(parent), k::IMPORT_SPECIFIER | k::EXPORT_SPECIFIER))
             }
             k::NUMERIC_LITERAL => self.is_literal_name_of_property_or_index(node) && self.text_u16(node).len() == name.len(),

@@ -284,11 +284,15 @@ impl<'p> Checker<'p> {
                 return Some(FlowType::complete(self.intrinsics.unreachable_never));
             }
             if self.kind(node) == k::VARIABLE_DECLARATION && (self.is_in_js_file(node) || self.combined_node_flags(node) & 6 != 0) {
-                if self.is_in_js_file(node) {
-                    self.unported("expando initializers in flow analysis");
-                }
-                let initializer = self.initializer(node);
-                if initializer.is_some() && matches!(self.kind(initializer), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION) && self.is_in_js_file(node) {
+                let written = self.get_effective_initializer(node);
+                let initializer = if written.is_some() {
+                    let name = self.name(node);
+                    let prototype = u::is_prototype_access(self.tree(name), name.id);
+                    self.expando_initializer_of(written, prototype)
+                } else {
+                    Node::NONE
+                };
+                if initializer.is_some() && matches!(self.kind(initializer), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION) {
                     return Some(self.get_type_at_flow_node(r, file, antecedent));
                 }
             }

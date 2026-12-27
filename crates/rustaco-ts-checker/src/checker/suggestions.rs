@@ -233,6 +233,7 @@ impl<'p> Checker<'p> {
         let id = file as u32;
         let root = self.source_file_node(id);
         let is_js = tree.script_kind == 1 || tree.script_kind == 2;
+        self.suggest_es_module(file, root, &mut result);
         self.visit_for_suggestions(root, is_js, &mut result);
         if options.allow_synthetic_default_imports() {
             self.suggest_default_imports(root, &mut result);
@@ -259,8 +260,95 @@ impl<'p> Checker<'p> {
         out.push(diagnostic);
     }
 
+    fn suggest_es_module(&mut self, file: usize, root: Node, out: &mut Vec<Diagnostic>) {
+        let program = self.program;
+        let name = &program.files[file].file_name;
+        let indicator = program.files[file].bound.common_js_module_indicator;
+        if name.ends_with(".cts") || name.ends_with(".cjs") || indicator == 0 {
+            return;
+        }
+        let es_modules = program
+            .files
+            .iter()
+            .any(|f| !f.tree.is_declaration_file && f.tree.external_module_indicator != 0);
+        let options = &program.options;
+        let options_indicate = options.module.is_some_and(|m| m != 0) || options.emit_script_target() >= 2 || options.no_emit;
+        if !(es_modules || options_indicate) || !self.contains_top_level_common_js(root) {
+            return;
+        }
+        let indicator = self.at(root, indicator);
+        let at = if self.kind(indicator) == k::BINARY_EXPRESSION { self.child(indicator, F::Left) } else { indicator };
+        self.service_diagnostic(at, d::File_is_a_CommonJS_module_it_may_be_converted_to_an_ES_module, out);
+    }
+
+    fn contains_top_level_common_js(&mut self, root: Node) -> bool {
+        for statement in self.elements(root, F::Statements) {
+            match self.kind(statement) {
+                k::VARIABLE_STATEMENT => {
+                    let list = self.child(statement, F::DeclarationList);
+                    for declaration in self.elements(list, F::Declarations) {
+                        let mut initializer = self.initializer(declaration);
+                        while initializer.is_some() && self.kind(initializer) == k::PROPERTY_ACCESS_EXPRESSION {
+                            initializer = self.expression(initializer);
+                        }
+                        if initializer.is_some() && self.is_require_call(initializer, true) {
+                            return true;
+                        }
+                    }
+                }
+                k::EXPRESSION_STATEMENT => {
+                    let expression = self.expression(statement);
+                    if self.kind(expression) != k::BINARY_EXPRESSION {
+                        if self.is_require_call(expression, true) {
+                            return true;
+                        }
+                    } else if matches!(
+                        u::assignment_declaration_kind(self.tree(expression), expression.id),
+                        u::assignment::EXPORTS_PROPERTY | u::assignment::MODULE_EXPORTS
+                    ) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn can_be_converted_to_class(&mut self, node: Node) -> bool {
+        match self.kind(node) {
+            k::FUNCTION_EXPRESSION => {
+                let symbol = self.node_symbol(node);
+                if self.kind(self.parent(node)) == k::VARIABLE_DECLARATION && symbol != 0 {
+                    let members = self.symbol(symbol).members;
+                    if members != 0 && self.table_len(members) > 0 {
+                        return true;
+                    }
+                }
+                let expando = self.get_symbol_of_expando(node);
+                if expando == 0 {
+                    return false;
+                }
+                let (exports, members) = (self.symbol(expando).exports, self.symbol(expando).members);
+                exports != 0 && self.table_len(exports) > 0 || members != 0 && self.table_len(members) > 0
+            }
+            k::FUNCTION_DECLARATION => {
+                let symbol = self.node_symbol(node);
+                let members = if symbol != 0 { self.symbol(symbol).members } else { 0 };
+                members != 0 && self.table_len(members) > 0
+            }
+            _ => false,
+        }
+    }
+
     fn visit_for_suggestions(&mut self, node: Node, is_js: bool, out: &mut Vec<Diagnostic>) {
-        if !is_js {
+        if is_js {
+            if self.can_be_converted_to_class(node) {
+                let parent = self.parent(node);
+                let at = if self.kind(parent) == k::VARIABLE_DECLARATION { self.name(parent) } else { node };
+                self.service_diagnostic(at, d::This_constructor_function_may_be_converted_to_a_class_declaration, out);
+            }
+        } else {
             if self.kind(node) == k::VARIABLE_STATEMENT && self.kind(self.parent(node)) == k::SOURCE_FILE {
                 let list = self.child(node, F::DeclarationList);
                 let declarations = self.elements(list, F::Declarations);
@@ -305,7 +393,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn children(&self, node: Node) -> Vec<Node> {
+    pub(crate) fn children(&self, node: Node) -> Vec<Node> {
         let mut children = Vec::new();
         self.tree(node).for_each_child(node.id, &mut |id| {
             children.push(Node { file: node.file, id });

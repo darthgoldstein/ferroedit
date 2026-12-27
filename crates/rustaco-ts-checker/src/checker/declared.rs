@@ -49,13 +49,20 @@ impl<'p> Checker<'p> {
         if let Some(t) = self.links(symbol).declared_type {
             return t;
         }
+        let original = symbol;
         let kind = if self.symbol(symbol).flags & sf::CLASS != 0 { of::CLASS } else { of::INTERFACE };
         let value = self.symbol(symbol).value_declaration;
-        if value.is_some() && self.is_in_js_file(value) && self.get_assigned_class_symbol(value) != 0 {
-            self.unported("JavaScript class merges");
+        // `C.prototype = {...}` adds the literal's members to what `new C()` makes.
+        let mut symbol = symbol;
+        if value.is_some() && self.is_in_js_file(value) {
+            let assigned = self.get_assigned_class_symbol(value);
+            if assigned != 0 {
+                symbol = self.merge_js_symbols(symbol, assigned);
+            }
         }
         let t = self.create_object_type(kind, symbol);
         self.links_mut(symbol).declared_type = Some(t);
+        self.links_mut(original).declared_type = Some(t);
         let outer = self.get_outer_type_parameters_of_class_or_interface(symbol);
         let local = self.get_local_type_parameters_of_class_or_interface_or_type_alias(symbol);
         if outer.is_some() || local.is_some() || kind == of::CLASS || !self.is_thisless_interface(symbol) {
@@ -82,8 +89,38 @@ impl<'p> Checker<'p> {
         t
     }
 
-    fn get_assigned_class_symbol(&mut self, _node: Node) -> SymbolId {
-        0
+    /// `getAssignedClassSymbol`: the object literal assigned to the declaration's `prototype`.
+    fn get_assigned_class_symbol(&mut self, node: Node) -> SymbolId {
+        let assignment = self.symbol_of_expando(node, true);
+        if assignment == 0 || self.symbol(assignment).exports == 0 {
+            return 0;
+        }
+        let exports = self.symbol(assignment).exports;
+        let name = self.atom("prototype");
+        let prototype = self.table_get(exports, name);
+        if prototype == 0 {
+            return 0;
+        }
+        let declaration = self.symbol(prototype).value_declaration;
+        if declaration.is_none() {
+            return 0;
+        }
+        let mut parent = self.parent(declaration);
+        while parent.is_some() && self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION {
+            parent = self.parent(parent);
+        }
+        if parent.is_none() || self.kind(parent) != k::BINARY_EXPRESSION || self.operator(parent) != k::EQUALS_TOKEN {
+            return 0;
+        }
+        let left = self.child(parent, F::Left);
+        if !u::is_prototype_access(self.tree(left), left.id) {
+            return 0;
+        }
+        let right = self.child(parent, F::Right);
+        if self.kind(right) != k::OBJECT_LITERAL_EXPRESSION {
+            return 0;
+        }
+        self.get_symbol_of_declaration(right)
     }
 
     pub(crate) fn get_declared_type_of_type_alias(&mut self, symbol: SymbolId) -> TypeId {
@@ -237,17 +274,67 @@ impl<'p> Checker<'p> {
 
     /// `getEffectiveTypeParameterDeclarations`.
     pub(crate) fn get_effective_type_parameter_declarations(&mut self, node: Node) -> Vec<Node> {
-        if matches!(self.kind(node), k::JS_DOC_SIGNATURE) {
-            self.unported("type parameters of a JSDoc signature");
+        if self.kind(node) == k::JS_DOC_SIGNATURE {
+            // Only an `@overload` signature takes the comment's `@template`s.
+            let mut out = Vec::new();
+            let tag = self.parent(node);
+            if tag.is_some() && self.kind(tag) == k::JS_DOC_OVERLOAD_TAG {
+                let doc = self.parent(tag);
+                if doc.is_some() && self.kind(doc) == k::JS_DOC {
+                    for tag in self.elements(doc, F::Tags) {
+                        if self.kind(tag) == k::JS_DOC_TEMPLATE_TAG {
+                            out.extend(self.elements(tag, F::TypeParameters));
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+        if matches!(self.kind(node), k::JS_DOC_TYPEDEF_TAG | k::JS_DOC_CALLBACK_TAG | k::JS_DOC_ENUM_TAG) {
+            let doc = self.parent(node);
+            let mut out = Vec::new();
+            for tag in self.elements(doc, F::Tags) {
+                if self.kind(tag) == k::JS_DOC_TEMPLATE_TAG {
+                    out.extend(self.elements(tag, F::TypeParameters));
+                }
+            }
+            return out;
         }
         let declarations = self.elements(node, F::TypeParameters);
         if !declarations.is_empty() {
             return declarations;
         }
         if self.is_in_js_file(node) {
-            let tags = u::js_doc_tags(self.tree(node), node.id);
-            if tags.iter().any(|&t| self.tree(node).kind(t) == k::JS_DOC_TEMPLATE_TAG) {
-                self.unported("@template type parameters");
+            // `@template` of a comment that does not declare a type of its own.
+            let mut out = Vec::new();
+            for tag in u::js_doc_tags(self.tree(node), node.id) {
+                let tag = self.at(node, tag);
+                if self.kind(tag) != k::JS_DOC_TEMPLATE_TAG {
+                    continue;
+                }
+                let doc = self.parent(tag);
+                let owned_by_alias = doc.is_some()
+                    && self.kind(doc) == k::JS_DOC
+                    && self.elements(doc, F::Tags).into_iter().any(|t| {
+                        matches!(
+                            self.kind(t),
+                            k::JS_DOC_TYPEDEF_TAG | k::JS_DOC_CALLBACK_TAG | k::JS_DOC_ENUM_TAG | k::JS_DOC_OVERLOAD_TAG
+                        )
+                    });
+                if !owned_by_alias {
+                    out.extend(self.elements(tag, F::TypeParameters));
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+            let tag = u::js_doc_type_tag(self.tree(node), node.id);
+            if tag != 0 {
+                let expression = self.child(self.at(node, tag), F::TypeExpression);
+                let written = self.type_node(expression);
+                if written.is_some() && self.kind(written) == k::FUNCTION_TYPE {
+                    return self.elements(written, F::TypeParameters);
+                }
             }
         }
         Vec::new()
@@ -257,8 +344,24 @@ impl<'p> Checker<'p> {
         let mut node = node;
         loop {
             node = self.parent(node);
-            if node.is_some() && self.kind(node) == k::BINARY_EXPRESSION && self.is_in_js_file(node) {
-                self.unported("outer type parameters of assignment declarations");
+            if node.is_some() && self.kind(node) == k::BINARY_EXPRESSION {
+                let kind = u::assignment_declaration_kind(self.tree(node), node.id);
+                if matches!(kind, u::assignment::PROTOTYPE | u::assignment::PROTOTYPE_PROPERTY) {
+                    // A prototype member sees the type parameters of its constructor.
+                    let left = self.child(node, F::Left);
+                    let symbol = self.get_symbol_of_declaration(left);
+                    let parent = if symbol != 0 { self.symbol(symbol).parent } else { 0 };
+                    if parent != 0 {
+                        let value = self.symbol(parent).value_declaration;
+                        let mut above = value;
+                        while above.is_some() && above != node {
+                            above = self.parent(above);
+                        }
+                        if above.is_none() {
+                            node = value;
+                        }
+                    }
+                }
             }
             if node.is_none() {
                 return None;
@@ -317,7 +420,8 @@ impl<'p> Checker<'p> {
                     let declarations = self.get_effective_type_parameter_declarations(node);
                     self.append_type_parameters(&mut outer, &declarations);
                     let this_type = if include_this_types
-                        && matches!(kind, k::CLASS_DECLARATION | k::CLASS_EXPRESSION | k::INTERFACE_DECLARATION)
+                        && (matches!(kind, k::CLASS_DECLARATION | k::CLASS_EXPRESSION | k::INTERFACE_DECLARATION)
+                            || self.is_js_constructor(node))
                     {
                         let symbol = self.get_symbol_of_declaration(node);
                         let declared = self.get_declared_type_of_class_or_interface(symbol);
@@ -330,8 +434,23 @@ impl<'p> Checker<'p> {
                     }
                     return if outer.is_empty() { None } else { Some(outer.into()) };
                 }
-                k::JS_DOC_PARAMETER_TAG | k::JS_DOC => {
-                    self.unported("outer type parameters in JSDoc");
+                k::JS_DOC_PARAMETER_TAG => {
+                    let symbol = self.parameter_symbol_from_js_doc(node);
+                    if symbol != 0 {
+                        node = self.symbol(symbol).value_declaration;
+                    }
+                }
+                k::JS_DOC => {
+                    let outer = self.get_outer_type_parameters(node, include_this_types);
+                    let mut outer: Vec<TypeId> = outer.map(|l| l.to_vec()).unwrap_or_default();
+                    let mut declarations = Vec::new();
+                    for tag in self.elements(node, F::Tags) {
+                        if self.kind(tag) == k::JS_DOC_TEMPLATE_TAG {
+                            declarations.extend(self.elements(tag, F::TypeParameters));
+                        }
+                    }
+                    self.append_type_parameters(&mut outer, &declarations);
+                    return if outer.is_empty() { None } else { Some(outer.into()) };
                 }
                 _ => {}
             }
@@ -391,10 +510,29 @@ impl<'p> Checker<'p> {
         if node.is_none() || !self.is_in_js_file(node) {
             return false;
         }
-        if matches!(self.kind(node), k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::VARIABLE_DECLARATION) {
-            self.unported("JavaScript constructor functions");
+        let function = match self.kind(node) {
+            k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION => node,
+            k::VARIABLE_DECLARATION | k::PROPERTY_ASSIGNMENT => {
+                let initializer = self.initializer(node);
+                if initializer.is_none() || self.kind(initializer) != k::FUNCTION_EXPRESSION {
+                    return false;
+                }
+                initializer
+            }
+            _ => return false,
+        };
+        if u::js_doc_tags(self.tree(node), node.id).iter().any(|&t| self.tree(node).kind(t) == k::JS_DOC_CLASS_TAG) {
+            return true;
         }
-        false
+        let mut above = self.parent(function);
+        while above.is_some() && self.kind(above) == k::PARENTHESIZED_EXPRESSION {
+            above = self.parent(above);
+        }
+        if above.is_some() && self.kind(above) == k::PROPERTY_ASSIGNMENT {
+            return false;
+        }
+        let symbol = self.get_symbol_of_declaration(function);
+        symbol != 0 && !self.table_entries(self.symbol(symbol).members).is_empty()
     }
 
     // Base types.
@@ -412,7 +550,12 @@ impl<'p> Checker<'p> {
         let clause = self.get_heritage_clause(node, k::EXTENDS_KEYWORD);
         if clause.is_some() {
             if self.is_in_js_file(node) {
-                self.unported("@augments");
+                let tag = u::js_doc_tags(self.tree(node), node.id)
+                    .into_iter()
+                    .find(|&t| self.tree(node).kind(t) == k::JS_DOC_AUGMENTS_TAG);
+                if let Some(tag) = tag {
+                    return self.child(self.at(node, tag), F::Class);
+                }
             }
             return self.elements(clause, F::Types).first().copied().unwrap_or(Node::NONE);
         }
@@ -1078,15 +1221,29 @@ impl<'p> Checker<'p> {
         let mut min_argument_count = 0;
         let mut this_parameter = 0;
         let kind = self.kind(declaration);
-        if self.is_in_js_file(declaration) {
-            self.unported("signatures in JavaScript");
+        let in_js = self.is_in_js_file(declaration);
+        let mut this_tag = if in_js {
+            u::js_doc_tags(self.tree(declaration), declaration.id)
+                .into_iter()
+                .find(|&t| self.tree(declaration).kind(t) == k::JS_DOC_THIS_TAG)
+                .map_or(Node::NONE, |t| self.at(declaration, t))
+        } else {
+            Node::NONE
+        };
+        let construct = kind == k::JS_DOC_FUNCTION_TYPE && self.is_js_doc_construct_signature(declaration);
+        if in_js && self.is_untyped_javascript_signature(declaration) {
+            flags |= sg::IS_UNTYPED_SIGNATURE_IN_JS_FILE;
         }
         let iife = self.at(declaration, u::immediately_invoked_function_expression(self.tree(declaration), declaration.id));
         let iife_arguments = if iife.is_some() { self.elements(iife, F::Arguments).len() } else { 0 };
         let mut has_this = false;
-        for (i, param) in self.parameters_of(declaration).into_iter().enumerate() {
+        for (i, param) in self.parameters_of(declaration).into_iter().enumerate().skip(usize::from(construct)) {
+            if self.kind(param) == k::JS_DOC_THIS_TAG {
+                this_tag = param;
+                continue;
+            }
             let mut symbol = self.node_symbol(param);
-            let type_node = self.type_node(param);
+            let type_node = if self.kind(param) == k::JS_DOC_PARAMETER_TAG { self.tag_type_node(param) } else { self.type_node(param) };
             if symbol != 0
                 && self.symbol(symbol).flags & sf::PROPERTY != 0
                 && !u::is_binding_pattern(self.tree(param), self.name(param).id)
@@ -1103,7 +1260,7 @@ impl<'p> Checker<'p> {
             if type_node.is_some() && self.kind(type_node) == k::LITERAL_TYPE {
                 flags |= sg::HAS_LITERAL_TYPES;
             }
-            let optional = self.child(param, F::QuestionToken).is_some()
+            let optional = self.has_effective_question_token(param)
                 || self.initializer(param).is_some()
                 || self.child(param, F::DotDotDotToken).is_some()
                 || iife.is_some() && parameters.len() > iife_arguments && type_node.is_none();
@@ -1122,6 +1279,16 @@ impl<'p> Checker<'p> {
                 this_parameter = self.get_annotated_accessor_this_parameter(other);
             }
         }
+        if this_tag.is_some() {
+            let written = self.tag_type_node(this_tag);
+            if written.is_some() {
+                let t = self.get_type_from_type_node(written);
+                let this = self.names.this;
+                let symbol = self.create_symbol(sf::FUNCTION_SCOPED_VARIABLE, this);
+                self.links_mut(symbol).type_ = Some(t);
+                this_parameter = symbol;
+            }
+        }
         let class_type = if kind == k::CONSTRUCTOR {
             let symbol = self.node_symbol(self.parent(declaration));
             let merged = self.get_merged_symbol(symbol);
@@ -1135,7 +1302,9 @@ impl<'p> Checker<'p> {
             self.get_type_parameters_from_declaration(declaration)
         };
         let last = self.parameters_of(declaration).last().copied();
-        if last.is_some_and(|p| self.child(p, F::DotDotDotToken).is_some()) {
+        if last.is_some_and(|p| self.child(p, F::DotDotDotToken).is_some())
+            || in_js && self.add_js_synthetic_rest_parameter(declaration, &mut parameters)
+        {
             flags |= sg::HAS_REST_PARAMETER;
         }
         if kind == k::CONSTRUCTOR_TYPE && self.has_modifier(declaration, mf::ABSTRACT)
@@ -1176,10 +1345,13 @@ impl<'p> Checker<'p> {
                 result.push(t);
             }
         }
-        if result.is_empty() {
-            None
-        } else {
+        if !result.is_empty() {
             Some(result.into())
+        } else if self.kind(declaration) == k::FUNCTION_DECLARATION {
+            let signature = self.signature_of_type_tag(declaration)?;
+            self.signatures[signature as usize].type_parameters.clone()
+        } else {
+            None
         }
     }
 
@@ -1202,8 +1374,18 @@ impl<'p> Checker<'p> {
                     continue;
                 }
             }
-            if self.is_in_js_file(declaration) {
-                self.unported("@overload signatures");
+            if self.is_in_js_file(declaration) && !self.js_docs(declaration).is_empty() {
+                if !self.js_doc_overload_tags(declaration).is_empty() {
+                    self.unported("@overload signatures");
+                }
+                let kind = self.kind(declaration);
+                let object_method = kind == k::METHOD_DECLARATION && self.kind(self.parent(declaration)) == k::OBJECT_LITERAL_EXPRESSION;
+                if !matches!(kind, k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION) && !object_method {
+                    if let Some(signature) = self.signature_of_type_tag(declaration) {
+                        result.push(signature);
+                        continue;
+                    }
+                }
             }
             result.push(self.get_signature_from_declaration(declaration));
         }
@@ -1309,7 +1491,7 @@ impl<'p> Checker<'p> {
             return annotation;
         }
         if self.is_in_js_file(node) {
-            self.unported("JSDoc return types");
+            return self.js_doc_return_type(node);
         }
         Node::NONE
     }

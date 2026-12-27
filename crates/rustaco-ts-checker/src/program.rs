@@ -771,5 +771,34 @@ fn synthesize_property_references(tree: &mut Tree) -> HashMap<(NodeId, NodeId), 
             }
         }
     }
+    // JavaScript declares properties by assigning to `this` in a constructor.
+    if tree.flags(tree.root) & flags::JAVASCRIPT_FILE != 0 {
+        for node in 1..tree.nodes.len() as NodeId {
+            if tree.kind(node) != k::BINARY_EXPRESSION {
+                continue;
+            }
+            let left = tree.child(node, F::Left);
+            let (kind, field) = match tree.kind(left) {
+                k::PROPERTY_ACCESS_EXPRESSION => (k::PROPERTY_ACCESS_EXPRESSION, F::Name),
+                k::ELEMENT_ACCESS_EXPRESSION => (k::ELEMENT_ACCESS_EXPRESSION, F::ArgumentExpression),
+                _ => continue,
+            };
+            if tree.kind(tree.child(left, F::Expression)) != k::THIS_KEYWORD {
+                continue;
+            }
+            let argument = tree.child(left, field);
+            let container = rustaco_ts_syntax::utilities::this_container(tree, node, false, false);
+            if !matches!(tree.kind(container), k::CONSTRUCTOR | k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION) {
+                continue;
+            }
+            let this = tree.alloc(k::THIS_KEYWORD);
+            let access = tree.alloc(kind);
+            tree.node_mut(this).parent = access;
+            tree.node_mut(access).parent = container;
+            tree.set(access, F::Expression, this);
+            tree.set(access, field, argument);
+            references.insert((node, container), access);
+        }
+    }
     references
 }

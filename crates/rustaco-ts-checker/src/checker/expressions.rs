@@ -3,6 +3,7 @@
 use rustaco_ts_syntax::ast::flags as node_flags;
 use rustaco_ts_syntax::diagnostic::Message;
 use rustaco_ts_syntax::diagnostics as d;
+use rustaco_ts_syntax::ast::Atom;
 use rustaco_ts_syntax::kind as k;
 use rustaco_ts_syntax::scanner::{parse_pseudo_big_int, string_to_number, token_to_string};
 use rustaco_ts_syntax::schema::F;
@@ -115,8 +116,17 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_quick_type_of_expression(&mut self, node: Node) -> Option<TypeId> {
-        if self.is_in_js_file(node) && !self.js_docs(self.skip_parentheses(node)).is_empty() {
-            self.unported("JSDoc type assertions");
+        if self.is_in_js_file(node) {
+            let mut asserted = node;
+            while self.kind(asserted) == k::PARENTHESIZED_EXPRESSION && !u::is_js_doc_type_assertion(self.tree(asserted), asserted.id) {
+                asserted = self.expression(asserted);
+            }
+            if u::is_js_doc_type_assertion(self.tree(asserted), asserted.id) {
+                let written = self.js_doc_type_of(asserted);
+                if written.is_some() && !self.is_const_type_reference(written) {
+                    return Some(self.get_type_from_type_node(written));
+                }
+            }
         }
         let expression = self.skip_parentheses(node);
         let kind = self.kind(expression);
@@ -233,7 +243,9 @@ impl<'p> Checker<'p> {
             k::TAGGED_TEMPLATE_EXPRESSION => self.check_tagged_template_expression(node),
             k::PARENTHESIZED_EXPRESSION => {
                 if self.is_in_js_file(node) && !self.js_docs(node).is_empty() {
-                    self.unported("JSDoc assertions on parentheses");
+                    if let Some(t) = self.check_js_doc_cast(node, mode) {
+                        return t;
+                    }
                 }
                 let expression = self.expression(node);
                 self.check_expression(expression, mode)
@@ -1719,7 +1731,11 @@ impl<'p> Checker<'p> {
         let target = self.type_node(node);
         self.check_source_element(target);
         let expression = self.expression(node);
-        let expression_type = self.check_expression(expression, 0);
+        self.check_satisfies_expression_worker(expression, target, 0)
+    }
+
+    pub(crate) fn check_satisfies_expression_worker(&mut self, expression: Node, target: Node, mode: u32) -> TypeId {
+        let expression_type = self.check_expression(expression, mode);
         let target_type = self.get_type_from_type_node(target);
         if self.is_error_type(target_type) {
             return target_type;
@@ -1765,6 +1781,10 @@ impl<'p> Checker<'p> {
             }
         }
         let type_node = self.type_node(node);
+        self.check_assertion_worker(node, type_node, mode)
+    }
+
+    pub(crate) fn check_assertion_worker(&mut self, node: Node, type_node: Node, mode: u32) -> TypeId {
         let expression = self.expression(node);
         let expression_type = self.check_expression(expression, mode);
         if self.is_const_type_reference(type_node) {
@@ -1784,8 +1804,9 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn check_assertion_deferred(&mut self, node: Node) {
-        let type_node = self.type_node(node);
-        let error_node = if self.kind(node) == k::PARENTHESIZED_EXPRESSION { type_node } else { node };
+        let parenthesized = self.kind(node) == k::PARENTHESIZED_EXPRESSION;
+        let type_node = if parenthesized { self.js_doc_type_of(node) } else { self.type_node(node) };
+        let error_node = if parenthesized { type_node } else { node };
         let Some(&asserted) = self.assertion_expression_types.get(&node) else { return };
         let base = self.get_base_type_of_literal_type(asserted);
         let expression_type = self.get_regular_type_of_object_literal(base);
@@ -2047,7 +2068,15 @@ impl<'p> Checker<'p> {
     pub(crate) fn check_declaration_initializer(&mut self, declaration: Node, mode: u32, contextual: Option<TypeId>) -> TypeId {
         let initializer = self.get_effective_initializer(declaration);
         if self.is_in_js_file(declaration) && !self.js_docs(declaration).is_empty() {
-            self.unported("satisfies tags on declarations");
+            let tag = u::js_doc_tags(self.tree(declaration), declaration.id)
+                .into_iter()
+                .find(|&t| self.tree(declaration).kind(t) == k::JS_DOC_SATISFIES_TAG);
+            if let Some(tag) = tag {
+                let written = self.tag_type_node(self.at(declaration, tag));
+                if written.is_some() {
+                    return self.check_satisfies_expression_worker(initializer, written, mode);
+                }
+            }
         }
         let t = match self.get_quick_type_of_expression(initializer) {
             Some(t) => t,
@@ -2059,11 +2088,89 @@ impl<'p> Checker<'p> {
         let root = if self.kind(declaration) == k::BINDING_ELEMENT { self.walk_up_binding_elements_and_patterns(declaration) } else { declaration };
         if self.kind(root) == k::PARAMETER {
             let name = self.name(declaration);
-            if matches!(self.kind(name), k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
-                self.unported("padding a destructured parameter's type");
+            if self.kind(name) == k::OBJECT_BINDING_PATTERN && self.is_object_literal_type(t) {
+                return self.pad_object_literal_type(t, name);
+            }
+            if self.kind(name) == k::ARRAY_BINDING_PATTERN && self.is_tuple_type(t) {
+                return self.pad_tuple_type(t, name);
             }
         }
         t
+    }
+
+    /// `padObjectLiteralType`: the properties only the pattern's defaults name.
+    fn pad_object_literal_type(&mut self, t: TypeId, pattern: Node) -> TypeId {
+        let mut missing = Vec::new();
+        for element in self.elements(pattern, F::Elements) {
+            if self.initializer(element).is_none() {
+                continue;
+            }
+            if let Some(name) = self.binding_element_property_name(element) {
+                if self.get_property_of_type(t, name) == 0 {
+                    missing.push((element, name));
+                }
+            }
+        }
+        if missing.is_empty() {
+            return t;
+        }
+        let members = self.create_symbol_table();
+        for property in self.get_properties_of_object_type(t).to_vec() {
+            let name = self.symbol(property).name;
+            self.table_set(members, name, property);
+        }
+        for (element, name) in missing {
+            let symbol = self.create_symbol(sf::PROPERTY | sf::OPTIONAL, name);
+            let found = self.get_type_from_binding_element(element, false, false);
+            self.links_mut(symbol).type_ = Some(found);
+            self.table_set(members, name, symbol);
+        }
+        let owner = self.ty(t).symbol;
+        let infos = self.get_index_infos_of_type(t);
+        let none: List<SignatureId> = Vec::new().into();
+        let result = self.create_anonymous_type(owner, members, none.clone(), none, infos);
+        let flags = self.object_flags(t);
+        self.ty_mut(result).object_flags = flags;
+        result
+    }
+
+    /// `padTupleType`
+    fn pad_tuple_type(&mut self, t: TypeId, pattern: Node) -> TypeId {
+        let elements = self.elements(pattern, F::Elements);
+        if self.tuple_combined_flags(t) & 12 != 0 || self.get_type_reference_arity(t) >= elements.len() {
+            return t;
+        }
+        let target = self.object(t).target;
+        let readonly = self.object(target).readonly;
+        let mut types = self.get_element_types(t).to_vec();
+        let mut flags = self.object(target).element_flags.as_ref().map(|f| f.to_vec()).unwrap_or_default();
+        for i in self.get_type_reference_arity(t)..elements.len() {
+            let element = elements[i];
+            let binding = self.kind(element) == k::BINDING_ELEMENT;
+            if i < elements.len() - 1 || !(binding && self.child(element, F::DotDotDotToken).is_some()) {
+                let omitted = self.kind(element) == k::OMITTED_EXPRESSION;
+                let defaulted = !omitted && self.has_default_value(element);
+                let added = if defaulted {
+                    self.get_type_from_binding_element(element, false, false)
+                } else {
+                    self.intrinsics.any
+                };
+                types.push(added);
+                flags.push(crate::generated::flags::element_flags::OPTIONAL);
+                if !omitted && !defaulted {
+                    let any = self.intrinsics.any;
+                    self.report_implicit_any(element, any, None);
+                }
+            }
+        }
+        self.create_tuple_type(types, Some(flags), readonly, Vec::new())
+    }
+
+    fn binding_element_property_name(&mut self, element: Node) -> Option<Atom> {
+        let property = self.child(element, F::PropertyName);
+        let name = if property.is_some() { property } else { self.name(element) };
+        let t = self.get_literal_type_from_property_name(name);
+        self.is_type_usable_as_property_name(t).then(|| self.get_property_name_from_type(t))
     }
 
     pub(crate) fn widen_type_inferred_from_initializer(&mut self, declaration: Node, t: TypeId) -> TypeId {

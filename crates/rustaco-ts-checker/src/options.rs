@@ -31,6 +31,7 @@ pub struct CompilerOptions {
     pub es_module_interop: Option<bool>,
     pub allow_synthetic_default_imports: Option<bool>,
     pub isolated_modules: bool,
+    pub no_emit: bool,
     pub verbatim_module_syntax: bool,
     pub preserve_const_enums: bool,
     pub use_define_for_class_fields: Option<bool>,

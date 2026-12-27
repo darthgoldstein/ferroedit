@@ -297,7 +297,7 @@ impl<'p> Checker<'p> {
         self.widen_type_inferred_from_initializer(declaration, union)
     }
 
-    fn get_type_from_binding_element(&mut self, element: Node, include_pattern: bool, report: bool) -> TypeId {
+    pub(crate) fn get_type_from_binding_element(&mut self, element: Node, include_pattern: bool, report: bool) -> TypeId {
         let name = self.name(element);
         if self.initializer(element).is_some() {
             let contextual = if self.is_binding_pattern_node(name) {

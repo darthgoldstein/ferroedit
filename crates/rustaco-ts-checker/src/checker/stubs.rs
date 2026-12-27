@@ -21,8 +21,5 @@ macro_rules! stubs {
 }
 
 stubs! {
-    get_type_for_declaration_from_js_doc_comment(Node) -> Option<TypeId>;
     check_synthetic_expression(Node) -> TypeId;
-    is_js_doc_optional_parameter(Node) -> bool;
-    is_js_doc_optional_property_like_tag(Node) -> bool;
 }

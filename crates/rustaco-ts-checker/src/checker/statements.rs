@@ -56,8 +56,8 @@ impl<'p> Checker<'p> {
         } else {
             condition
         };
-        if self.is_in_js_file(location) {
-            self.unported("truthiness tests in JavaScript");
+        if u::is_module_exports_access_expression(self.tree(location), location.id) {
+            return;
         }
         if self.is_logical_or_coalescing_binary_expression(location) {
             self.check_known_truthy_chain(location, condition_type, body);

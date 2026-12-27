@@ -61,17 +61,24 @@ impl<'p> Checker<'p> {
             if declaration.is_some()
                 && !matches!(self.kind(declaration), k::CONSTRUCTOR | k::CONSTRUCT_SIGNATURE | k::CONSTRUCTOR_TYPE)
             {
-                if self.is_in_js_file(declaration) {
-                    self.unported("constructor functions in JavaScript");
+                let constructs = self.kind(declaration) == k::JS_DOC_SIGNATURE && {
+                    let doc = self.parent(self.parent(declaration));
+                    let host = if doc.is_some() { self.parent(doc) } else { Node::NONE };
+                    host.is_some() && self.kind(host) == k::CONSTRUCTOR
+                } || self.kind(declaration) == k::JS_DOC_FUNCTION_TYPE && self.is_js_doc_construct_signature(declaration)
+                    || self.is_js_constructor(declaration);
+                if !constructs {
+                    if self.program.options.no_implicit_any() {
+                        self.error(node, d::new_expression_whose_target_lacks_a_construct_signature_implicitly_has_an_any_type, &[]);
+                    }
+                    return self.intrinsics.any;
                 }
-                if self.program.options.no_implicit_any() {
-                    self.error(node, d::new_expression_whose_target_lacks_a_construct_signature_implicitly_has_an_any_type, &[]);
-                }
-                return self.intrinsics.any;
             }
         }
-        if self.is_in_js_file(node) {
-            self.unported("calls in JavaScript");
+        let in_js = self.is_in_js_file(node);
+        if in_js && self.is_common_js_require(node) {
+            let argument = self.elements(node, F::Arguments)[0];
+            return self.module_type_by_literal(argument);
         }
         let return_type = self.get_return_type_of_signature(signature);
         if self.flags(return_type) & tf::ES_SYMBOL_LIKE != 0 && self.is_symbol_or_symbol_for_call(node) {
@@ -92,6 +99,19 @@ impl<'p> Checker<'p> {
                 self.error(expression, d::Assertions_require_the_call_target_to_be_an_identifier_or_qualified_name, &[]);
             } else if self.get_effects_signature(node).is_none() {
                 self.unported("assertion calls without explicit annotations");
+            }
+        }
+        if in_js {
+            // Properties assigned onto what the call returns.
+            let symbol = self.get_symbol_of_expando(node);
+            if symbol != 0 {
+                let exports = self.symbol(symbol).exports;
+                if exports != 0 && !self.table_entries(exports).is_empty() {
+                    let none: List<SignatureId> = Vec::new().into();
+                    let assigned = self.create_anonymous_type(symbol, exports, none.clone(), none, Vec::new().into());
+                    self.ty_mut(assigned).object_flags |= crate::generated::flags::object_flags::JS_LITERAL;
+                    return self.get_intersection_type(&[return_type, assigned]);
+                }
             }
         }
         return_type

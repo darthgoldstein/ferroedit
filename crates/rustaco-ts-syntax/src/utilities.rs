@@ -1524,7 +1524,7 @@ pub fn js_doc_host(tree: &Tree, node: NodeId) -> NodeId {
     }
 }
 
-fn effective_js_doc_host(tree: &Tree, node: NodeId) -> NodeId {
+pub fn effective_js_doc_host(tree: &Tree, node: NodeId) -> NodeId {
     let host = js_doc_host(tree, node);
     if host == 0 {
         return 0;

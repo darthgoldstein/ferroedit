@@ -122,11 +122,27 @@ impl<'p> Checker<'p> {
         {
             let signature = self.get_signature_from_declaration(container);
             let mut this_type = self.get_this_type_of_signature(signature);
+            if this_type.is_none() && in_js {
+                this_type = self.this_type_from_js_doc(container);
+            }
             if this_type.is_none() {
-                if in_js {
-                    self.unported("this in JavaScript functions");
+                let class_name = self.class_name_from_prototype_method(container);
+                if in_js && class_name.is_some() {
+                    let class_type = self.check_expression(class_name, 0);
+                    let symbol = self.ty(class_type).symbol;
+                    if symbol != 0 && self.symbol(symbol).members != 0 && self.symbol(symbol).flags & crate::generated::flags::symbol_flags::FUNCTION != 0 {
+                        let declared = self.get_declared_type_of_symbol(symbol);
+                        this_type = Some(self.object(declared).this_type).filter(|&t| t != 0);
+                    }
+                } else if self.is_js_constructor(container) {
+                    let symbol = self.node_symbol(container);
+                    let symbol = self.get_merged_symbol(symbol);
+                    let declared = self.get_declared_type_of_symbol(symbol);
+                    this_type = Some(self.object(declared).this_type).filter(|&t| t != 0);
                 }
-                this_type = self.get_contextual_this_parameter_type(container);
+                if this_type.is_none() {
+                    this_type = self.get_contextual_this_parameter_type(container);
+                }
             }
             if let Some(this_type) = this_type {
                 return Some(self.get_flow_type_of_reference(node, this_type, this_type, Node::NONE));
@@ -144,10 +160,10 @@ impl<'p> Checker<'p> {
             return Some(self.get_flow_type_of_reference(node, t, t, Node::NONE));
         }
         if self.kind(container) == k::SOURCE_FILE {
-            if in_js {
-                self.unported("this in a JavaScript file");
-            }
-            if self.tree(container).external_module_indicator != 0 {
+            if self.bound(container).common_js_module_indicator != 0 {
+                let symbol = self.get_symbol_of_declaration(container);
+                return (symbol != 0).then(|| self.get_type_of_symbol(symbol));
+            } else if self.tree(container).external_module_indicator != 0 {
                 return Some(self.intrinsics.undefined);
             } else if include_global_this {
                 let global = self.global_this_symbol;
@@ -174,7 +190,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn containing_object_literal(&self, func: Node) -> Node {
+    pub(crate) fn containing_object_literal(&self, func: Node) -> Node {
         let kind = self.kind(func);
         let parent = self.parent(func);
         if matches!(kind, k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR)
@@ -225,6 +241,29 @@ impl<'p> Checker<'p> {
         }
     }
 
+    pub(crate) fn get_this_type_of_object_literal_from_contextual_type(
+        &mut self,
+        containing: Node,
+        contextual: Option<TypeId>,
+    ) -> Option<TypeId> {
+        let mut literal = containing;
+        let mut current = contextual;
+        while let Some(t) = current {
+            if let Some(this_type) = self.get_this_type_from_contextual_type(t) {
+                let context = self.get_inference_context(containing);
+                let mapper = self.mapper_of_context(context);
+                return Some(self.instantiate_type(this_type, mapper));
+            }
+            let parent = self.parent(literal);
+            if self.kind(parent) != k::PROPERTY_ASSIGNMENT {
+                break;
+            }
+            literal = self.parent(parent);
+            current = self.get_apparent_type_of_contextual_type(literal, context_flags::NONE);
+        }
+        None
+    }
+
     pub(crate) fn get_contextual_this_parameter_type(&mut self, func: Node) -> Option<TypeId> {
         if self.kind(func) == k::ARROW_FUNCTION {
             return None;
@@ -244,20 +283,8 @@ impl<'p> Checker<'p> {
         let containing = self.containing_object_literal(func);
         if containing.is_some() {
             let contextual = self.get_apparent_type_of_contextual_type(containing, context_flags::NONE);
-            let mut literal = containing;
-            let mut current = contextual;
-            while let Some(t) = current {
-                if let Some(this_type) = self.get_this_type_from_contextual_type(t) {
-                    let context = self.get_inference_context(containing);
-                    let mapper = self.mapper_of_context(context);
-                    return Some(self.instantiate_type(this_type, mapper));
-                }
-                let parent = self.parent(literal);
-                if self.kind(parent) != k::PROPERTY_ASSIGNMENT {
-                    break;
-                }
-                literal = self.parent(parent);
-                current = self.get_apparent_type_of_contextual_type(literal, context_flags::NONE);
+            if let Some(t) = self.get_this_type_of_object_literal_from_contextual_type(containing, contextual) {
+                return Some(t);
             }
             let t = match contextual {
                 Some(t) => self.get_non_nullable_type(t),
@@ -273,8 +300,14 @@ impl<'p> Checker<'p> {
             let target = self.child(parent, F::Left);
             if matches!(self.kind(target), k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION) {
                 let expression = self.expression(target);
-                if in_js {
-                    self.unported("this types in JavaScript assignments");
+                if in_js && self.kind(expression) == k::IDENTIFIER {
+                    let file = self.source_file_node(func.file);
+                    if self.bound(file).common_js_module_indicator != 0 {
+                        let resolved = self.get_resolved_symbol(expression);
+                        if resolved == self.node_symbol(file) {
+                            return None;
+                        }
+                    }
                 }
                 let t = self.check_expression_cached(expression, 0);
                 return Some(self.get_widened_type(t));

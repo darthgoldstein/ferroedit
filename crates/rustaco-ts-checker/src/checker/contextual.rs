@@ -129,7 +129,9 @@ impl<'p> Checker<'p> {
             }
             k::PARENTHESIZED_EXPRESSION => {
                 if self.is_in_js_file(parent) && !self.js_docs(parent).is_empty() {
-                    self.unported("JSDoc casts");
+                    if let Some(written) = self.contextual_type_of_js_doc_cast(parent) {
+                        return Some(written);
+                    }
                 }
                 self.get_contextual_type(parent, flags)
             }
@@ -414,7 +416,7 @@ impl<'p> Checker<'p> {
             k::BAR_BAR_TOKEN | k::QUESTION_QUESTION_TOKEN => {
                 let t = self.get_contextual_type(binary, flags);
                 let pattern = t.is_some_and(|t| self.has_pattern(t));
-                if node == right && (pattern || t.is_none()) {
+                if node == right && (pattern || t.is_none() && !self.is_defaulted_expando_initializer(binary)) {
                     Some(self.get_type_of_expression(left))
                 } else {
                     t
@@ -437,31 +439,89 @@ impl<'p> Checker<'p> {
     }
 
     fn get_contextual_type_for_assignment(&mut self, binary: Node) -> Option<TypeId> {
-        if self.is_in_js_file(binary) {
-            self.unported("contextual types of JavaScript assignment declarations");
-        }
         let left = self.child(binary, F::Left);
-        // An expando declaration: the property it declares has no type to give it yet.
-        if u::assignment_declaration_kind(self.tree(binary), binary.id) == u::assignment::PROPERTY && self.node_symbol(left) != 0 {
-            return self.contextual_type_for_expando(left);
-        }
-        let symbol = self.get_symbol_for_expression(left);
-        if symbol != 0 {
-            let declaration = self.symbol(symbol).value_declaration;
-            if declaration.is_some() && matches!(self.kind(declaration), k::PROPERTY_DECLARATION | k::PROPERTY_SIGNATURE) {
+        let kind = u::assignment_declaration_kind(self.tree(binary), binary.id);
+        match kind {
+            u::assignment::NONE | u::assignment::THIS_PROPERTY => {
+                let symbol = self.get_symbol_for_expression(left);
+                if symbol != 0 {
+                    let declaration = self.symbol(symbol).value_declaration;
+                    if declaration.is_some() && matches!(self.kind(declaration), k::PROPERTY_DECLARATION | k::PROPERTY_SIGNATURE) {
+                        let annotation = self.get_effective_type_annotation_node(declaration);
+                        if annotation.is_some() {
+                            let t = self.get_type_from_type_node(annotation);
+                            let mapper = self.links(symbol).mapper;
+                            return Some(self.instantiate_type(t, mapper));
+                        }
+                        if self.kind(declaration) == k::PROPERTY_DECLARATION && self.initializer(declaration).is_some() {
+                            return Some(self.get_type_of_expression(left));
+                        }
+                        return None;
+                    }
+                }
+                if kind == u::assignment::NONE {
+                    Some(self.get_type_of_expression(left))
+                } else {
+                    self.contextual_type_for_this_property_assignment(binary)
+                }
+            }
+            u::assignment::PROPERTY => {
+                if self.is_possibly_aliased_this_property(binary, kind) {
+                    self.contextual_type_for_this_property_assignment(binary)
+                } else if self.node_symbol(left) == 0 {
+                    Some(self.get_type_of_expression(left))
+                } else {
+                    // An expando declaration: the property it declares has no type to give it yet.
+                    self.contextual_type_for_expando(left)
+                }
+            }
+            _ => {
+                let mut declaration = Node::NONE;
+                if kind != u::assignment::MODULE_EXPORTS {
+                    let symbol = self.node_symbol(left);
+                    if symbol != 0 {
+                        declaration = self.symbol(symbol).value_declaration;
+                    }
+                }
+                if declaration.is_none() {
+                    let symbol = self.node_symbol(binary);
+                    if symbol != 0 {
+                        declaration = self.symbol(symbol).value_declaration;
+                    }
+                }
+                if declaration.is_none() {
+                    return None;
+                }
                 let annotation = self.get_effective_type_annotation_node(declaration);
-                if annotation.is_some() {
-                    let t = self.get_type_from_type_node(annotation);
-                    let mapper = self.links(symbol).mapper;
-                    return Some(self.instantiate_type(t, mapper));
-                }
-                if self.kind(declaration) == k::PROPERTY_DECLARATION && self.initializer(declaration).is_some() {
-                    return Some(self.get_type_of_expression(left));
-                }
-                return None;
+                annotation.is_some().then(|| self.get_type_from_type_node(annotation))
             }
         }
-        Some(self.get_type_of_expression(left))
+    }
+
+    fn contextual_type_for_this_property_assignment(&mut self, binary: Node) -> Option<TypeId> {
+        let left = self.child(binary, F::Left);
+        let symbol = self.node_symbol(binary);
+        if symbol == 0 {
+            return Some(self.get_type_of_expression(left));
+        }
+        let declaration = self.symbol(symbol).value_declaration;
+        if declaration.is_some() {
+            let annotation = self.get_effective_type_annotation_node(declaration);
+            if annotation.is_some() {
+                return Some(self.get_type_from_type_node(annotation));
+            }
+        }
+        let object = self.expression(left);
+        let container = self.at(object, u::this_container(self.tree(object), object.id, false, false));
+        let method = self.kind(container) == k::METHOD_DECLARATION
+            && self.kind(self.parent(container)) == k::OBJECT_LITERAL_EXPRESSION;
+        if !method {
+            return None;
+        }
+        let this_type = self.check_this_expression(object);
+        let name = self.get_accessed_property_name(left)?;
+        let name = self.atoms.intern(&name);
+        self.get_type_of_property_of_contextual_type(this_type, name, None)
     }
 
     fn contextual_type_for_expando(&mut self, left: Node) -> Option<TypeId> {
@@ -492,7 +552,7 @@ impl<'p> Checker<'p> {
                 return None;
             }
         }
-        (declaration != left).then(|| self.get_type_of_expression(left))
+        (!self.is_in_js_file(declaration) && declaration != left).then(|| self.get_type_of_expression(left))
     }
 
     fn get_symbol_for_expression(&mut self, e: Node) -> SymbolId {
@@ -990,7 +1050,9 @@ impl<'p> Checker<'p> {
 
     pub(crate) fn get_contextual_signature(&mut self, node: Node) -> Option<SignatureId> {
         if self.is_in_js_file(node) && !self.js_docs(node).is_empty() {
-            self.unported("signatures of type tags");
+            if let Some(signature) = self.signature_of_type_tag(node) {
+                return Some(signature);
+            }
         }
         let t = self.get_apparent_type_of_contextual_type(node, context_flags::SIGNATURE)?;
         if self.flags(t) & tf::UNION == 0 {
@@ -1012,7 +1074,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn get_contextual_call_signature(&mut self, t: TypeId, node: Node) -> Option<SignatureId> {
+    pub(crate) fn get_contextual_call_signature(&mut self, t: TypeId, node: Node) -> Option<SignatureId> {
         let signatures = self.get_signatures_of_type(t, false);
         let applicable: Vec<SignatureId> = signatures.iter().copied().filter(|&s| !self.is_arity_smaller(s, node)).collect();
         match applicable.len() {
@@ -1159,7 +1221,16 @@ impl<'p> Checker<'p> {
         if !self.is_in_js_file(node) {
             return false;
         }
-        self.unported("CommonJS exports");
+        let parent = self.parent(node);
+        let tree = self.tree(node);
+        let kind_of = |n: Node| u::assignment_declaration_kind(tree, n.id);
+        let grandparent = self.parent(parent);
+        parent.is_some()
+            && self.kind(parent) == k::OBJECT_LITERAL_EXPRESSION
+            && grandparent.is_some()
+            && self.kind(grandparent) == k::BINARY_EXPRESSION
+            && kind_of(grandparent) == u::assignment::MODULE_EXPORTS
+            || parent.is_some() && self.kind(parent) == k::BINARY_EXPRESSION && kind_of(parent) == u::assignment::EXPORTS_PROPERTY
     }
 
     pub(crate) fn get_widened_literal_like_type_for_contextual_type(&mut self, t: TypeId, contextual: Option<TypeId>) -> TypeId {
@@ -1221,5 +1292,38 @@ impl<'p> Checker<'p> {
         self.pop_inference_context();
         self.pop_contextual_type();
         result
+    }
+
+    /// `isDefaultedExpandoInitializer`: the `{}` of `a.b = a.b || {}`.
+    fn is_defaulted_expando_initializer(&mut self, binary: Node) -> bool {
+        let parent = self.parent(binary);
+        let name = if self.kind(parent) == k::VARIABLE_DECLARATION {
+            self.name(parent)
+        } else if self.kind(parent) == k::BINARY_EXPRESSION && self.operator(parent) == k::EQUALS_TOKEN {
+            self.child(parent, F::Left)
+        } else {
+            return false;
+        };
+        let right = self.child(binary, F::Right);
+        let left = self.child(binary, F::Left);
+        let prototype = u::is_prototype_access(self.tree(name), name.id);
+        self.expando_initializer_of(right, prototype).is_some()
+            && u::is_entity_name_expression(self.tree(name), name.id)
+            && self.is_same_entity_name(name, left)
+    }
+
+    fn contextual_type_of_js_doc_cast(&mut self, node: Node) -> Option<TypeId> {
+        let tags = u::js_doc_tags(self.tree(node), node.id);
+        let find = |c: &Self, kind: u16| tags.iter().copied().find(|&t| c.tree(node).kind(t) == kind).map(|t| c.at(node, t));
+        if let Some(tag) = find(self, k::JS_DOC_SATISFIES_TAG) {
+            let written = self.tag_type_node(tag);
+            return written.is_some().then(|| self.get_type_from_type_node(written));
+        }
+        let tag = find(self, k::JS_DOC_TYPE_TAG)?;
+        let written = self.tag_type_node(tag);
+        if written.is_none() || self.is_const_type_reference(written) {
+            return None;
+        }
+        Some(self.get_type_from_type_node(written))
     }
 }

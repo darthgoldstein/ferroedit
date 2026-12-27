@@ -169,6 +169,86 @@ export class C { m() {
     s.nothing;
 } }
 `, { allowJs: true, checkJs: true }, 'main.js'),
+  one('convert-unknown', `
+declare const n: number;
+declare const s: string | number;
+export const a = n as string;
+export const b = <string>n;
+export const c = (n + 1) as string;
+`),
+  one('declare-property', `
+class Base { a: number = 1; b = 'x'; }
+export class Sub extends Base { a: 1; readonly b: 'y'; }
+`, { strict: true, useDefineForClassFields: true }),
+  one('decorators', `
+declare function dec(): (target: any) => void;
+declare function other(x: number): any;
+@dec
+export class A {}
+@other(1) + 1
+export class B {}
+`, { strict: true, experimentalDecorators: true }),
+  one('nameless-params', `
+export type F = (string, number?) => void;
+export type G = (...number) => void;
+export interface H { m(boolean): void }
+`),
+  one('indexed-access', `
+interface Person { age: number }
+export const a: Person.age = 1;
+`),
+  one('override', `
+declare const d: any;
+abstract class Base { a() {} static b() {} c = 1; abstract e(): void; d() {} }
+export class Sub extends Base {
+  a() {}
+  static b() {}
+  public c = 2;
+  e() {}
+  override zzz() {}
+  @d d() {}
+  constructor(public readonly a2: number) { super(); }
+}
+export class None { override f() {} public override g = 1; }
+`, { strict: true, noImplicitOverride: true, experimentalDecorators: true }),
+  one('index-signature', `
+declare const o: { [k: string]: number };
+declare const p: { [k: string]: { [k: string]: number } } | undefined;
+o.foo; p?.bar.baz;
+`, { strict: true, noPropertyAccessFromIndexSignature: true }),
+  one('tuple', `
+export type T = [a: number?, b: ...string[], c: (boolean)?];
+`),
+  one('comma', `
+export const o = { a: 1; b: 2 };
+export const l = [1; 2];
+`),
+  one('missing-new', `
+class C { constructor(public x = 1) {} }
+export const a = C();
+export const b = C(2);
+`),
+  one('missing-typeof', `
+export type M = import('./main');
+`),
+  one('class-initialization', `
+class K {}
+class N { constructor(x: number) {} }
+export class A {
+  s: string;
+  n: number
+  private readonly b: boolean;
+  u: 'a' | 'b';
+  t: true;
+  k: K;
+  nn: N;
+  arr: number[];
+  fn: () => void;
+  o?: string;
+  big: 10n;
+  obj: { a: 1 };
+}
+`, { strict: true, target: 99 }),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

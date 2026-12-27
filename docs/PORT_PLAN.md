@@ -1520,10 +1520,15 @@ divergences.
     unreachable code, unused labels, missing call parentheses, `NaN`
     comparisons, `extends` to `implements`, `=` to `:`, bigint,
     accidental call parentheses, unnecessary `await`, `const` to
-    `let`, missing `await` (both forms), missing `async`, and ignoring
-    errors in checked JavaScript. `ts-check-run.cjs --feature=codefixes`
-    compares those: 201 of 201 cases, and 779 of 779 broken-code cases
-    with
+    `let`, missing `await` (both forms), missing `async`, ignoring
+    errors in checked JavaScript, class property initialization,
+    `override`, conversion to `unknown`, `declare` properties,
+    decorator calls and parentheses, parameter names, indexed access
+    types, element access, named tuple members, missing `new` and
+    `typeof`, and expected commas. Text the printer writes is formatted
+    in place as `formatNodeGivenIndentation` would.
+    `ts-check-run.cjs --feature=codefixes` compares those: 213 of 213
+    cases, and 779 of 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them.
     Gaps: the other quick fixes (import fixes, infer from usage,

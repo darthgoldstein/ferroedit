@@ -162,7 +162,7 @@ fn code_fixes(program: &Program, roots: &[String]) -> String {
                     out.push(',');
                 }
                 let mut line = format!("{}:{}:{}", d.start, d.length, d.message.code).encode_utf16().collect::<Vec<u16>>();
-                for fix in checker.code_fixes(file, d.start, d.start + d.length, &[d.message.code]) {
+                for fix in checker.code_fixes(file, d.start, d.start + d.length, &[d.message.code], &Default::default()) {
                     line.extend(format!(" [{}|", fix.fix_name).encode_utf16());
                     line.extend(&fix.description);
                     for f in &fix.changes {

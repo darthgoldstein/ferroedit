@@ -2,19 +2,22 @@
 //! of its `textChanges` tracker they use. Fixes not ported answer nothing.
 
 use rustaco_ts_services::cst::Cst;
+use rustaco_ts_services::formatting::{format_selection, Settings};
 use rustaco_ts_syntax::ast::Tree;
 use rustaco_ts_syntax::ast::flags as node_flags;
 use rustaco_ts_syntax::chars::{self, is_line_break, skip_trivia_ex};
 use rustaco_ts_syntax::diagnostic::Message;
 use rustaco_ts_syntax::diagnostics as d;
+use rustaco_ts_syntax::parse_source_file;
 use rustaco_ts_syntax::kind as k;
+use rustaco_ts_syntax::parser::{ModuleDetection, ParseOptions};
 use rustaco_ts_syntax::schema::F;
 use rustaco_ts_syntax::utilities as u;
 
 use super::data::*;
 use super::Checker;
 use crate::diagnostics::{flatten, MessageChain};
-use crate::generated::flags::symbol_flags as sf;
+use crate::generated::flags::{symbol_flags as sf, type_flags as tf};
 
 /// A `TextChange`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +46,8 @@ pub struct CodeFix {
 #[derive(Default)]
 struct Tracker {
     changes: Vec<(u32, u32, u32, Vec<u16>)>,
+    /// The changes whose text is a node the printer writes, which is formatted in place.
+    printed: Vec<usize>,
     deleted: Vec<Deleted>,
 }
 
@@ -69,6 +74,7 @@ struct Fixes<'a> {
     text: &'a [u16],
     tree: Tree,
     written: usize,
+    options: Settings,
 }
 
 /// The errors a missing `await` can be behind.
@@ -103,10 +109,10 @@ fn description(message: Message, args: &[&[u16]]) -> Vec<u16> {
 
 impl<'p> Checker<'p> {
     /// `getCodeFixesAtPosition` for the diagnostics with `codes` from `start` to `end`.
-    pub fn code_fixes(&mut self, file: usize, start: u32, end: u32, codes: &[u32]) -> Vec<CodeFix> {
+    pub fn code_fixes(&mut self, file: usize, start: u32, end: u32, codes: &[u32], options: &Settings) -> Vec<CodeFix> {
         self.semantic_diagnostics(file);
         let source = &self.program.files[file];
-        let mut fixes = Fixes { file: file as u32, text: &source.text, tree: (*source.tree).clone(), written: source.tree.nodes.len() };
+        let mut fixes = Fixes { file: file as u32, text: &source.text, tree: (*source.tree).clone(), written: source.tree.nodes.len(), options: options.clone() };
         let mut out = Vec::new();
         let mut seen = Vec::new();
         for &code in codes {
@@ -122,11 +128,44 @@ impl<'p> Checker<'p> {
     /// The registered fixes of a diagnostic code, in the order TypeScript registers them.
     fn fixes_for(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
         let is = |messages: &[Message]| messages.iter().any(|m| m.code == code);
+        if is(&[d::Conversion_of_type_0_to_type_1_may_be_a_mistake_because_neither_type_sufficiently_overlaps_with_the_other_If_this_was_intentional_convert_the_expression_to_unknown_first]) {
+            self.fix_convert_to_unknown(fixes, start, out);
+        }
         if is(AWAIT_CODES) {
             self.fix_add_missing_await(fixes, code, start, length, out);
         }
         if is(&[d::Cannot_find_name_0, d::No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer]) {
             self.fix_add_missing_const(fixes, start, out);
+        }
+        if is(&[d::Property_0_will_overwrite_the_base_property_in_1_If_this_is_intentional_add_an_initializer_Otherwise_add_a_declare_modifier_or_remove_the_redundant_declaration]) {
+            self.fix_add_declare(fixes, start, out);
+        }
+        if is(&[d::_0_accepts_too_few_arguments_to_be_used_as_a_decorator_here_Did_you_mean_to_call_it_first_and_write_0]) {
+            self.fix_call_decorator(fixes, start, out);
+        }
+        if is(&[d::Parameter_has_a_name_but_no_type_Did_you_mean_0_Colon_1]) {
+            self.fix_nameless_parameter(fixes, start, out);
+        }
+        if is(&[d::Cannot_access_0_1_because_0_is_a_type_but_not_a_namespace_Did_you_mean_to_retrieve_the_type_of_the_property_1_in_0_with_0_1]) {
+            self.fix_indexed_access_type(fixes, start, out);
+        }
+        if is(&[
+            d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0,
+            d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class,
+            d::This_member_must_have_an_override_modifier_because_it_overrides_an_abstract_method_that_is_declared_in_the_base_class_0,
+            d::This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0,
+            d::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0,
+        ]) {
+            self.fix_override_modifier(fixes, code, start, out);
+        }
+        if is(&[d::Property_0_comes_from_an_index_signature_so_it_must_be_accessed_with_0]) {
+            self.fix_index_signature_access(fixes, start, out);
+        }
+        if is(&[
+            d::A_labeled_tuple_element_is_declared_as_optional_with_a_question_mark_after_the_name_and_before_the_colon_rather_than_after_the_type,
+            d::A_labeled_tuple_element_is_declared_as_rest_with_a_before_the_name_rather_than_before_the_type,
+        ]) {
+            self.fix_named_tuple(fixes, start, out);
         }
         if is(&[
             d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
@@ -142,6 +181,9 @@ impl<'p> Checker<'p> {
             d::Type_0_is_not_assignable_to_type_1,
         ]) {
             self.fix_spelling(fixes, code, start, out);
+        }
+        if is(&[d::Value_of_type_0_is_not_callable_Did_you_mean_to_include_new]) {
+            self.fix_missing_new(fixes, start, length, out);
         }
         if is(&[d::This_condition_will_always_return_0]) {
             self.fix_nan_equality(fixes, start, length, out);
@@ -190,8 +232,17 @@ impl<'p> Checker<'p> {
         if crate::generated::error_codes::ERROR_CODES.binary_search(&code).is_ok() {
             self.fix_disable_js(fixes, start, out);
         }
+        if is(&[d::Property_0_has_no_initializer_and_is_not_definitely_assigned_in_the_constructor]) {
+            self.fix_class_initialization(fixes, start, out);
+        }
         if is(&[d::Numeric_literals_with_absolute_values_equal_to_2_53_or_greater_are_too_large_to_be_represented_accurately_as_integers]) {
             self.fix_bigint_literal(fixes, start, out);
+        }
+        if is(&[d::Module_0_does_not_refer_to_a_type_but_is_used_as_a_type_here_Did_you_mean_typeof_import_0]) {
+            self.fix_missing_typeof(fixes, start, out);
+        }
+        if is(&[d::Expression_must_be_enclosed_in_parentheses_to_be_used_as_a_decorator]) {
+            self.fix_wrap_decorator(fixes, start, out);
         }
         if is(&[d::This_expression_is_not_callable_because_it_is_a_get_accessor_Did_you_mean_to_use_it_without]) {
             self.fix_accidental_call_parentheses(fixes, start, out);
@@ -201,6 +252,9 @@ impl<'p> Checker<'p> {
         }
         if is(&[d::Cannot_assign_to_0_because_it_is_a_constant]) {
             self.fix_const_to_let(fixes, start, out);
+        }
+        if is(&[d::_0_expected]) {
+            self.fix_expected_comma(fixes, start, out);
         }
     }
 
@@ -721,8 +775,45 @@ impl<'p> Checker<'p> {
         self.delete_range(tracker, n.file, pos, end);
     }
 
+    /// Replaces a node with a node the printer writes as `text`.
     fn replace(&self, tracker: &mut Tracker, n: Node, text: Vec<u16>) {
+        tracker.printed.push(tracker.changes.len());
         tracker.changes.push((n.file, self.fix_start(n), self.end(n), text));
+    }
+
+    /// Replaces a node with `text` as it is.
+    fn replace_text(&self, tracker: &mut Tracker, n: Node, text: Vec<u16>) {
+        tracker.changes.push((n.file, self.fix_start(n), self.end(n), text));
+    }
+
+    /// The text of a change as the formatter leaves it where it goes.
+    fn formatted(&self, file: u32, pos: u32, end: u32, text: &[u16], options: &Settings) -> Vec<u16> {
+        let source = &self.program.files[file as usize];
+        let mut new = source.text[..pos as usize].to_vec();
+        new.extend_from_slice(text);
+        new.extend_from_slice(&source.text[end as usize..]);
+        let script_kind = crate::program::script_kind_of(&source.file_name, &self.program.options);
+        let mut tree = parse_source_file(
+            &source.file_name,
+            &new,
+            ParseOptions { language_version: self.program.options.emit_script_target(), script_kind, module_detection: ModuleDetection::Auto { react_jsx: false } },
+        );
+        let (from, to) = (pos as usize, pos as usize + text.len());
+        let mut out = text.to_vec();
+        let mut edits = format_selection(&mut tree, &new, from, to, options);
+        edits.sort_by_key(|e| e.start);
+        for edit in edits.iter().rev() {
+            // What is added at either end lies outside the node.
+            let outside = edit.length == 0 && (edit.start == from || edit.start == to);
+            // The line after a decorator is not indented again.
+            if text.first() == Some(&u16::from(b'@')) && edit.start > from && new.get(edit.start - 1) == Some(&10) {
+                continue;
+            }
+            if !outside && edit.start >= from && edit.start + edit.length <= to && edit.start - from + edit.length <= out.len() {
+                out.splice(edit.start - from..edit.start - from + edit.length, edit.new_text.iter().copied());
+            }
+        }
+        out
     }
 
     fn delete_node_in_list(&self, fixes: &mut Fixes, tracker: &mut Tracker, in_lists: &mut Vec<Node>, n: Node) {
@@ -812,6 +903,10 @@ impl<'p> Checker<'p> {
                 self.delete_range(&mut tracker, node.file, self.end(list[i]), end);
             }
         }
+        for &i in &tracker.printed {
+            let (file, pos, end, text) = tracker.changes[i].clone();
+            tracker.changes[i].3 = self.formatted(file, pos, end, &text, &fixes.options);
+        }
         let mut files: Vec<u32> = Vec::new();
         for change in &tracker.changes {
             if !files.contains(&change.0) {
@@ -845,7 +940,7 @@ impl<'p> Checker<'p> {
                     && self.source(parent).get(chars::skip_trivia(self.source(parent), self.pos(node).saturating_sub(1) as usize))
                         != Some(&u16::from(b'('))
                 {
-                    self.replace(tracker, node, units("()"));
+                    self.replace_text(tracker, node, units("()"));
                 } else {
                     self.delete_node_in_list(fixes, tracker, in_lists, node);
                 }
@@ -940,7 +1035,7 @@ impl<'p> Checker<'p> {
         }
         let outer = self.parent(parent);
         match self.kind(outer) {
-            k::FOR_OF_STATEMENT | k::FOR_IN_STATEMENT => self.replace(tracker, node, units("{}")),
+            k::FOR_OF_STATEMENT | k::FOR_IN_STATEMENT => self.replace_text(tracker, node, units("{}")),
             k::FOR_STATEMENT => self.delete_node(tracker, parent, 1, false),
             k::VARIABLE_STATEMENT => {
                 let leading = if !self.js_doc_ranges(outer).is_empty() { 2 } else { 3 };
@@ -1256,7 +1351,7 @@ impl<'p> Checker<'p> {
         let mut replaced = self.atoms.get(self.text(name)).to_vec();
         replaced.extend(units("()"));
         let mut tracker = Tracker::default();
-        self.replace(&mut tracker, name, replaced);
+        self.replace_text(&mut tracker, name, replaced);
         self.fix(fixes, tracker, "fixMissingCallParentheses", description(d::Add_missing_call_parentheses, &[]), out);
     }
 
@@ -1482,6 +1577,409 @@ impl<'p> Checker<'p> {
         let candidates: Vec<SymbolId> = self.table_entries(exports).into_iter().map(|(_, s)| s).collect();
         let text = self.text_u16(name).to_vec();
         self.get_spelling_suggestion_for_name(&text, &candidates, sf::MODULE_MEMBER)
+    }
+
+    // ---- smaller fixes -----------------------------------------------------------------------
+
+    fn fix_ancestor(&mut self, fixes: &mut Fixes, start: u32, kinds: &[u16]) -> Node {
+        let token = self.token_for(fixes, start);
+        let mut node = token.node;
+        while node.is_some() && !kinds.contains(&self.kind(node)) {
+            node = self.parent(node);
+        }
+        node
+    }
+
+    /// Whether an expression needs parentheses as the operand of a unary operator or of `as`.
+    fn is_low_precedence(&self, expression: Node) -> bool {
+        matches!(self.kind(expression), k::BINARY_EXPRESSION | k::CONDITIONAL_EXPRESSION | k::ARROW_FUNCTION | k::YIELD_EXPRESSION)
+    }
+
+    fn fix_convert_to_unknown(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        if self.is_in_js_file(self.source_file_node(fixes.file)) {
+            return;
+        }
+        let assertion = self.fix_ancestor(fixes, start, &[k::AS_EXPRESSION, k::TYPE_ASSERTION_EXPRESSION]);
+        if assertion.is_none() {
+            return;
+        }
+        let expression = self.expression(assertion);
+        let written = self.node_text(expression);
+        let replaced = if self.kind(assertion) == k::AS_EXPRESSION {
+            let mut text = written;
+            if self.is_low_precedence(expression) {
+                text = [units("("), text, units(")")].concat();
+            }
+            text.extend(units(" as unknown"));
+            text
+        } else {
+            [units("<unknown>"), written].concat()
+        };
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, expression, replaced);
+        self.fix(fixes, tracker, "addConvertToUnknownForNonOverlappingTypes", description(d::Add_unknown_conversion_for_non_overlapping_types, &[]), out);
+    }
+
+    fn fix_add_declare(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written || token.kind != k::IDENTIFIER {
+            return;
+        }
+        let declaration = self.parent(token.node);
+        if self.kind(declaration) != k::PROPERTY_DECLARATION {
+            return;
+        }
+        let at = self.fix_start(declaration);
+        let mut tracker = Tracker::default();
+        tracker.changes.push((declaration.file, at, at, units("declare ")));
+        self.fix(fixes, tracker, "addMissingDeclareProperty", description(d::Prefix_with_declare, &[]), out);
+    }
+
+    fn fix_call_decorator(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let decorator = self.fix_ancestor(fixes, start, &[k::DECORATOR]);
+        if decorator.is_none() {
+            return;
+        }
+        let expression = self.expression(decorator);
+        let mut replaced = self.node_text(expression);
+        replaced.extend(units("()"));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, expression, replaced);
+        self.fix(fixes, tracker, "addMissingInvocationForDecorator", description(d::Call_decorator_expression, &[]), out);
+    }
+
+    fn fix_wrap_decorator(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let decorator = self.fix_ancestor(fixes, start, &[k::DECORATOR]);
+        if decorator.is_none() {
+            return;
+        }
+        let expression = self.expression(decorator);
+        let replaced = [units("("), self.node_text(expression), units(")")].concat();
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, expression, replaced);
+        self.fix(fixes, tracker, "wrapDecoratorInParentheses", description(d::Wrap_in_parentheses, &[]), out);
+    }
+
+    fn fix_nameless_parameter(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let parameter = self.token_parent(token);
+        if self.kind(parameter) != k::PARAMETER || self.type_node(parameter).is_some() {
+            return;
+        }
+        let function = self.parent(parameter);
+        let Some(index) = self.parameters_of(function).iter().position(|&p| p == parameter) else { return };
+        // A name followed by `[]`, parsed as binding patterns, is left out.
+        let name = self.name(parameter);
+        if self.kind(name) != k::IDENTIFIER {
+            return;
+        }
+        let after = chars::skip_trivia(self.source(name), self.end(name) as usize);
+        if self.source(name).get(after) == Some(&u16::from(b'[')) {
+            return;
+        }
+        if !self.elements(parameter, F::Modifiers).is_empty() || self.initializer(parameter).is_some() {
+            return;
+        }
+        let written = self.source(parameter)[self.fix_start(parameter) as usize..self.end(name) as usize].to_vec();
+        let rest = written.starts_with(&units("..."));
+        let optional = self.child(parameter, F::QuestionToken).is_some();
+        let mut replaced = units(if rest { "..." } else { "" });
+        replaced.extend(units(&format!("arg{index}")));
+        if optional {
+            replaced.push(u16::from(b'?'));
+        }
+        replaced.extend(units(": "));
+        replaced.extend(self.text_u16(name));
+        if rest {
+            replaced.extend(units("[]"));
+        }
+        let mut tracker = Tracker::default();
+        let from = self.fix_start(parameter);
+        tracker.changes.push((parameter.file, from, self.end(name), replaced));
+        self.fix(fixes, tracker, "addNameToNamelessParameter", description(d::Add_parameter_name, &[]), out);
+    }
+
+    fn fix_indexed_access_type(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let qualified = self.fix_ancestor(fixes, start, &[k::QUALIFIED_NAME]);
+        if qualified.is_none() {
+            return;
+        }
+        let (left, right) = (self.child(qualified, F::Left), self.child(qualified, F::Right));
+        if self.kind(left) != k::IDENTIFIER {
+            return;
+        }
+        let mut replaced = self.text_u16(left).to_vec();
+        replaced.extend(units("["));
+        replaced.extend(units(&serde_quote(self.text_u16(right))));
+        replaced.extend(units("]"));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, qualified, replaced.clone());
+        self.fix(fixes, tracker, "correctQualifiedNameToIndexedAccessType", description(d::Rewrite_as_the_indexed_access_type_0, &[&replaced]), out);
+    }
+
+    fn fix_override_modifier(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
+        if self.is_in_js_file(self.source_file_node(fixes.file)) {
+            return;
+        }
+        let token = self.token_for(fixes, start);
+        let mut element = token.node;
+        loop {
+            if element.is_none() || self.is_class_like(element) {
+                return;
+            }
+            let found = match self.kind(element) {
+                k::CONSTRUCTOR | k::PROPERTY_DECLARATION | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR => true,
+                k::PARAMETER => self.kind(self.parent(element)) == k::CONSTRUCTOR && !self.elements(element, F::Modifiers).is_empty(),
+                _ => false,
+            };
+            if found {
+                break;
+            }
+            element = self.parent(element);
+        }
+        let modifiers = self.elements(element, F::Modifiers);
+        let of = |c: &Self, kinds: &[u16]| modifiers.iter().copied().find(|&m| kinds.contains(&c.kind(m)));
+        let mut tracker = Tracker::default();
+        let remove = code == d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0.code
+            || code == d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class.code;
+        if remove {
+            let Some(modifier) = of(self, &[k::OVERRIDE_KEYWORD]) else { return };
+            let text = self.source(modifier);
+            let end = skip_trivia_ex(text, self.end(modifier) as usize, true, false, false) as u32;
+            let pos = self.fix_start(modifier);
+            self.delete_range(&mut tracker, modifier.file, pos, end);
+            self.fix(fixes, tracker, "fixOverrideModifier", description(d::Remove_override_modifier, &[]), out);
+            return;
+        }
+        let before = of(self, &[k::ABSTRACT_KEYWORD])
+            .or_else(|| of(self, &[k::STATIC_KEYWORD]))
+            .or_else(|| of(self, &[k::PUBLIC_KEYWORD, k::PRIVATE_KEYWORD, k::PROTECTED_KEYWORD]));
+        let (at, text) = match before {
+            Some(modifier) => (self.end(modifier), " override"),
+            None => {
+                let decorator = modifiers.iter().copied().rev().find(|&m| self.kind(m) == k::DECORATOR);
+                let at = match decorator {
+                    Some(decorator) => chars::skip_trivia(self.source(decorator), self.end(decorator) as usize) as u32,
+                    None => self.fix_start(element),
+                };
+                (at, "override ")
+            }
+        };
+        tracker.changes.push((element.file, at, at, units(text)));
+        self.fix(fixes, tracker, "fixOverrideModifier", description(d::Add_override_modifier, &[]), out);
+    }
+
+    fn fix_index_signature_access(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let access = self.token_parent(token);
+        if self.kind(access) != k::PROPERTY_ACCESS_EXPRESSION {
+            return;
+        }
+        let (expression, name) = (self.expression(access), self.name(access));
+        let mut replaced = self.node_text(expression);
+        if self.child(access, F::QuestionDotToken).is_some() {
+            replaced.extend(units("?."));
+        }
+        replaced.push(u16::from(b'['));
+        replaced.extend(units(&serde_quote(self.text_u16(name))));
+        replaced.push(u16::from(b']'));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, access, replaced);
+        self.fix(fixes, tracker, "fixNoPropertyAccessFromIndexSignature", description(d::Use_element_access_for_0, &[&self.text_u16(name).to_vec()]), out);
+    }
+
+    fn fix_named_tuple(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let member = self.fix_ancestor(fixes, start, &[k::NAMED_TUPLE_MEMBER]);
+        if member.is_none() {
+            return;
+        }
+        let mut inner = self.type_node(member);
+        let (mut optional, mut rest) = (false, false);
+        while matches!(self.kind(inner), k::OPTIONAL_TYPE | k::REST_TYPE | k::PARENTHESIZED_TYPE) {
+            optional |= self.kind(inner) == k::OPTIONAL_TYPE;
+            rest |= self.kind(inner) == k::REST_TYPE;
+            inner = self.type_node(inner);
+        }
+        let dots = self.child(member, F::DotDotDotToken).is_some() || rest;
+        let question = self.child(member, F::QuestionToken).is_some() || optional;
+        let mut replaced = units(if dots { "..." } else { "" });
+        let name = self.name(member);
+        replaced.extend(self.text_u16(name));
+        if question {
+            replaced.push(u16::from(b'?'));
+        }
+        replaced.extend(units(": "));
+        replaced.extend(self.node_text(inner));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, member, replaced);
+        self.fix(fixes, tracker, "fixIncorrectNamedTupleSyntax", description(d::Move_labeled_tuple_element_modifiers_to_labels, &[]), out);
+    }
+
+    fn fix_missing_new(&mut self, fixes: &mut Fixes<'p>, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let mut node = token.node;
+        while node.is_some() && self.end(node) < start + length {
+            node = self.parent(node);
+        }
+        if node.is_none() || self.kind(node) != k::CALL_EXPRESSION {
+            return;
+        }
+        let replaced = [units("new "), self.node_text(node)].concat();
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, node, replaced);
+        self.fix(fixes, tracker, "addMissingNewOperator", description(d::Add_missing_new_operator_to_call, &[]), out);
+    }
+
+    fn fix_missing_typeof(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let import_type = self.token_parent(token);
+        if token.kind != k::IMPORT_KEYWORD || self.kind(import_type) != k::IMPORT_TYPE {
+            return;
+        }
+        let replaced = [units("typeof "), self.node_text(import_type)].concat();
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, import_type, replaced);
+        self.fix(fixes, tracker, "fixAddModuleReferTypeMissingTypeof", description(d::Add_missing_typeof, &[]), out);
+    }
+
+    fn fix_expected_comma(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if token.kind != k::SEMICOLON_TOKEN {
+            return;
+        }
+        let parent = self.token_parent(token);
+        if !matches!(self.kind(parent), k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION) {
+            return;
+        }
+        let mut tracker = Tracker::default();
+        tracker.changes.push((fixes.file, token.start, token.end, units(",")));
+        self.fix(fixes, tracker, "fixExpectedComma", description(d::Change_0_to_1, &[&units(";"), &units(",")]), out);
+    }
+
+    /// The text of a type node as the printer writes it again: each member of a type literal
+    /// ends with a semicolon.
+    fn printed_type(&self, node: Node) -> Vec<u16> {
+        let mut text = self.node_text(node);
+        let start = self.fix_start(node);
+        let count = self.program.files[node.file as usize].tree.nodes.len() as u32;
+        let mut ends = Vec::new();
+        for id in 1..count {
+            let member = Node { file: node.file, id };
+            let parent = self.parent(member);
+            if parent.is_some()
+                && self.kind(parent) == k::TYPE_LITERAL
+                && self.fix_start(parent) >= start
+                && self.end(parent) <= self.end(node)
+                && self.kind(member) != k::JS_DOC
+            {
+                ends.push((self.end(member) - start) as usize);
+            }
+        }
+        ends.sort_unstable();
+        for &end in ends.iter().rev() {
+            match text.get(end - 1) {
+                Some(&c) if c == u16::from(b';') => {}
+                Some(&c) if c == u16::from(b',') => text[end - 1] = u16::from(b';'),
+                _ => text.insert(end, u16::from(b';')),
+            }
+        }
+        text
+    }
+
+    /// `getDefaultValueFromType`, as the printer writes it.
+    fn default_value_of(&mut self, t: TypeId) -> Option<Vec<u16>> {
+        let flags = self.flags(t);
+        if flags & tf::BOOLEAN_LITERAL != 0 {
+            return Some(self.type_to_string(t));
+        }
+        if flags & tf::STRING_LITERAL != 0 {
+            let text = self.type_to_string(t);
+            // Printed with double quotes, as a new string literal is.
+            return Some(text);
+        }
+        if flags & (tf::NUMBER_LITERAL | tf::BIG_INT_LITERAL) != 0 {
+            return Some(self.type_to_string(t));
+        }
+        if flags & tf::UNION != 0 {
+            for part in self.types_of(t) {
+                if let Some(value) = self.default_value_of(part) {
+                    return Some(value);
+                }
+            }
+            return None;
+        }
+        let symbol = self.ty(t).symbol;
+        if flags & tf::OBJECT != 0 && self.object_flags(t) & crate::generated::flags::object_flags::CLASS != 0 {
+            let declaration = self.symbol(symbol).declarations.iter().copied().find(|&n| self.is_class_like(n))?;
+            if self.has_modifier(declaration, crate::generated::flags::modifier_flags::ABSTRACT) {
+                return None;
+            }
+            let constructor = self.members_of(declaration).into_iter().find(|&m| self.kind(m) == k::CONSTRUCTOR && self.body(m).is_some());
+            if constructor.is_some_and(|c| !self.parameters_of(c).is_empty()) {
+                return None;
+            }
+            return Some([units("new "), self.symbol_name(symbol)].concat());
+        }
+        self.is_array_like_type(t).then(|| units("[]"))
+    }
+
+    fn fix_class_initialization(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        const NAME: &str = "strictClassInitialization";
+        let token = self.token_for(fixes, start);
+        if !token.written || token.kind != k::IDENTIFIER {
+            return;
+        }
+        let property = self.parent(token.node);
+        if self.kind(property) != k::PROPERTY_DECLARATION {
+            return;
+        }
+        // A type written in a JSDoc comment takes the printer's work.
+        let annotation = self.type_node(property);
+        if annotation.is_none() || self.is_in_js_file(property) {
+            return;
+        }
+        let name = self.name(property);
+        let name_text = self.node_text(name);
+        let type_text = self.printed_type(annotation);
+        let union = if matches!(self.kind(annotation), k::FUNCTION_TYPE | k::CONSTRUCTOR_TYPE | k::CONDITIONAL_TYPE) {
+            [units("("), type_text.clone(), units(") | undefined")].concat()
+        } else {
+            [type_text.clone(), units(" | undefined")].concat()
+        };
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, annotation, union);
+        self.fix(fixes, tracker, NAME, description(d::Add_undefined_type_to_property_0, &[&name_text]), out);
+        // The property as the printer writes it again.
+        let printed = |c: &Self, mark: &str, initializer: Option<&[u16]>| {
+            let mut text = Vec::new();
+            for modifier in c.elements(property, F::Modifiers) {
+                text.extend(c.node_text(modifier));
+                // The printer puts each decorator on its own line.
+                text.push(if c.kind(modifier) == k::DECORATOR { 10 } else { u16::from(b' ') });
+            }
+            text.extend(c.node_text(name));
+            text.extend(units(mark));
+            text.extend(units(": "));
+            text.extend_from_slice(&type_text);
+            if let Some(initializer) = initializer {
+                text.extend(units(" = "));
+                text.extend_from_slice(initializer);
+            }
+            text.push(u16::from(b';'));
+            text
+        };
+        let whole = self.node_text(property);
+        let replaced = printed(self, "!", None);
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, property, replaced);
+        self.fix(fixes, tracker, NAME, description(d::Add_definite_assignment_assertion_to_property_0, &[&whole]), out);
+        let t = self.get_type_from_type_node(annotation);
+        let Some(value) = self.default_value_of(t) else { return };
+        let mark = if self.child(property, F::QuestionToken).is_some() { "?" } else { "" };
+        let replaced = printed(self, mark, Some(&value));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, property, replaced);
+        self.fix(fixes, tracker, NAME, description(d::Add_initializer_to_property_0, &[&name_text]), out);
     }
 
     // ---- unused declarations -----------------------------------------------------------------

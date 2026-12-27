@@ -18,6 +18,7 @@ use rustaco_ts_checker::checker::Checker;
 use rustaco_ts_checker::diagnostics::{flatten, Diagnostic};
 use rustaco_ts_checker::options::CompilerOptions;
 use rustaco_ts_checker::program::{Host, ParseCache, Program};
+use rustaco_ts_services::formatting::Settings;
 use wasm_bindgen::prelude::*;
 
 /// The files the worker holds, read from JavaScript once each.
@@ -388,9 +389,13 @@ impl Service {
 
     /// The quick fixes of the diagnostics with `codes` from `start` to `end`.
     #[wasm_bindgen(js_name = codeFixes)]
-    pub fn code_fixes(&mut self, file_name: &str, start: u32, end: u32, codes: Vec<u32>) -> Option<String> {
+    pub fn code_fixes(&mut self, file_name: &str, start: u32, end: u32, codes: Vec<u32>, settings: Vec<String>) -> Option<String> {
         let (checker, file) = self.at(file_name)?;
-        let found = checker.code_fixes(file, start, end, &codes);
+        let mut options = Settings::default();
+        for pair in settings.chunks_exact(2) {
+            options.set(&pair[0], &pair[1]);
+        }
+        let found = checker.code_fixes(file, start, end, &codes, &options);
         let mut out = String::new();
         json::array(&found, &mut out, |fix, out| {
             out.push_str("{\"fixName\":");

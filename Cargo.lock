@@ -154,6 +154,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "rustaco-ts-checker",
+ "rustaco-ts-services",
  "rustaco-ts-syntax",
  "wasm-bindgen",
 ]

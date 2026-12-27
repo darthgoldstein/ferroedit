@@ -12,5 +12,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 rustaco-ts-syntax = { path = "../rustaco-ts-syntax" }
 rustaco-ts-checker = { path = "../rustaco-ts-checker" }
+rustaco-ts-services = { path = "../rustaco-ts-services" }
 wasm-bindgen = "0.2.130"
 js-sys = "0.3.107"

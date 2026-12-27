@@ -71,6 +71,8 @@ pub(crate) struct Token {
 /// One file as the fixes read it.
 pub(crate) struct Fixes<'a> {
     pub(crate) file: u32,
+    /// The file the error is in, where `file` is one a fix reaches into from there.
+    pub(crate) origin: u32,
     pub(crate) text: &'a [u16],
     pub(crate) tree: Tree,
     written: usize,
@@ -133,11 +135,17 @@ pub(crate) fn description(message: Message, args: &[&[u16]]) -> Vec<u16> {
 }
 
 impl<'p> Checker<'p> {
+    /// What a fix that writes into `file` works with.
+    pub(crate) fn fix_context(&self, file: u32, options: &Settings) -> Fixes<'p> {
+        let program = self.program;
+        let source = &program.files[file as usize];
+        Fixes { file, origin: file, text: &source.text, tree: (*source.tree).clone(), written: source.tree.nodes.len(), options: options.clone() }
+    }
+
     /// `getCodeFixesAtPosition` for the diagnostics with `codes` from `start` to `end`.
     pub fn code_fixes(&mut self, file: usize, start: u32, end: u32, codes: &[u32], options: &Settings) -> Vec<CodeFix> {
         self.semantic_diagnostics(file);
-        let source = &self.program.files[file];
-        let mut fixes = Fixes { file: file as u32, text: &source.text, tree: (*source.tree).clone(), written: source.tree.nodes.len(), options: options.clone() };
+        let mut fixes = self.fix_context(file as u32, options);
         let mut out = Vec::new();
         let mut seen = Vec::new();
         for &code in codes {
@@ -834,6 +842,11 @@ impl<'p> Checker<'p> {
 
     /// The elements of the list that holds a node, without the commas.
     fn containing_list_of(&self, fixes: &mut Fixes, n: Node) -> Vec<Node> {
+        // A comment's tags have no tokens of their own to list.
+        let parent = self.parent(n);
+        if self.kind(parent) == k::JS_DOC_TEMPLATE_TAG {
+            return self.elements(parent, F::TypeParameters);
+        }
         let mut cst = Cst::new(&mut fixes.tree, fixes.text);
         let Some(list) = cst.containing_list(n.id) else { return vec![n] };
         let children = cst.children(list);

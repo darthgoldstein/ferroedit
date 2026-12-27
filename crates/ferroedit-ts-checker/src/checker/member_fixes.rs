@@ -135,12 +135,27 @@ impl<'p> Checker<'p> {
         }
         let grandparent = self.parent(parent);
         if token_kind == k::IDENTIFIER && self.kind(grandparent) == k::CALL_EXPRESSION {
+            // A function goes into the namespace, or into the module a namespace import names.
+            let common_js = self.program.files[fixes.file as usize].bound.common_js_module_indicator != 0;
             let module = declarations.iter().copied().find(|&n| self.kind(n) == k::MODULE_DECLARATION);
-            if let Some(module) = module.filter(|m| m.file == fixes.file) {
-                self.add_function(fixes, grandparent, &name, true, module, out);
+            let scope = module.filter(|&m| !self.is_from_library(m)).or_else(|| {
+                let file = declarations.iter().copied().find(|&n| self.kind(n) == k::SOURCE_FILE);
+                file.filter(|&f| !common_js && !self.is_from_library(f))
+            });
+            if let Some(scope) = scope {
+                let mut elsewhere;
+                let fixes = if scope.file == fixes.file {
+                    fixes
+                } else {
+                    elsewhere = self.reaching(fixes, scope.file);
+                    &mut elsewhere
+                };
+                self.add_function(fixes, grandparent, &name, true, scope, out);
                 return;
             }
-            // A function in another file is not ported.
+            if common_js && module.is_none() && declarations.iter().any(|&n| self.kind(n) == k::SOURCE_FILE) {
+                return;
+            }
         }
         let class = declarations.iter().copied().find(|&n| matches!(self.kind(n), k::CLASS_DECLARATION | k::CLASS_EXPRESSION));
         if class.is_none() && token_kind == k::PRIVATE_IDENTIFIER {
@@ -149,11 +164,15 @@ impl<'p> Checker<'p> {
         let declaration = class.or_else(|| {
             declarations.iter().copied().find(|&n| matches!(self.kind(n), k::INTERFACE_DECLARATION | k::TYPE_LITERAL))
         });
-        if let Some(declaration) = declaration {
-            // Members in another file are not ported.
-            if declaration.file != fixes.file {
-                return;
-            }
+        if let Some(declaration) = declaration.filter(|&d| !self.is_from_library(d)) {
+            // The member goes into the file that declares its holder.
+            let mut elsewhere;
+            let fixes = if declaration.file == fixes.file {
+                fixes
+            } else {
+                elsewhere = self.reaching(fixes, declaration.file);
+                &mut elsewhere
+            };
             let literal = self.kind(declaration) == k::TYPE_LITERAL;
             let target = match &self.ty(left_type).data {
                 TypeData::Object(object) if object.target != 0 => object.target,
@@ -179,10 +198,30 @@ impl<'p> Checker<'p> {
         }
         let enumeration = declarations.iter().copied().find(|&n| self.kind(n) == k::ENUM_DECLARATION);
         if let Some(enumeration) = enumeration {
-            if self.flags(left_type) & tf::ENUM_LIKE == 0 && token_kind == k::IDENTIFIER && enumeration.file == fixes.file {
+            if self.flags(left_type) & tf::ENUM_LIKE == 0 && token_kind == k::IDENTIFIER && !self.is_from_library(enumeration) {
+                let mut elsewhere;
+                let fixes = if enumeration.file == fixes.file {
+                    fixes
+                } else {
+                    elsewhere = self.reaching(fixes, enumeration.file);
+                    &mut elsewhere
+                };
                 self.add_enum_member(fixes, enumeration, &name, out);
             }
         }
+    }
+
+    /// `isSourceFileFromLibrary`: a fix writes nothing there.
+    fn is_from_library(&self, n: Node) -> bool {
+        let source = &self.program.files[n.file as usize];
+        source.is_default_lib || source.file_name.contains("/node_modules/")
+    }
+
+    /// What a fix for this error works with when it writes into `file`.
+    fn reaching(&self, fixes: &Fixes<'p>, file: u32) -> Fixes<'p> {
+        let mut there = self.fix_context(file, &fixes.options);
+        there.origin = fixes.origin;
+        there
     }
 
     fn skip_constraint(&mut self, t: TypeId) -> TypeId {
@@ -362,13 +401,15 @@ impl<'p> Checker<'p> {
 
     /// A new string literal with the file's quotes.
     pub(crate) fn string_literal(&self, fixes: &Fixes, value: &[u16]) -> Vec<u16> {
+        // The quotes are those of the file the error is in, also for a fix that writes elsewhere.
+        let text = &self.program.files[fixes.origin as usize].text;
         let quote = self
-            .elements(self.source_file_node(fixes.file), F::Statements)
+            .elements(self.source_file_node(fixes.origin), F::Statements)
             .into_iter()
             .filter(|&s| self.kind(s) == k::IMPORT_DECLARATION)
             .map(|s| self.child(s, F::ModuleSpecifier))
             .find(|&s| s.is_some() && self.kind(s) == k::STRING_LITERAL)
-            .map_or(u16::from(b'"'), |s| fixes.text[self.fix_start(s) as usize]);
+            .map_or(u16::from(b'"'), |s| text[self.fix_start(s) as usize]);
         let mut out = vec![quote];
         for &c in value {
             match c {
@@ -814,8 +855,9 @@ impl<'p> Checker<'p> {
         });
         let mut member = name.to_vec();
         if strings {
-            let value = self.string_literal(fixes, name);
-            member = join(&[name, &units(" = "), &value]);
+            // Printed from a new literal, which always takes double quotes; the name needs no
+            // escaping.
+            member = join(&[name, &units(" = \""), name, &units("\"")]);
         }
         let mut tracker = Tracker::default();
         match members.last() {
@@ -831,13 +873,11 @@ impl<'p> Checker<'p> {
                 }
                 if multiline {
                     let file = fixes.file;
-                    let comma = ferroedit_ts_syntax::chars::skip_trivia(fixes.text, end as usize);
-                    let after = if fixes.text.get(comma) == Some(&u16::from(b',')) { comma as u32 + 1 } else { end };
-                    if after == end {
-                        tracker.changes.push((file, end, end, units(",")));
-                    }
-                    let mut at = ferroedit_ts_syntax::chars::skip_trivia_ex(fixes.text, after as usize, true, false, false);
-                    while at != after as usize && at > 0 && is_line_break(fixes.text[at - 1]) {
+                    // The comma goes on the last member even where one already follows it: the
+                    // new member then takes the old comma as its trailing one.
+                    tracker.changes.push((file, end, end, units(",")));
+                    let mut at = ferroedit_ts_syntax::chars::skip_trivia_ex(fixes.text, end as usize, true, false, false);
+                    while at != end as usize && at > 0 && is_line_break(fixes.text[at - 1]) {
                         at -= 1;
                     }
                     let columns = self.column_of_line(fixes, start as u32);
@@ -1048,11 +1088,14 @@ impl<'p> Checker<'p> {
         } else {
             Vec::new()
         };
-        // `SmartIndenter` takes a member's own indentation after a `;`, and counts from the
-        // braces around it after a `}`.
-        let end = self.end(after) as usize;
-        let base = if end > 0 && fixes.text[end - 1] == u16::from(b'}') && !statement {
-            self.column_of_line(fixes, self.fix_start(self.parent(after))) + fixes.options.indent_size
+        // `SmartIndenter` counts from the class, interface or block around the node, one step in
+        // unless it all sits on one line; a file's own statements keep their neighbour's.
+        let holder = self.parent(after);
+        let member = !statement || matches!(self.kind(holder), k::INTERFACE_DECLARATION | k::BLOCK | k::MODULE_BLOCK);
+        let base = if member {
+            let start = self.fix_start(holder);
+            let one_line = line_start(fixes.text, start as usize) == line_start(fixes.text, at as usize);
+            self.column_of_line(fixes, start) + if one_line { 0 } else { fixes.options.indent_size }
         } else {
             self.column_of_line(fixes, self.fix_start(after))
         };

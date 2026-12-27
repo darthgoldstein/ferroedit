@@ -601,12 +601,14 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// `resolveJSDocMemberName`, with errors ignored: only what it marks as used matters here.
-    fn resolve_js_doc_member_name(&mut self, name: Node) -> SymbolId {
+    /// `resolveJSDocMemberName`, with errors ignored.
+    pub(crate) fn resolve_js_doc_member_name(&mut self, name: Node) -> SymbolId {
         let kind = self.kind(name);
         if kind == k::IDENTIFIER || kind == k::QUALIFIED_NAME {
             let meaning = sf::TYPE | sf::NAMESPACE | sf::VALUE;
-            let symbol = self.resolve_entity_name(name, meaning, true, true, Node::NONE);
+            let signature = u::host_signature_from_js_doc(self.tree(name), name.id);
+            let host = if signature != 0 { self.at(name, signature) } else { Node::NONE };
+            let symbol = self.resolve_entity_name(name, meaning, true, true, host);
             if symbol != 0 {
                 return symbol;
             }

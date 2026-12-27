@@ -825,6 +825,10 @@ impl<'p> Checker<'p> {
         if !source.imports.contains(&node.id) {
             return None;
         }
+        // `isModuleSpecifierLike`: not the specifier of `export ... from`.
+        if matches!(self.kind(self.parent(node)), k::EXPORT_DECLARATION | k::LITERAL_TYPE) {
+            return None;
+        }
         let name = self.string_of(node);
         self.program.files[node.file as usize].resolved_imports.get(&name).copied()
     }
@@ -836,7 +840,9 @@ impl<'p> Checker<'p> {
             for (_, specifier) in self.imports_of_file(file) {
                 let name = self.string_of(specifier);
                 if self.program.files[file].resolved_imports.get(&name) == Some(&target) {
-                    entries.push(self.entry_at_node(specifier));
+                    // The span of the reference itself, quotes included.
+                    let location = self.loc_of_node(specifier);
+                    entries.push(Entry { file: specifier.file, start: location.start, end: location.end, write: false });
                 }
             }
         }

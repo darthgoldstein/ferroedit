@@ -144,7 +144,22 @@ impl<'p> Checker<'p> {
             k::JSX_EXPRESSION => self.contextual_type_for_jsx_expression(parent, flags),
             k::JSX_ATTRIBUTE | k::JSX_SPREAD_ATTRIBUTE => self.contextual_type_for_jsx_attribute(parent, flags),
             k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT => self.contextual_jsx_attributes_type(parent, flags),
-            k::IMPORT_ATTRIBUTE => self.unported("contextual type of an import attribute"),
+            k::IMPORT_ATTRIBUTE => {
+                let global = self.get_global_type("ImportAttributes", 0, false);
+                let name = self.name(parent);
+                let text = self.text(name);
+                let text = if self.kind(name) == k::IDENTIFIER {
+                    text
+                } else {
+                    // `escapeLeadingUnderscores`
+                    let mut escaped = self.atoms.get(text).to_vec();
+                    if escaped.starts_with(&[u16::from(b'_'); 2]) {
+                        escaped.insert(0, u16::from(b'_'));
+                    }
+                    self.atoms.intern(&escaped)
+                };
+                self.get_type_of_property_of_contextual_type(global, text, None)
+            }
             _ => None,
         }
     }

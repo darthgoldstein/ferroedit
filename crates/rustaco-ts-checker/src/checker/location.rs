@@ -211,9 +211,6 @@ impl<'p> Checker<'p> {
                     )
                 })
                 .is_some();
-            if in_reference && self.kind(name) != k::IDENTIFIER {
-                self.unported("symbol of a qualified name in a JSDoc link");
-            }
             match self.kind(name) {
                 k::IDENTIFIER => {
                     if self.is_jsx_tag_name(name) && self.is_jsx_intrinsic_tag(name) {
@@ -266,8 +263,12 @@ impl<'p> Checker<'p> {
                     } else {
                         self.check_qualified_name(name, 0);
                     }
+                    if self.node_links(name).resolved_symbol.is_none() && in_reference && self.kind(name) == k::QUALIFIED_NAME {
+                        return self.resolve_js_doc_member_name(name);
+                    }
                     return self.node_links(name).resolved_symbol.unwrap_or(0);
                 }
+                k::JS_DOC_MEMBER_NAME => return self.resolve_js_doc_member_name(name),
                 _ => {}
             }
         } else if matches!(self.kind(name), k::IDENTIFIER | k::QUALIFIED_NAME) && self.is_type_reference_identifier(name) {
@@ -498,7 +499,7 @@ impl<'p> Checker<'p> {
             }
             k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::NUMERIC_LITERAL => {
                 if self.kind(node) != k::NUMERIC_LITERAL && self.is_module_specifier(node) {
-                    return self.resolve_external_module_name(node, node, false);
+                    return self.resolve_external_module_name(node, node, true);
                 }
                 // The name given to `Object.defineProperty`.
                 if parent.is_some()
@@ -690,7 +691,7 @@ impl<'p> Checker<'p> {
             return self.check_meta_property(parent);
         }
         if self.kind(node) == k::IMPORT_ATTRIBUTES {
-            self.unported("type of import attributes");
+            return self.get_global_type("ImportAttributes", 0, false);
         }
         error
     }

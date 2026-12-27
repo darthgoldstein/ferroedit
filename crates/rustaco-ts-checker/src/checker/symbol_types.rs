@@ -885,7 +885,21 @@ impl<'p> Checker<'p> {
         let flags = self.symbol(symbol).flags;
         if check & cf::SYNTHETIC_PROPERTY != 0 {
             if check & cf::DEFERRED_TYPE != 0 {
-                self.unported("write types of deferred synthetic properties");
+                if self.links(symbol).write_type.is_none() {
+                    if let Some(constituents) = self.links(symbol).deferral_write_constituents.clone() {
+                        let parent = self.links(symbol).deferral_parent.expect("deferral parent");
+                        let t = if self.flags(parent) & crate::generated::flags::type_flags::UNION != 0 {
+                            self.get_union_type(&constituents)
+                        } else {
+                            self.get_intersection_type(&constituents)
+                        };
+                        self.links_mut(symbol).write_type = Some(t);
+                    }
+                }
+                return match self.links(symbol).write_type {
+                    Some(t) => t,
+                    None => self.get_type_of_symbol_with_deferred_type(symbol),
+                };
             }
             return match self.links(symbol).write_type {
                 Some(t) => t,

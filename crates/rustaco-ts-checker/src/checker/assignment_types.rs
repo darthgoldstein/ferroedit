@@ -543,7 +543,10 @@ impl<'p> Checker<'p> {
                 self.ty_mut(result).alias = Some(alias);
             }
             if self.object_flags(t) & of::REFERENCE != 0 {
-                self.unported("module.exports assigned a type reference");
+                let symbol = self.ty(t).symbol;
+                let arguments = self.get_type_arguments(t);
+                let type_arguments = (!arguments.is_empty()).then_some(arguments);
+                self.ty_mut(result).alias = Some(std::rc::Rc::new(super::data::Alias { symbol, type_arguments }));
             }
         }
         let mut flags = self.propagating_flags_of_types(&[t], 0);

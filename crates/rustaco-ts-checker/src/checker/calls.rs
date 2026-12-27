@@ -229,7 +229,8 @@ impl<'p> Checker<'p> {
                 let template = self.child(node, F::Template);
                 self.check_expression(template, 0);
             }
-            _ => self.unported("untyped calls of this kind"),
+            // These are all the call-like kinds.
+            _ => {}
         }
         self.any_signature
     }

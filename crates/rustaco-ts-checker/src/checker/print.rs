@@ -1110,8 +1110,29 @@ impl<'p> Checker<'p> {
                 return self.print_signature(resolved.construct_signatures[0], SignatureShape::ConstructorType, builder);
             }
         }
-        if resolved.construct_signatures.iter().any(|&s| self.signatures[s as usize].flags & 4 != 0) {
-            self.unported("printing abstract construct signatures");
+        // Abstract construct signatures are written as constructor types, intersected with the rest.
+        let (abstract_signatures, others): (Vec<_>, Vec<_>) =
+            resolved.construct_signatures.iter().copied().partition(|&s| self.signatures[s as usize].flags & 4 != 0);
+        if !abstract_signatures.is_empty() {
+            let mut types: Vec<TypeId> = abstract_signatures.iter().map(|&s| self.get_or_create_type_from_signature(s)).collect();
+            let properties = resolved
+                .properties
+                .iter()
+                .filter(|&&p| builder.flags & 2048 == 0 || self.symbol(p).flags & sf::PROTOTYPE == 0)
+                .count();
+            if resolved.call_signatures.len() + others.len() + resolved.index_infos.len() + properties != 0 {
+                let symbol = self.ty(t).symbol;
+                let rest = self.create_anonymous_type(
+                    symbol,
+                    resolved.members,
+                    resolved.call_signatures.clone(),
+                    others.into(),
+                    resolved.index_infos.clone(),
+                );
+                types.push(rest);
+            }
+            let intersection = self.get_intersection_type(&types);
+            return self.print_type(intersection, builder);
         }
         let saved = builder.flags;
         builder.flags |= 1 << 22;

@@ -152,7 +152,8 @@ impl<'p> Checker<'p> {
         if self.symbol(symbol).declarations.last() != Some(&node) {
             return;
         }
-        let parameters = self.elements(node, F::TypeParameters);
+        // In JavaScript these are the ones `@template` writes.
+        let parameters = self.get_effective_type_parameter_declarations(node);
         let mut reported_parents = Vec::new();
         for &parameter in &parameters {
             if !self.is_type_parameter_unused(parameter) {
@@ -161,19 +162,24 @@ impl<'p> Checker<'p> {
             let name = self.name(parameter);
             let text = self.text_u16(name).to_vec();
             let parent = self.parent(parameter);
-            let all_unused = self.kind(parent) != k::INFER_TYPE && parameters.iter().all(|&p| self.is_type_parameter_unused(p));
+            let siblings = self.elements(parent, F::TypeParameters);
+            let all_unused = self.kind(parent) != k::INFER_TYPE && siblings.iter().all(|&p| self.is_type_parameter_unused(p));
             if !all_unused {
                 self.unused_diagnostic(out, parameter, UnusedKind::Parameter, parameter, d::_0_is_declared_but_its_value_is_never_read, &[&text]);
             } else if !reported_parents.contains(&parent) {
                 reported_parents.push(parent);
-                // The list with its angle brackets.
-                let Some((pos, end)) = self.tree(parent).list(parent.id, F::TypeParameters).map(|l| (l.pos, l.end)) else {
-                    continue;
-                };
                 let source = self.source(parent);
-                let start = (pos - 1).max(0) as u32;
-                let end = (rustaco_ts_syntax::chars::skip_trivia(source, end as usize) + 1).min(source.len()) as u32;
-                let (message, args): (Message, Vec<&[u16]>) = if parameters.len() == 1 {
+                // The whole `@template` tag, or the list with its angle brackets.
+                let (start, end) = if self.kind(parent) == k::JS_DOC_TEMPLATE_TAG {
+                    (rustaco_ts_syntax::chars::skip_trivia(source, self.pos(parent) as usize) as u32, self.end(parent))
+                } else {
+                    let Some((pos, end)) = self.tree(parent).list(parent.id, F::TypeParameters).map(|l| (l.pos, l.end)) else {
+                        continue;
+                    };
+                    let end = (rustaco_ts_syntax::chars::skip_trivia(source, end as usize) + 1).min(source.len()) as u32;
+                    ((pos - 1).max(0) as u32, end)
+                };
+                let (message, args): (Message, Vec<&[u16]>) = if siblings.len() == 1 {
                     (d::_0_is_declared_but_its_value_is_never_read, vec![&text])
                 } else {
                     (d::All_type_parameters_are_unused, vec![])

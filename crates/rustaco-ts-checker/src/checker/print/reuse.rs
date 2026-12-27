@@ -257,6 +257,17 @@ impl<'p> Checker<'p> {
                 let element = self.reuse_child(node, F::ElementType, builder, failed).postfix_operand();
                 Printed::atom(concat(&[&element, &utf16("[]")]))
             }
+            k::JS_DOC_ALL_TYPE | k::JS_DOC_UNKNOWN_TYPE => Printed::atom(utf16("any")),
+            k::JS_DOC_NULLABLE_TYPE | k::JS_DOC_OPTIONAL_TYPE => {
+                let element = self.reuse_child(node, F::Type, builder, failed).union_member();
+                let other = if kind == k::JS_DOC_NULLABLE_TYPE { " | null" } else { " | undefined" };
+                Printed::of(Shape::Union, concat(&[&element, &utf16(other)]))
+            }
+            k::JS_DOC_NON_NULLABLE_TYPE => return Some(self.reuse_child(node, F::Type, builder, failed)),
+            k::JS_DOC_VARIADIC_TYPE => {
+                let element = self.reuse_child(node, F::Type, builder, failed).postfix_operand();
+                Printed::atom(concat(&[&element, &utf16("[]")]))
+            }
             k::OPTIONAL_TYPE => {
                 let element = self.reuse_child(node, F::Type, builder, failed).postfix_operand();
                 Printed::atom(concat(&[&element, &utf16("?")]))

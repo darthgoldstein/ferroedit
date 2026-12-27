@@ -177,8 +177,14 @@ impl<'p> Checker<'p> {
     }
 
     fn is_class_instance_property(&mut self, declaration: Node) -> bool {
-        if self.is_in_js_file(declaration) {
-            self.unported("class instance properties in JavaScript");
+        // An assignment that declares a property in JavaScript counts, unless it is static or on a prototype.
+        if self.is_in_js_file(declaration)
+            && matches!(self.kind(declaration), k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION | k::BINARY_EXPRESSION)
+        {
+            let tree = self.tree(declaration);
+            let prototype = u::is_bindable_static_access_expression(tree, declaration.id, false)
+                && u::is_prototype_access(tree, tree.child(declaration.id, F::Expression));
+            return !prototype && !u::is_bindable_static_name_expression(tree, declaration.id, true);
         }
         let parent = self.parent(declaration);
         parent.is_some()

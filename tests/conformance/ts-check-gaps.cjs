@@ -398,4 +398,9 @@ function e(x: number, y: unknown) {}
 function f() {}
 class C { @e m() {} @f n() {} @(() => {}) o() {} }
 `),
+  one('js-variadic', `/** @param {...number} nums */\nfunction sum(...nums) { const a = /** @type {string} */ (nums); return nums; }\n/** @param {...string} args */\nfunction f(args) { args.length.foo; }\nf("a"); sum(1, "2");\n/** @type {function(...number): void} */\nlet g = (x) => {};\ng("x");\n/** @param {number=} a @param {...*} rest */\nfunction h(a, ...rest) {}\nconst n = /** @type {1} */ (h);\n`, { allowJs: true, checkJs: true, strict: true }, 'main.js'),
+  one('js-inherited-this', `class Base { constructor() { this.a = 1; this.b = "x"; } m() {} }\nclass Derived extends Base { constructor() { super(); this.a = "s"; this.c = 2; this.m = 3; } }\nconst d = new Derived();\n/** @type {boolean} */\nlet v = d.a;\nv = d.b; v = d.c;\n`, { allowJs: true, checkJs: true, strict: true }, 'main.js'),
+  one('js-class-properties', `class A { constructor() { this.p = 1; } get q() { return 1; } }\nclass B extends A { p = "x"; get p2() { return this.p; } q = 2; }\nclass C extends A { constructor() { super(); this.q = 3; } }\nfunction F() {}\nF.prototype.x = 1;\nF.y = 2;\nF.y.z;\n`, { allowJs: true, checkJs: true, strict: true }, 'main.js'),
+  one('js-alias-references', `/** @typedef {{ n: Count }} Box */\n/** @typedef {number} Count */\n/** @type {Box} */\nconst b = { n: "s" };\n/** @typedef {Array<Tree>} Tree */\n/** @type {Tree} */\nconst t = [1];\n/** @type {List<string>} */\nlet l = [2];\n/** @template T @typedef {T[] | Nested<T>} List */\n/** @template T @typedef {{ v: T }} Nested */\n`, { allowJs: true, checkJs: true, strict: true }, 'main.js'),
+  one('alias-of-references', `interface Box<T> { v: T }\ntype A = Box<B>;\ntype B = Box<number> | null;\ntype C = D[];\ntype D = [E?];\ntype E = F;\ntype F = 1 | 2;\nlet a: A = 1; let c: C = 2; let e: E = 3;\ntype G = G[];\ntype H = Box<H>;\nlet g: G = 1; let h: H = 1;\n`),
 ];

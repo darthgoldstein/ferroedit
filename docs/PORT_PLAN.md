@@ -1551,14 +1551,14 @@ divergences.
     and export fixes, and exporting a member another file imports.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 307 of 313
+    `ts-check-run.cjs --feature=codefixes` compares those: 312 of 318
     cases (2 skipped), and all 779 broken-code cases with
     `WIDE=1`. It also lists the pinned compiler's other fixes by how
     often it offered them. The cases that differ are new: ones for
     fixes not yet ported and ones from `ts-check-gaps.cjs`.
     Module resolution (`resolution.rs`: classic, node10, node16 and
     bundler, with `package.json` exports) and the module, JavaScript
-    and JSDoc rules that had stopped the checker are ported. 40 other
+    and JSDoc rules that had stopped the checker are ported. 36 other
     places still report themselves unported and stop on the code that
     reaches them. Known differences: inference through a generic
     function returned by a generic function, and the gap cases above.

@@ -888,6 +888,18 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// `getContainingClassStaticBlock`
+    fn is_in_class_static_block(&self, node: Node) -> bool {
+        let mut current = self.parent(node);
+        while current.is_some() && !self.is_class_like(current) && !self.is_function_like(current) {
+            if self.kind(current) == k::CLASS_STATIC_BLOCK_DECLARATION {
+                return true;
+            }
+            current = self.parent(current);
+        }
+        false
+    }
+
     pub(crate) fn add_inherited_members(&mut self, table: TableId, base_symbols: &[SymbolId]) {
         for &base in base_symbols {
             if self.is_static_private_identifier_property(base) {
@@ -897,9 +909,9 @@ impl<'p> Checker<'p> {
             let derived = self.table_get(table, name);
             let replace = derived == 0 || {
                 let value = self.symbol(derived).value_declaration;
-                value.is_some() && self.kind(value) == k::BINARY_EXPRESSION && {
-                    self.unported("constructor-declared properties")
-                }
+                value.is_some() && self.kind(value) == k::BINARY_EXPRESSION
+                    && !self.is_constructor_declared_property(derived)
+                    && !self.is_in_class_static_block(value)
             };
             if replace {
                 self.table_set(table, name, base);
@@ -1324,7 +1336,11 @@ impl<'p> Checker<'p> {
             self.get_type_parameters_from_declaration(declaration)
         };
         let last = self.parameters_of(declaration).last().copied();
-        if last.is_some_and(|p| self.child(p, F::DotDotDotToken).is_some())
+        // `isRestParameter`: written with `...`, as a token or as a JSDoc variadic type.
+        if last.is_some_and(|p| {
+            let written = if self.kind(p) == k::JS_DOC_PARAMETER_TAG { self.tag_type_node(p) } else { self.type_node(p) };
+            self.child(p, F::DotDotDotToken).is_some() || written.is_some() && self.kind(written) == k::JS_DOC_VARIADIC_TYPE
+        })
             || in_js && self.add_js_synthetic_rest_parameter(declaration, &mut parameters)
         {
             flags |= sg::HAS_REST_PARAMETER;

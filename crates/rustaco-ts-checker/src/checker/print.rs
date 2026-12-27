@@ -1782,7 +1782,11 @@ impl<'p> Checker<'p> {
         };
         let type_text = reused.unwrap_or_else(|| self.print_type(t, builder)).text;
         let check = self.get_check_flags(symbol);
-        let rest = declaration.is_some_and(|d| self.child(d, F::DotDotDotToken).is_some()) || check & cf::REST_PARAMETER != 0;
+        let rest = declaration.is_some_and(|d| {
+            // `isRestParameter`: `...` as a token or in a JSDoc type.
+            let written = if self.kind(d) == k::JS_DOC_PARAMETER_TAG { self.tag_type_node(d) } else { self.type_node(d) };
+            self.child(d, F::DotDotDotToken).is_some() || written.is_some() && self.kind(written) == k::JS_DOC_VARIADIC_TYPE
+        }) || check & cf::REST_PARAMETER != 0;
         let optional = declaration.is_some_and(|d| self.is_optional_parameter(d)) || check & cf::OPTIONAL_PARAMETER != 0;
         let name = match declaration {
             Some(declaration) => {

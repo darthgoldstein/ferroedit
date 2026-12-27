@@ -77,7 +77,7 @@ impl<'p> Checker<'p> {
                 self.get_type_from_type_node(self.type_node(node))
             }
             k::REST_TYPE => self.get_type_from_rest_type_node(node),
-            k::JS_DOC_VARIADIC_TYPE => self.unported("JSDoc variadic type"),
+            k::JS_DOC_VARIADIC_TYPE => self.get_type_from_js_doc_variadic_type(node),
             k::FUNCTION_TYPE
             | k::CONSTRUCTOR_TYPE
             | k::TYPE_LITERAL
@@ -1029,10 +1029,61 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn may_resolve_type_alias(&self, node: Node) -> bool {
+    /// `getTypeFromJSDocVariadicType`: an array where it types a rest parameter, else optional.
+    fn get_type_from_js_doc_variadic_type(&mut self, node: Node) -> TypeId {
+        let element = self.get_type_from_type_node(self.type_node(node));
+        let parent = self.parent(node);
+        let tag = self.parent(parent);
+        if self.kind(parent) == k::JS_DOC_TYPE_EXPRESSION && tag.is_some() && self.kind(tag) == k::JS_DOC_PARAMETER_TAG {
+            let host = u::host_signature_from_js_doc(self.tree(tag), tag.id);
+            let owner = self.parent(tag);
+            let callback = if owner.is_some() { self.parent(owner) } else { Node::NONE };
+            let callback = if callback.is_some() && self.kind(callback) == k::JS_DOC_CALLBACK_TAG { callback } else { Node::NONE };
+            if host != 0 || callback.is_some() {
+                let host = Node { file: node.file, id: host };
+                let parameters = if callback.is_some() {
+                    let signature = self.child(callback, F::TypeExpression);
+                    self.parameters_of(signature)
+                } else {
+                    self.parameters_of(host)
+                };
+                let Some(&last) = parameters.last() else { return self.create_array_type(element, false) };
+                // `getParameterSymbolFromJSDoc`
+                let mut symbol = self.node_symbol(tag);
+                let name = self.name(tag);
+                if symbol == 0 && host.id != 0 && self.kind(name) == k::IDENTIFIER {
+                    let text = self.text(name);
+                    let found = self.parameters_of(host).into_iter().find(|&p| {
+                        let name = self.name(p);
+                        self.kind(name) == k::IDENTIFIER && self.text(name) == text
+                    });
+                    if let Some(found) = found {
+                        symbol = self.node_symbol(found);
+                    }
+                }
+                let written = if self.kind(last) == k::JS_DOC_PARAMETER_TAG { self.tag_type_node(last) } else { self.type_node(last) };
+                let rest = self.child(last, F::DotDotDotToken).is_some() || written.is_some() && self.kind(written) == k::JS_DOC_VARIADIC_TYPE;
+                if symbol != 0 && self.node_symbol(last) == symbol && rest {
+                    return self.create_array_type(element, false);
+                }
+            }
+        }
+        let above = self.parent(parent);
+        if self.kind(parent) == k::PARAMETER && above.is_some() && self.kind(above) == k::JS_DOC_FUNCTION_TYPE {
+            return self.create_array_type(element, false);
+        }
+        self.add_optionality(element, false, true)
+    }
+
+    fn may_resolve_type_alias(&mut self, node: Node) -> bool {
         match self.kind(node) {
             k::TYPE_QUERY | k::IMPORT_TYPE => true,
-            k::TYPE_REFERENCE => !self.is_in_js_file(node) || self.unported("JSDoc alias reference"),
+            k::TYPE_REFERENCE => {
+                self.node_flags(node) & rustaco_ts_syntax::ast::flags::JSDOC != 0 || {
+                    let symbol = self.resolve_type_reference_name(node, sf::TYPE, false);
+                    self.symbol(symbol).flags & sf::TYPE_ALIAS != 0
+                }
+            }
             k::TYPE_OPERATOR => {
                 self.tree(node).node(node.id).aux != u32::from(k::UNIQUE_KEYWORD)
                     && self.may_resolve_type_alias(self.type_node(node))

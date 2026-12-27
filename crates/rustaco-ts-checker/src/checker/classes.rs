@@ -69,7 +69,7 @@ impl<'p> Checker<'p> {
         self.has_modifier(node, mf::STATIC) || self.kind(node) == k::CLASS_STATIC_BLOCK_DECLARATION
     }
 
-    fn heritage_types(&self, node: Node, token: u16) -> Option<Vec<Node>> {
+    pub(crate) fn heritage_types(&self, node: Node, token: u16) -> Option<Vec<Node>> {
         self.elements(node, F::HeritageClauses)
             .into_iter()
             .find(|&c| u32::from(self.tree(c).node(c.id).aux as u16) == u32::from(token))

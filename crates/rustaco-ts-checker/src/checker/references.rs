@@ -1565,7 +1565,7 @@ impl<'p> Checker<'p> {
         self.resolve_entity_name(name, sf::VALUE | sf::TYPE | sf::NAMESPACE | sf::ALIAS, true, false, Node::NONE)
     }
 
-    fn shorthand_value_symbol(&mut self, declaration: Node) -> SymbolId {
+    pub(crate) fn shorthand_value_symbol(&mut self, declaration: Node) -> SymbolId {
         if declaration.is_none() || self.kind(declaration) != k::SHORTHAND_PROPERTY_ASSIGNMENT {
             return 0;
         }

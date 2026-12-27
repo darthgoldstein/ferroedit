@@ -135,7 +135,7 @@ impl<'p> Checker<'p> {
                 } else {
                     let suggestion = self.suggested_property(node, containing);
                     if suggestion != 0 {
-                        let suggested = self.atoms.get(self.symbol(suggestion).name).to_vec();
+                        let suggested = self.symbol_name(suggestion);
                         info = Some(MessageChain::chain(
                             info,
                             d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
@@ -181,7 +181,7 @@ impl<'p> Checker<'p> {
         libs.iter().find(|(_, features)| features.contains(&property.as_str())).map(|&(lib, _)| lib)
     }
 
-    fn suggested_property(&mut self, node: Node, containing: TypeId) -> SymbolId {
+    pub(crate) fn suggested_property(&mut self, node: Node, containing: TypeId) -> SymbolId {
         let mut properties = self.get_properties_of_type(containing).to_vec();
         let parent = self.parent(node);
         if self.kind(parent) == rustaco_ts_syntax::kind::PROPERTY_ACCESS_EXPRESSION {

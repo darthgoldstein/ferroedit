@@ -385,6 +385,24 @@ const FEATURES = {
       }));
     },
   },
+  // The quick fixes of every type error and suggestion, of the fixes the port has.
+  codefixes: {
+    cases: () => process.env.WIDE ? corpus() : [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')(), ...require('./ts-check-fixes.cjs')()],
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      return JSON.stringify(c.files.map(([name]) => {
+        if (!program.getSourceFile(name)) return [];
+        const list = [...s.getSemanticDiagnostics(name), ...s.getSuggestionDiagnostics(name)];
+        return list.map((d) => {
+          const fixes = s.getCodeFixesAtPosition(name, d.start, d.start + d.length, [d.code], { tabSize: 4, indentSize: 4 }, {});
+          for (const f of fixes) if (!PORTED_FIXES.has(f.fixName)) unported.set(f.fixName, (unported.get(f.fixName) ?? 0) + 1);
+          return `${d.start}:${d.length}:${d.code}` + fixes.filter((f) => PORTED_FIXES.has(f.fixName))
+            .map((f) => ` [${f.fixName}|${f.description}${f.changes.map((x) => `|${x.fileName}${x.textChanges.map((t) => `;${t.span.start}+${t.span.length}=${t.newText}`).join('')}`).join('')}]`).join('');
+        });
+      }));
+    },
+  },
   files: {
     expected: (ts, c) => service(ts, c).getProgram().getSourceFiles().map((f) => f.fileName).join(' '),
   },
@@ -399,6 +417,12 @@ const FEATURES = {
     },
   },
 };
+
+// The quick fixes the port answers, and how often the pinned compiler offers one it does not.
+const PORTED_FIXES = new Set(['addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
+  'forgottenThisPropertyAccess', 'unusedIdentifier', 'fixUnreachableCode', 'fixUnusedLabel', 'fixMissingCallParentheses', 'spelling',
+  'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet']);
+const unported = new Map();
 
 // Wider sources, checked only when asked for by name: each gap in the port shows as a crash.
 function corpus() {
@@ -492,7 +516,7 @@ async function main() {
       for (const [c, e, g] of bad.slice(0, SHOW)) {
         console.log(`--- ${name} ${c.name}`);
         for (const [file, source] of c.files) console.log(`// ${file}\n${source.length > 600 ? `${source.slice(0, 600)}…` : source}`);
-        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions', 'references', 'rename', 'highlights', 'inlayhints'].includes(name) && g.startsWith('[')) {
+        if (['locations', 'quickinfo', 'definition', 'signaturehelp', 'completions', 'references', 'rename', 'highlights', 'inlayhints', 'codefixes'].includes(name) && g.startsWith('[')) {
           // Each place that differs, with what both sides say about it.
           const [left, right] = [JSON.parse(e), JSON.parse(g)];
           let shown = 0;
@@ -518,6 +542,7 @@ async function main() {
       }
       for (const [crash, count] of [...crashes].sort((a, b) => b[1] - a[1]).slice(0, SHOW)) console.log(`${count}× ${crash}`);
       console.log(`${name}: ${run.length - bad.length}/${run.length} match${skipped ? `, ${skipped} skipped` : ''}`);
+      if (name === 'codefixes' && unported.size) console.log(`fixes not ported, and how often offered: ${[...unported].sort((a, b) => b[1] - a[1]).map(([f, n]) => `${f} ${n}`).join(', ')}`);
       failed += bad.length;
     }
   } finally {

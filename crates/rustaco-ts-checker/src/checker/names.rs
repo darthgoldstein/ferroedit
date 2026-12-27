@@ -23,7 +23,7 @@ fn is_primitive_type_name(name: &str) -> bool {
 
 impl<'p> Checker<'p> {
     /// `resolveName` as the suggestion for a name that was not found.
-    fn resolve_name_for_symbol_suggestion(&mut self, location: Node, name: Atom, meaning: u32) -> SymbolId {
+    pub(crate) fn resolve_name_for_symbol_suggestion(&mut self, location: Node, name: Atom, meaning: u32) -> SymbolId {
         let save = self.suggesting;
         self.suggesting = true;
         let result = self.resolve_name(location, name, meaning, None, false, false);
@@ -56,8 +56,7 @@ impl<'p> Checker<'p> {
         let mut search = SpellingSearch::new(name);
         let mut best = 0;
         for &candidate in symbols {
-            let symbol_name = self.symbol(candidate).name;
-            let text = self.atoms.get(symbol_name).to_vec();
+            let text = self.symbol_name(candidate);
             if text.first() == Some(&u16::from(b'"')) {
                 continue;
             }

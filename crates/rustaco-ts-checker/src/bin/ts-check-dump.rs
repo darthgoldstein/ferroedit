@@ -145,6 +145,44 @@ fn diagnostics(program: &Program, roots: &[String], suggestions: bool) -> String
     out
 }
 
+/// The quick fixes of each diagnostic of each root file.
+fn code_fixes(program: &Program, roots: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        if let Some(file) = program.file_index(root) {
+            let mut checker = Checker::new(program);
+            let mut list = checker.semantic_diagnostics(file);
+            list.extend(checker.suggestion_diagnostics_of(file));
+            for (j, d) in list.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let mut line = format!("{}:{}:{}", d.start, d.length, d.message.code).encode_utf16().collect::<Vec<u16>>();
+                for fix in checker.code_fixes(file, d.start, d.start + d.length, &[d.message.code]) {
+                    line.extend(format!(" [{}|", fix.fix_name).encode_utf16());
+                    line.extend(&fix.description);
+                    for f in &fix.changes {
+                        line.extend(format!("|{}", f.file_name).encode_utf16());
+                        for c in &f.changes {
+                            line.extend(format!(";{}+{}=", c.start, c.length).encode_utf16());
+                            line.extend(&c.new_text);
+                        }
+                    }
+                    line.push(u16::from(b']'));
+                }
+                json_string(&line, &mut out);
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
 fn locations(program: &Program, roots: &[String]) -> String {
     let mut out = String::from("[");
     for (i, root) in roots.iter().enumerate() {
@@ -619,6 +657,7 @@ fn main() {
             "globals" => globals(&Checker::new(&program)),
             "diagnostics" => diagnostics(&program, &root_names, false),
             "suggestions" => diagnostics(&program, &root_names, true),
+            "codefixes" => code_fixes(&program, &root_names),
             "locations" => locations(&program, &root_names),
             "quickinfo" => quick_info(&program, &root_names),
             "definition" => definition(&program, &root_names),

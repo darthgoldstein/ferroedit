@@ -1,0 +1,1467 @@
+//! `getCodeFixesAtPosition`: the quick fixes of TypeScript's `services/codefixes`, and the parts
+//! of its `textChanges` tracker they use. Fixes not ported answer nothing.
+
+use rustaco_ts_services::cst::Cst;
+use rustaco_ts_syntax::ast::Tree;
+use rustaco_ts_syntax::ast::flags as node_flags;
+use rustaco_ts_syntax::chars::{self, is_line_break, skip_trivia_ex};
+use rustaco_ts_syntax::diagnostic::Message;
+use rustaco_ts_syntax::diagnostics as d;
+use rustaco_ts_syntax::kind as k;
+use rustaco_ts_syntax::schema::F;
+use rustaco_ts_syntax::utilities as u;
+
+use super::data::*;
+use super::Checker;
+use crate::diagnostics::{flatten, MessageChain};
+use crate::generated::flags::symbol_flags as sf;
+
+/// A `TextChange`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextChange {
+    pub start: u32,
+    pub length: u32,
+    pub new_text: Vec<u16>,
+}
+
+/// A `FileTextChanges`.
+#[derive(Debug, Clone)]
+pub struct FileTextChanges {
+    pub file_name: String,
+    pub changes: Vec<TextChange>,
+}
+
+/// A `CodeFixAction`, as far as Monaco reads it.
+#[derive(Debug, Clone)]
+pub struct CodeFix {
+    pub fix_name: &'static str,
+    pub description: Vec<u16>,
+    pub changes: Vec<FileTextChanges>,
+}
+
+/// What `ChangeTracker` collects: ranges to replace and declarations to delete.
+#[derive(Default)]
+struct Tracker {
+    changes: Vec<(u32, u32, u32, Vec<u16>)>,
+    deleted: Vec<Deleted>,
+}
+
+#[derive(Clone, Copy)]
+enum Deleted {
+    Node(Node),
+    TypeParameters(Node),
+}
+
+/// A token of the file, with the written node it is or is part of.
+#[derive(Clone, Copy)]
+struct Token {
+    /// The token itself when it is a written node, else the node it is part of.
+    node: Node,
+    written: bool,
+    kind: u16,
+    start: u32,
+    end: u32,
+}
+
+/// One file as the fixes read it.
+struct Fixes<'a> {
+    file: u32,
+    text: &'a [u16],
+    tree: Tree,
+    written: usize,
+}
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn description(message: Message, args: &[&[u16]]) -> Vec<u16> {
+    flatten(&MessageChain::new(message, args))
+}
+
+impl<'p> Checker<'p> {
+    /// `getCodeFixesAtPosition` for the diagnostics with `codes` from `start` to `end`.
+    pub fn code_fixes(&mut self, file: usize, start: u32, end: u32, codes: &[u32]) -> Vec<CodeFix> {
+        self.semantic_diagnostics(file);
+        let source = &self.program.files[file];
+        let mut fixes = Fixes { file: file as u32, text: &source.text, tree: (*source.tree).clone(), written: source.tree.nodes.len() };
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        for &code in codes {
+            if seen.contains(&code) {
+                continue;
+            }
+            seen.push(code);
+            self.fixes_for(&mut fixes, code, start, end - start, &mut out);
+        }
+        out
+    }
+
+    /// The registered fixes of a diagnostic code, in the order TypeScript registers them.
+    fn fixes_for(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        let is = |messages: &[Message]| messages.iter().any(|m| m.code == code);
+        if is(&[d::Cannot_find_name_0, d::No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer]) {
+            self.fix_add_missing_const(fixes, start, out);
+        }
+        if is(&[d::This_condition_will_always_return_0]) {
+            self.fix_nan_equality(fixes, start, length, out);
+        }
+        if is(&[d::Cannot_extend_an_interface_0_Did_you_mean_implements]) {
+            self.fix_extends_interface(fixes, start, out);
+        }
+        if is(&[d::Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern]) {
+            self.fix_property_assignment(fixes, start, out);
+        }
+        if is(&[
+            d::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
+            d::Private_identifiers_are_only_allowed_in_class_bodies_and_may_only_be_used_as_part_of_a_class_member_declaration_property_access_or_on_the_left_hand_side_of_an_in_expression,
+            d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
+        ]) {
+            self.fix_forgotten_this(fixes, code, start, out);
+        }
+        if is(&[
+            d::_0_is_declared_but_its_value_is_never_read,
+            d::_0_is_declared_but_never_used,
+            d::Property_0_is_declared_but_its_value_is_never_read,
+            d::All_imports_in_import_declaration_are_unused,
+            d::All_destructured_elements_are_unused,
+            d::All_variables_are_unused,
+            d::All_type_parameters_are_unused,
+        ]) {
+            self.fix_unused_identifier(fixes, code, start, out);
+        }
+        if is(&[d::Unreachable_code_detected]) {
+            self.fix_unreachable_code(fixes, start, length, out);
+        }
+        if is(&[d::Unused_label]) {
+            self.fix_unused_label(fixes, start, out);
+        }
+        if is(&[d::This_condition_will_always_return_true_since_this_function_is_always_defined_Did_you_mean_to_call_it_instead]) {
+            self.fix_missing_call_parentheses(fixes, start, out);
+        }
+        if is(&[
+            d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
+            d::Property_0_may_not_exist_on_type_1_Did_you_mean_2,
+            d::Cannot_find_name_0_Did_you_mean_1,
+            d::Could_not_find_name_0_Did_you_mean_1,
+            d::Cannot_find_namespace_0_Did_you_mean_1,
+            d::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
+            d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
+            d::_0_has_no_exported_member_named_1_Did_you_mean_2,
+            d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1,
+            d::No_overload_matches_this_call,
+            d::Type_0_is_not_assignable_to_type_1,
+        ]) {
+            self.fix_spelling(fixes, code, start, out);
+        }
+        if is(&[d::Numeric_literals_with_absolute_values_equal_to_2_53_or_greater_are_too_large_to_be_represented_accurately_as_integers]) {
+            self.fix_bigint_literal(fixes, start, out);
+        }
+        if is(&[d::This_expression_is_not_callable_because_it_is_a_get_accessor_Did_you_mean_to_use_it_without]) {
+            self.fix_accidental_call_parentheses(fixes, start, out);
+        }
+        if is(&[d::await_has_no_effect_on_the_type_of_this_expression]) {
+            self.fix_unnecessary_await(fixes, start, out);
+        }
+        if is(&[d::Cannot_assign_to_0_because_it_is_a_constant]) {
+            self.fix_const_to_let(fixes, start, out);
+        }
+    }
+
+    // ---- textChanges -------------------------------------------------------------------------
+
+    fn token_for(&self, fixes: &mut Fixes, position: u32) -> Token {
+        let written = fixes.written;
+        let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+        let mut id = cst.token_at(position as usize);
+        let (kind, start, end) = (cst.kind(id), cst.start(id) as u32, cst.end(id) as u32);
+        let real = (id as usize) < written;
+        while id as usize >= written {
+            id = cst.parent(id);
+        }
+        Token { node: Node { file: fixes.file, id }, written: real, kind, start, end }
+    }
+
+    /// The node a token is a child of.
+    fn token_parent(&self, token: Token) -> Node {
+        if token.written {
+            self.parent(token.node)
+        } else {
+            token.node
+        }
+    }
+
+    fn fix_start(&self, n: Node) -> u32 {
+        u::token_pos_of_node(self.tree(n), self.source(n), n.id) as u32
+    }
+
+    fn line_start_position(text: &[u16], position: usize) -> usize {
+        let mut at = position;
+        while at > 0 && !is_line_break(i32::from(text[at - 1])) {
+            at -= 1;
+        }
+        at
+    }
+
+    fn line_of(text: &[u16], position: usize) -> usize {
+        let mut line = 0;
+        let mut i = 0;
+        while i < position && i < text.len() {
+            let c = text[i];
+            if is_line_break(i32::from(c)) && !(c == 13 && text.get(i + 1) == Some(&10)) {
+                line += 1;
+            }
+            i += 1;
+        }
+        line
+    }
+
+    fn line_start(text: &[u16], line: usize) -> usize {
+        let mut current = 0;
+        let mut i = 0;
+        while current < line && i < text.len() {
+            let c = text[i];
+            i += 1;
+            if is_line_break(i32::from(c)) && !(c == 13 && text.get(i) == Some(&10)) {
+                current += 1;
+            }
+        }
+        i
+    }
+
+    /// `getAdjustedStartPosition` with `leadingTriviaOption`: 0 excludes, 1 takes all, 2 starts at
+    /// the line of the JSDoc, 3 at the start of the line.
+    fn adjusted_start(&self, n: Node, leading: u8) -> u32 {
+        let text = self.source(n);
+        let start = self.fix_start(n) as usize;
+        if leading == 0 {
+            return start as u32;
+        }
+        if leading == 3 {
+            let line = Self::line_start_position(text, start);
+            return if line >= self.pos(n) as usize && line < self.end(n) as usize { line as u32 } else { start as u32 };
+        }
+        let full = self.pos(n) as usize;
+        if leading == 2 {
+            if let Some(first) = self.js_doc_ranges(n).first() {
+                return Self::line_start_position(text, *first) as u32;
+            }
+        }
+        if full == start {
+            return start as u32;
+        }
+        let full_line = Self::line_start_position(text, full);
+        let start_line = Self::line_start_position(text, start);
+        if start_line == full_line {
+            return if leading == 1 { full as u32 } else { start as u32 };
+        }
+        let next = Self::line_start(text, Self::line_of(text, full_line) + usize::from(full > 0));
+        let mut adjusted = next;
+        while adjusted < text.len() && (chars::is_white_space_single_line(i32::from(text[adjusted])) || is_line_break(i32::from(text[adjusted]))) {
+            adjusted += 1;
+        }
+        Self::line_start_position(text, adjusted) as u32
+    }
+
+    /// Where the JSDoc comments before a node start.
+    fn js_doc_ranges(&self, n: Node) -> Vec<usize> {
+        let text = self.source(n);
+        let pos = self.pos(n) as usize;
+        let mut ranges = chars::trailing_comment_ranges(text, pos);
+        ranges.extend(chars::leading_comment_ranges(text, pos));
+        ranges
+            .iter()
+            .filter(|r| {
+                let at = r.pos as usize;
+                text.get(at + 1) == Some(&u16::from(b'*')) && text.get(at + 2) == Some(&u16::from(b'*')) && text.get(at + 3) != Some(&u16::from(b'/'))
+            })
+            .map(|r| r.pos as usize)
+            .collect()
+    }
+
+    /// `getAdjustedEndPosition`: `exclude` keeps the node's end, else the rest of its line goes.
+    fn adjusted_end(&self, n: Node, exclude: bool) -> u32 {
+        let text = self.source(n);
+        let end = self.end(n) as usize;
+        if exclude {
+            return end as u32;
+        }
+        let new_end = skip_trivia_ex(text, end, true, false, false);
+        if new_end != end && new_end > 0 && is_line_break(i32::from(text[new_end - 1])) {
+            new_end as u32
+        } else {
+            end as u32
+        }
+    }
+
+    fn start_in_list(&self, n: Node) -> u32 {
+        let text = self.source(n);
+        skip_trivia_ex(text, self.adjusted_start(n, 1) as usize, false, true, false) as u32
+    }
+
+    /// The elements of the list that holds a node, without the commas.
+    fn containing_list_of(&self, fixes: &mut Fixes, n: Node) -> Vec<Node> {
+        let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+        let Some(list) = cst.containing_list(n.id) else { return vec![n] };
+        let children = cst.children(list);
+        let written = fixes.written;
+        children
+            .iter()
+            // Tokens, such as the commas, are not elements.
+            .filter(|&&c| (c as usize) < written && cst.kind(c) != k::COMMA_TOKEN)
+            .map(|&c| Node { file: n.file, id: c })
+            .collect()
+    }
+
+    fn delete_range(&self, tracker: &mut Tracker, file: u32, pos: u32, end: u32) {
+        tracker.changes.push((file, pos, end, Vec::new()));
+    }
+
+    fn delete_node(&self, tracker: &mut Tracker, n: Node, leading: u8, exclude_trailing: bool) {
+        let (pos, end) = (self.adjusted_start(n, leading), self.adjusted_end(n, exclude_trailing));
+        self.delete_range(tracker, n.file, pos, end);
+    }
+
+    fn replace(&self, tracker: &mut Tracker, n: Node, text: Vec<u16>) {
+        tracker.changes.push((n.file, self.fix_start(n), self.end(n), text));
+    }
+
+    fn delete_node_in_list(&self, fixes: &mut Fixes, tracker: &mut Tracker, in_lists: &mut Vec<Node>, n: Node) {
+        let list = self.containing_list_of(fixes, n);
+        let Some(index) = list.iter().position(|&c| c == n) else { return };
+        if list.len() == 1 {
+            self.delete_node(tracker, n, 1, false);
+            return;
+        }
+        in_lists.push(n);
+        let pos = self.start_in_list(n);
+        let end = if index == list.len() - 1 {
+            self.adjusted_end(n, false)
+        } else {
+            self.end_in_list(fixes, n, index.checked_sub(1).map(|i| list[i]), list[index + 1])
+        };
+        self.delete_range(tracker, n.file, pos, end);
+    }
+
+    fn end_in_list(&self, fixes: &mut Fixes, n: Node, previous: Option<Node>, next: Node) -> u32 {
+        let text = self.source(n);
+        let end = self.start_in_list(next);
+        let Some(previous) = previous else { return end };
+        if Self::line_of(text, self.adjusted_end(n, false) as usize) == Self::line_of(text, end as usize) {
+            return end;
+        }
+        let comma = |fixes: &mut Fixes, before: u32| {
+            let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+            let token = cst.preceding_token(before as usize, None, false)?;
+            (cst.kind(token) == k::COMMA_TOKEN).then(|| (cst.start(token), cst.end(token)))
+        };
+        if let Some((token_start, token_end)) = comma(fixes, self.fix_start(next)) {
+            if let Some((previous_start, _)) = comma(fixes, self.fix_start(n)) {
+                let _ = previous;
+                let at = skip_trivia_ex(text, token_end, true, true, false);
+                if Self::line_of(text, previous_start) == Self::line_of(text, token_start) {
+                    return if at > 0 && is_line_break(i32::from(text[at - 1])) { at as u32 - 1 } else { at as u32 };
+                }
+                if text.get(at).is_some_and(|&c| is_line_break(i32::from(c))) {
+                    return at as u32;
+                }
+            }
+        }
+        end
+    }
+
+    /// `finishDeleteDeclarations` and `getTextChangesFromChanges`.
+    fn finish(&mut self, fixes: &mut Fixes, mut tracker: Tracker) -> Vec<FileTextChanges> {
+        let deleted = std::mem::take(&mut tracker.deleted);
+        let mut in_lists: Vec<Node> = Vec::new();
+        for &item in &deleted {
+            let (node, parameters) = match item {
+                Deleted::Node(n) => (n, false),
+                Deleted::TypeParameters(n) => (n, true),
+            };
+            let inside = deleted.iter().any(|other| match *other {
+                Deleted::Node(o) => o.file == node.file && o != node && self.pos(o) <= self.pos(node) && self.end(o) >= self.end(node),
+                Deleted::TypeParameters(_) => false,
+            });
+            if inside {
+                continue;
+            }
+            if parameters {
+                let list = self.elements(node, F::TypeParameters);
+                let (Some(&first), Some(&last)) = (list.first(), list.last()) else { continue };
+                let text = self.source(node);
+                let pos = self.pos(first) - 1;
+                // The list's end is past a trailing comma.
+                let mut after = chars::skip_trivia(text, self.end(last) as usize);
+                if text.get(after) == Some(&u16::from(b',')) {
+                    after = chars::skip_trivia(text, after + 1);
+                }
+                let end = (after + 1).min(text.len()) as u32;
+                self.delete_range(&mut tracker, node.file, pos, end);
+            } else {
+                self.delete_declaration(fixes, &mut tracker, &mut in_lists, node);
+            }
+        }
+        for &node in &in_lists {
+            let list = self.containing_list_of(fixes, node);
+            if list.last() != Some(&node) {
+                continue;
+            }
+            let kept = (0..list.len().saturating_sub(1)).rev().find(|&i| !in_lists.contains(&list[i]));
+            if let Some(i) = kept {
+                let end = self.start_in_list(list[i + 1]);
+                self.delete_range(&mut tracker, node.file, self.end(list[i]), end);
+            }
+        }
+        let mut files: Vec<u32> = Vec::new();
+        for change in &tracker.changes {
+            if !files.contains(&change.0) {
+                files.push(change.0);
+            }
+        }
+        let mut out = Vec::new();
+        for file in files {
+            let mut changes: Vec<&(u32, u32, u32, Vec<u16>)> = tracker.changes.iter().filter(|c| c.0 == file).collect();
+            changes.sort_by_key(|c| (c.1, c.2));
+            let text = &self.program.files[file as usize].text;
+            let changes: Vec<TextChange> = changes
+                .into_iter()
+                .filter(|c| !((c.2 - c.1) as usize == c.3.len() && text[c.1 as usize..].starts_with(&c.3)))
+                .map(|c| TextChange { start: c.1, length: c.2 - c.1, new_text: c.3.clone() })
+                .collect();
+            if !changes.is_empty() {
+                out.push(FileTextChanges { file_name: self.program.files[file as usize].file_name.clone(), changes });
+            }
+        }
+        out
+    }
+
+    /// `deleteDeclaration`
+    fn delete_declaration(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, in_lists: &mut Vec<Node>, node: Node) {
+        let parent = self.parent(node);
+        match self.kind(node) {
+            k::PARAMETER => {
+                if self.kind(parent) == k::ARROW_FUNCTION
+                    && self.parameters_of(parent).len() == 1
+                    && self.source(parent).get(chars::skip_trivia(self.source(parent), self.pos(node).saturating_sub(1) as usize))
+                        != Some(&u16::from(b'('))
+                {
+                    self.replace(tracker, node, units("()"));
+                } else {
+                    self.delete_node_in_list(fixes, tracker, in_lists, node);
+                }
+            }
+            k::IMPORT_DECLARATION | k::IMPORT_EQUALS_DECLARATION => {
+                let first_import = self
+                    .elements(self.source_file_node(node.file), F::Statements)
+                    .into_iter()
+                    .find(|&s| matches!(self.kind(s), k::IMPORT_DECLARATION | k::IMPORT_EQUALS_DECLARATION));
+                let leading = if first_import == Some(node) { 0 } else if !self.js_doc_ranges(node).is_empty() { 2 } else { 3 };
+                self.delete_node(tracker, node, leading, false);
+            }
+            k::BINDING_ELEMENT => {
+                let keep_comma = self.kind(parent) == k::ARRAY_BINDING_PATTERN
+                    && self.elements(parent, F::Elements).last() != Some(&node);
+                if keep_comma {
+                    self.delete_node(tracker, node, 1, false);
+                } else {
+                    self.delete_node_in_list(fixes, tracker, in_lists, node);
+                }
+            }
+            k::VARIABLE_DECLARATION => self.delete_variable_declaration(fixes, tracker, in_lists, node),
+            k::TYPE_PARAMETER => self.delete_node_in_list(fixes, tracker, in_lists, node),
+            k::IMPORT_SPECIFIER => {
+                if self.elements(parent, F::Elements).len() == 1 {
+                    self.delete_import_binding(fixes, tracker, parent);
+                } else {
+                    self.delete_node_in_list(fixes, tracker, in_lists, node);
+                }
+            }
+            k::NAMESPACE_IMPORT => self.delete_import_binding(fixes, tracker, node),
+            k::SEMICOLON_TOKEN => self.delete_node(tracker, node, 1, true),
+            k::FUNCTION_DECLARATION | k::CLASS_DECLARATION => {
+                let leading = if !self.js_doc_ranges(node).is_empty() { 2 } else { 3 };
+                self.delete_node(tracker, node, leading, false);
+            }
+            _ => {
+                if self.kind(parent) == k::IMPORT_CLAUSE && self.name(parent) == node {
+                    self.delete_default_import(fixes, tracker, parent);
+                } else if self.kind(parent) == k::CALL_EXPRESSION && self.elements(parent, F::Arguments).contains(&node) {
+                    self.delete_node_in_list(fixes, tracker, in_lists, node);
+                } else {
+                    self.delete_node(tracker, node, 1, false);
+                }
+            }
+        }
+    }
+
+    fn delete_default_import(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, clause: Node) {
+        if self.child(clause, F::NamedBindings).is_none() {
+            self.delete_node(tracker, self.parent(clause), 1, false);
+            return;
+        }
+        let name = self.name(clause);
+        let next = self.token_for(fixes, self.end(name));
+        if next.kind == k::COMMA_TOKEN {
+            let end = skip_trivia_ex(self.source(clause), next.end as usize, false, true, false) as u32;
+            self.delete_range(tracker, clause.file, self.fix_start(name), end);
+        } else {
+            self.delete_node(tracker, name, 1, false);
+        }
+    }
+
+    fn delete_import_binding(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, bindings: Node) {
+        let clause = self.parent(bindings);
+        if self.name(clause).is_some() {
+            let previous = self.token_for(fixes, self.pos(bindings) - 1);
+            self.delete_range(tracker, bindings.file, previous.start, self.end(bindings));
+        } else {
+            let declaration = self.find_ancestor(bindings, |c, n| c.kind(n) == k::IMPORT_DECLARATION);
+            self.delete_node(tracker, declaration, 1, false);
+        }
+    }
+
+    fn delete_variable_declaration(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, in_lists: &mut Vec<Node>, node: Node) {
+        let parent = self.parent(node);
+        if self.kind(parent) == k::CATCH_CLAUSE {
+            let text = self.source(node);
+            let open = chars::skip_trivia(text, self.pos(parent) as usize + "catch".len());
+            let open = if text.get(open) == Some(&u16::from(b'(')) { open } else { chars::skip_trivia(text, self.fix_start(parent) as usize + 5) };
+            let close = chars::skip_trivia(text, self.end(node) as usize);
+            let end = {
+                let after = skip_trivia_ex(text, close + 1, true, false, false);
+                if after != close + 1 && after > 0 && is_line_break(i32::from(text[after - 1])) { after } else { close + 1 }
+            };
+            self.delete_range(tracker, node.file, open as u32, end as u32);
+            return;
+        }
+        if self.elements(parent, F::Declarations).len() != 1 {
+            self.delete_node_in_list(fixes, tracker, in_lists, node);
+            return;
+        }
+        let outer = self.parent(parent);
+        match self.kind(outer) {
+            k::FOR_OF_STATEMENT | k::FOR_IN_STATEMENT => self.replace(tracker, node, units("{}")),
+            k::FOR_STATEMENT => self.delete_node(tracker, parent, 1, false),
+            k::VARIABLE_STATEMENT => {
+                let leading = if !self.js_doc_ranges(outer).is_empty() { 2 } else { 3 };
+                self.delete_node(tracker, outer, leading, false);
+            }
+            _ => {}
+        }
+    }
+
+    fn fix(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
+        let changes = self.finish(fixes, tracker);
+        out.push(CodeFix { fix_name, description, changes });
+    }
+
+    /// `fix`, only when it changes something.
+    fn fix_if_changed(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
+        let changes = self.finish(fixes, tracker);
+        if !changes.is_empty() {
+            out.push(CodeFix { fix_name, description, changes });
+        }
+    }
+
+    fn node_text(&self, n: Node) -> Vec<u16> {
+        self.source(n)[self.fix_start(n) as usize..self.end(n) as usize].to_vec()
+    }
+
+    // ---- the fixes ---------------------------------------------------------------------------
+
+    fn fix_add_missing_const(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let node = token.node;
+        let parent = self.token_parent(token);
+        let destructuring = |c: &Self, n: Node| {
+            matches!(c.kind(n), k::IDENTIFIER | k::ARRAY_LITERAL_EXPRESSION | k::OBJECT_LITERAL_EXPRESSION | k::PROPERTY_ASSIGNMENT | k::SHORTHAND_PROPERTY_ASSIGNMENT)
+        };
+        let mut current = node;
+        let mut target = Node::NONE;
+        while current.is_some() {
+            let above = self.parent(current);
+            if above.is_some() && matches!(self.kind(above), k::FOR_IN_STATEMENT | k::FOR_OF_STATEMENT) {
+                if self.initializer(above) == current {
+                    target = current;
+                }
+                break;
+            }
+            if !destructuring(self, current) {
+                break;
+            }
+            current = above;
+        }
+        if target.is_none() && self.kind(parent) == k::BINARY_EXPRESSION && self.operator(parent) == k::EQUALS_TOKEN {
+            if self.kind(self.parent(parent)) == k::EXPRESSION_STATEMENT {
+                target = node;
+            }
+        }
+        if target.is_none() && self.kind(parent) == k::ARRAY_LITERAL_EXPRESSION {
+            let every = self.elements(parent, F::Elements).into_iter().all(|e| {
+                let identifier = if self.kind(e) == k::IDENTIFIER {
+                    e
+                } else if self.kind(e) == k::BINARY_EXPRESSION && self.operator(e) == k::EQUALS_TOKEN {
+                    self.child(e, F::Left)
+                } else {
+                    Node::NONE
+                };
+                identifier.is_some() && self.kind(identifier) == k::IDENTIFIER && self.get_symbol_at_location(identifier) == 0
+            });
+            if !every {
+                return;
+            }
+            target = parent;
+        }
+        if target.is_none() {
+            let mut current = node;
+            while current.is_some() {
+                let above = self.parent(current);
+                if above.is_some() && self.kind(above) == k::EXPRESSION_STATEMENT {
+                    if !self.could_be_declaration(current) {
+                        return;
+                    }
+                    target = current;
+                    break;
+                }
+                if !matches!(self.kind(current), k::IDENTIFIER | k::BINARY_EXPRESSION | k::COMMA_TOKEN) {
+                    break;
+                }
+                current = above;
+            }
+        }
+        if target.is_none() {
+            return;
+        }
+        let mut tracker = Tracker::default();
+        let at = self.fix_start(target);
+        tracker.changes.push((target.file, at, at, units("const ")));
+        self.fix_if_changed(fixes, tracker, "addMissingConst", description(d::Add_const_to_unresolved_variable, &[]), out);
+    }
+
+    fn could_be_declaration(&mut self, expression: Node) -> bool {
+        if self.kind(expression) != k::BINARY_EXPRESSION {
+            return false;
+        }
+        let (left, right) = (self.child(expression, F::Left), self.child(expression, F::Right));
+        if self.operator(expression) == k::COMMA_TOKEN {
+            return self.could_be_declaration(left) && self.could_be_declaration(right);
+        }
+        self.operator(expression) == k::EQUALS_TOKEN && self.kind(left) == k::IDENTIFIER && self.get_symbol_at_location(left) == 0
+    }
+
+    fn fix_nan_equality(&mut self, fixes: &mut Fixes<'p>, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        let file = fixes.file as usize;
+        let found = self.semantic_diagnostics(file).into_iter().find(|x| x.start == start && x.length == length);
+        let Some(diagnostic) = found else { return };
+        let Some(related) = diagnostic.related.iter().find(|r| r.message.code == d::Did_you_mean_0.code) else { return };
+        if related.file != Some(file) {
+            return;
+        }
+        let token = self.token_for(fixes, related.start);
+        let mut node = token.node;
+        while node.is_some() && !(self.fix_start(node) == related.start && self.end(node) == related.start + related.length) {
+            node = self.parent(node);
+        }
+        if node.is_none() {
+            return;
+        }
+        let expression = self.parent(node);
+        if self.kind(expression) != k::BINARY_EXPRESSION {
+            return;
+        }
+        let message = flatten(&related.message);
+        let quote = u16::from(b'\'');
+        let (Some(open), Some(close)) = (message.iter().position(|&c| c == quote), message.iter().rposition(|&c| c == quote)) else { return };
+        let suggestion = message[open + 1..close].to_vec();
+        let operator = self.operator(expression);
+        let mut replaced = Vec::new();
+        if matches!(operator, k::EXCLAMATION_EQUALS_EQUALS_TOKEN | k::EXCLAMATION_EQUALS_TOKEN) {
+            replaced.push(u16::from(b'!'));
+        }
+        replaced.extend(units("Number.isNaN("));
+        replaced.extend(self.node_text(node));
+        replaced.push(u16::from(b')'));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, expression, replaced);
+        self.fix(fixes, tracker, "fixNaNEquality", description(d::Use_0, &[&suggestion]), out);
+    }
+
+    fn fix_extends_interface(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let mut class = token.node;
+        while class.is_some() && !self.is_class_like(class) {
+            class = self.parent(class);
+        }
+        if class.is_none() {
+            return;
+        }
+        let clauses = self.elements(class, F::HeritageClauses);
+        let Some(&first) = clauses.first() else { return };
+        let keyword = self.fix_start(first);
+        let text = self.source(first);
+        if !text[keyword as usize..].starts_with(&units("extends")) {
+            return;
+        }
+        let mut tracker = Tracker::default();
+        tracker.changes.push((first.file, keyword, keyword + 7, units("implements")));
+        if clauses.len() == 2 {
+            let second = clauses[1];
+            let implements = self.fix_start(second);
+            if text[implements as usize..].starts_with(&units("implements")) {
+                let full = self.pos(second);
+                tracker.changes.push((first.file, full, full, units(",")));
+                let mut end = implements as usize + 10;
+                while end < text.len() && chars::is_white_space_single_line(i32::from(text[end])) {
+                    end += 1;
+                }
+                tracker.changes.push((first.file, implements, end as u32, Vec::new()));
+            }
+        }
+        let changes_of = description(d::Change_extends_to_implements, &[]);
+        self.fix(fixes, tracker, "extendsInterfaceBecomesImplements", changes_of, out);
+    }
+
+    fn fix_property_assignment(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let node = self.token_parent(token);
+        if self.kind(node) != k::SHORTHAND_PROPERTY_ASSIGNMENT {
+            return;
+        }
+        let (name, value) = (self.name(node), self.child(node, F::ObjectAssignmentInitializer));
+        if value.is_none() {
+            return;
+        }
+        let mut replaced = self.node_text(name);
+        replaced.extend(units(": "));
+        replaced.extend(self.node_text(value));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, node, replaced);
+        self.fix(fixes, tracker, "fixPropertyAssignment", description(d::Change_0_to_1, &[&units("="), &units(":")]), out);
+    }
+
+    fn fix_forgotten_this(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written || !matches!(token.kind, k::IDENTIFIER | k::PRIVATE_IDENTIFIER) {
+            return;
+        }
+        let node = token.node;
+        let class_name = if code == d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0.code {
+            let mut class = node;
+            while class.is_some() && !self.is_class_like(class) {
+                class = self.parent(class);
+            }
+            if class.is_none() || self.name(class).is_none() {
+                return;
+            }
+            Some(self.node_text(self.name(class)))
+        } else {
+            None
+        };
+        let qualifier = class_name.unwrap_or_else(|| units("this"));
+        let mut replaced = qualifier.clone();
+        replaced.push(u16::from(b'.'));
+        replaced.extend(self.node_text(node));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, node, replaced);
+        self.fix(fixes, tracker, "forgottenThisPropertyAccess", description(d::Add_0_to_unresolved_variable, &[&qualifier]), out);
+    }
+
+    fn fix_unreachable_code(&mut self, fixes: &mut Fixes<'p>, start: u32, length: u32, out: &mut Vec<CodeFix>) {
+        if self.has_parse_diagnostics(fixes.file) {
+            return;
+        }
+        let token = self.token_for(fixes, start);
+        let mut statement = token.node;
+        while statement.is_some() && !u::is_statement(self.tree(statement), statement.id) {
+            statement = self.parent(statement);
+        }
+        if statement.is_none() || self.fix_start(statement) != token.start {
+            return;
+        }
+        let parent = self.parent(statement);
+        let block = self.kind(parent) == k::BLOCK;
+        let container = self.parent(if block { parent } else { statement });
+        let mut tracker = Tracker::default();
+        let mut done = false;
+        if !block || self.elements(parent, F::Statements).first() == Some(&statement) {
+            match self.kind(container) {
+                k::IF_STATEMENT if self.child(container, F::ElseStatement).is_some() => {
+                    if !block {
+                        self.replace(&mut tracker, statement, units("{ }"));
+                        done = true;
+                    }
+                }
+                k::IF_STATEMENT | k::WHILE_STATEMENT | k::FOR_STATEMENT => {
+                    tracker.deleted.push(Deleted::Node(container));
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        if !done {
+            if block {
+                let end = start + length;
+                let statements = self.elements(parent, F::Statements);
+                let from = statements.iter().position(|&s| s == statement).unwrap_or(0);
+                let mut last = statement;
+                for &s in &statements[from..] {
+                    if self.pos(s) >= end {
+                        break;
+                    }
+                    last = s;
+                }
+                let (pos, end) = (self.adjusted_start(statement, 1), self.adjusted_end(last, false));
+                self.delete_range(&mut tracker, statement.file, pos, end);
+            } else {
+                tracker.deleted.push(Deleted::Node(statement));
+            }
+        }
+        self.fix(fixes, tracker, "fixUnreachableCode", description(d::Remove_unreachable_code, &[]), out);
+    }
+
+    fn fix_unused_label(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let labeled = self.token_parent(token);
+        if self.kind(labeled) != k::LABELED_STATEMENT {
+            return;
+        }
+        let text = self.source(labeled);
+        let statement = self.child(labeled, F::Statement);
+        let statement_start = self.fix_start(statement);
+        let end = if Self::line_of(text, token.start as usize) == Self::line_of(text, statement_start as usize) {
+            statement_start
+        } else {
+            let colon = chars::skip_trivia(text, token.end as usize);
+            skip_trivia_ex(text, colon + 1, true, false, false) as u32
+        };
+        let mut tracker = Tracker::default();
+        self.delete_range(&mut tracker, labeled.file, token.start, end);
+        self.fix(fixes, tracker, "fixUnusedLabel", description(d::Remove_unused_label, &[]), out);
+    }
+
+    fn fix_missing_call_parentheses(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let parent = self.token_parent(token);
+        let name = if self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION {
+            let mut current = parent;
+            while self.kind(self.parent(current)) == k::PROPERTY_ACCESS_EXPRESSION {
+                current = self.parent(current);
+            }
+            self.name(current)
+        } else if token.written && token.kind == k::IDENTIFIER {
+            token.node
+        } else {
+            return;
+        };
+        let mut replaced = self.atoms.get(self.text(name)).to_vec();
+        replaced.extend(units("()"));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, name, replaced);
+        self.fix(fixes, tracker, "fixMissingCallParentheses", description(d::Add_missing_call_parentheses, &[]), out);
+    }
+
+    fn fix_bigint_literal(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written || token.kind != k::NUMERIC_LITERAL {
+            return;
+        }
+        let mut replaced = self.node_text(token.node);
+        replaced.push(u16::from(b'n'));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, token.node, replaced);
+        self.fix(fixes, tracker, "useBigintLiteral", description(d::Convert_to_a_bigint_numeric_literal, &[]), out);
+    }
+
+    fn fix_accidental_call_parentheses(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let mut call = token.node;
+        while call.is_some() && self.kind(call) != k::CALL_EXPRESSION {
+            call = self.parent(call);
+        }
+        if call.is_none() {
+            return;
+        }
+        let mut tracker = Tracker::default();
+        let pos = self.end(self.expression(call));
+        self.delete_range(&mut tracker, call.file, pos, self.end(call));
+        self.fix(fixes, tracker, "removeAccidentalCallParentheses", description(d::Remove_parentheses, &[]), out);
+    }
+
+    fn fix_unnecessary_await(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let awaited = self.token_parent(token);
+        if token.kind != k::AWAIT_KEYWORD || self.kind(awaited) != k::AWAIT_EXPRESSION {
+            return;
+        }
+        let expression = self.expression(awaited);
+        let mut replaced_node = awaited;
+        let outer = self.parent(awaited);
+        if self.kind(outer) == k::PARENTHESIZED_EXPRESSION {
+            let mut left = expression;
+            loop {
+                left = match self.kind(left) {
+                    k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION | k::CALL_EXPRESSION | k::AS_EXPRESSION | k::NON_NULL_EXPRESSION => self.expression(left),
+                    k::BINARY_EXPRESSION => self.child(left, F::Left),
+                    k::TAGGED_TEMPLATE_EXPRESSION => self.child(left, F::Tag),
+                    _ => break,
+                };
+            }
+            if self.kind(left) == k::IDENTIFIER {
+                let mut cst = Cst::new(&mut fixes.tree, fixes.text);
+                let preceding = cst.preceding_token(self.pos(outer) as usize, None, false);
+                if preceding.is_some_and(|t| cst.kind(t) != k::NEW_KEYWORD) {
+                    replaced_node = outer;
+                }
+            }
+        }
+        let replaced = self.node_text(expression);
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, replaced_node, replaced);
+        self.fix(fixes, tracker, "removeUnnecessaryAwait", description(d::Remove_unnecessary_await, &[]), out);
+    }
+
+    fn fix_const_to_let(&mut self, fixes: &mut Fixes<'p>, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        if !token.written {
+            return;
+        }
+        let symbol = self.get_symbol_at_location(token.node);
+        if symbol == 0 {
+            return;
+        }
+        let value = self.symbol(symbol).value_declaration;
+        if value.is_none() {
+            return;
+        }
+        let list = self.parent(value);
+        if list.is_none() || self.kind(list) != k::VARIABLE_DECLARATION_LIST {
+            return;
+        }
+        let at = self.fix_start(list);
+        if !self.source(list)[at as usize..].starts_with(&units("const")) {
+            return;
+        }
+        let mut tracker = Tracker::default();
+        tracker.changes.push((list.file, at, at + 5, units("let")));
+        self.fix(fixes, tracker, "fixConvertConstToLet", description(d::Convert_const_to_let, &[]), out);
+    }
+
+    fn fix_spelling(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
+        let token = self.token_for(fixes, start);
+        let node = token.node;
+        if !token.written {
+            return;
+        }
+        let parent = self.parent(node);
+        let parent_kind = self.kind(parent);
+        if (code == d::No_overload_matches_this_call.code || code == d::Type_0_is_not_assignable_to_type_1.code) && parent_kind != k::JSX_ATTRIBUTE {
+            return;
+        }
+        let suggested = if parent_kind == k::PROPERTY_ACCESS_EXPRESSION && self.name(parent) == node {
+            let expression = self.expression(parent);
+            let mut containing = self.get_type_of_expression(expression);
+            if self.node_flags(parent) & node_flags::OPTIONAL_CHAIN != 0 {
+                containing = self.get_non_nullable_type(containing);
+            }
+            self.suggested_property(node, containing)
+        } else if parent_kind == k::BINARY_EXPRESSION
+            && self.operator(parent) == k::IN_KEYWORD
+            && self.child(parent, F::Left) == node
+            && self.kind(node) == k::PRIVATE_IDENTIFIER
+        {
+            let right = self.child(parent, F::Right);
+            let receiver = self.get_type_of_expression(right);
+            self.suggested_property(node, receiver)
+        } else if parent_kind == k::QUALIFIED_NAME && self.child(parent, F::Right) == node {
+            let left = self.child(parent, F::Left);
+            let symbol = self.get_symbol_at_location(left);
+            if symbol != 0 && self.symbol(symbol).flags & sf::MODULE != 0 {
+                self.suggested_export(node, symbol)
+            } else {
+                0
+            }
+        } else if parent_kind == k::IMPORT_SPECIFIER && self.name(parent) == node {
+            let declaration = self.find_ancestor(node, |c, n| c.kind(n) == k::IMPORT_DECLARATION);
+            let mut found = 0;
+            if declaration.is_some() {
+                let specifier = self.child(declaration, F::ModuleSpecifier);
+                if specifier.is_some() && self.kind(specifier) == k::STRING_LITERAL {
+                    let name = String::from_utf16_lossy(self.text_u16(specifier));
+                    let source = &self.program.files[node.file as usize];
+                    if let Some(&target) = source.resolved_imports.get(&name) {
+                        let file_node = self.source_file_node(target as u32);
+                        let module = self.node_symbol(file_node);
+                        if module != 0 {
+                            found = self.suggested_export(node, module);
+                        }
+                    }
+                }
+            }
+            found
+        } else if parent_kind == k::JSX_ATTRIBUTE && self.name(parent) == node {
+            let tag = self.find_ancestor(node, |c, n| matches!(c.kind(n), k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT));
+            let Some(props) = self.contextual_type_for_argument_at_index(tag, 0) else { return };
+            let properties = self.get_properties_of_type(props).to_vec();
+            let text = self.text_u16(node).to_vec();
+            let specific = match String::from_utf16_lossy(&text).as_str() {
+                "for" => Some("htmlFor"),
+                "class" => Some("className"),
+                _ => None,
+            };
+            let mut found = 0;
+            if let Some(specific) = specific {
+                let atom = self.atom(specific);
+                found = properties.iter().copied().find(|&p| self.symbol(p).name == atom).unwrap_or(0);
+            }
+            if found == 0 {
+                found = self.get_spelling_suggestion_for_name(&text, &properties, sf::VALUE);
+            }
+            found
+        } else if self.has_modifier(parent, crate::generated::flags::modifier_flags::OVERRIDE)
+            && u::is_class_element_kind(parent_kind)
+            && self.name(parent) == node
+        {
+            let mut class = node;
+            while class.is_some() && !self.is_class_like(class) {
+                class = self.parent(class);
+            }
+            let base = self.heritage_types(class, k::EXTENDS_KEYWORD).and_then(|b| b.first().copied());
+            if let Some(base) = base {
+                let base_type = self.get_type_of_node(base);
+                let candidates = self.get_properties_of_type(base_type).to_vec();
+                let text = self.node_text(node);
+                self.get_spelling_suggestion_for_name(&text, &candidates, sf::CLASS_MEMBER)
+            } else {
+                0
+            }
+        } else {
+            let semantic = self.meaning_from_location(node);
+            let mut meaning = 0;
+            if semantic & super::quick_info::meaning::NAMESPACE != 0 {
+                meaning |= sf::NAMESPACE;
+            }
+            if semantic & super::quick_info::meaning::TYPE != 0 {
+                meaning |= sf::TYPE;
+            }
+            if semantic & super::quick_info::meaning::VALUE != 0 {
+                meaning |= sf::VALUE;
+            }
+            let name = self.text(node);
+            self.resolve_name_for_symbol_suggestion(node, name, meaning)
+        };
+        if suggested == 0 {
+            return;
+        }
+        let suggestion = self.symbol_name(suggested);
+        let target = self.program.options.target.unwrap_or(99);
+        let mut tracker = Tracker::default();
+        if !chars::is_identifier_text(&suggestion, target) && self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION {
+            let value = self.symbol(suggested).value_declaration;
+            let private = value.is_some() && self.name(value).is_some() && self.kind(self.name(value)) == k::PRIVATE_IDENTIFIER;
+            if private {
+                self.replace(&mut tracker, node, suggestion.clone());
+            } else {
+                let expression = self.expression(parent);
+                let mut replaced = self.node_text(expression);
+                replaced.extend(units("["));
+                replaced.extend(units(&serde_quote(&suggestion)));
+                replaced.extend(units("]"));
+                self.replace(&mut tracker, parent, replaced);
+            }
+        } else {
+            self.replace(&mut tracker, node, suggestion.clone());
+        }
+        self.fix(fixes, tracker, "spelling", description(d::Change_spelling_to_0, &[&suggestion]), out);
+    }
+
+    fn suggested_export(&mut self, name: Node, module: SymbolId) -> SymbolId {
+        if self.symbol(module).flags & sf::MODULE == 0 {
+            return 0;
+        }
+        let exports = self.get_exports_of_symbol(module);
+        let candidates: Vec<SymbolId> = self.table_entries(exports).into_iter().map(|(_, s)| s).collect();
+        let text = self.text_u16(name).to_vec();
+        self.get_spelling_suggestion_for_name(&text, &candidates, sf::MODULE_MEMBER)
+    }
+
+    // ---- unused declarations -----------------------------------------------------------------
+
+    fn fix_unused_identifier(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
+        const NAME: &str = "unusedIdentifier";
+        let token = self.token_for(fixes, start);
+        let node = token.node;
+        let parent = self.token_parent(token);
+        if token.kind == k::LESS_THAN_TOKEN {
+            let mut tracker = Tracker::default();
+            tracker.deleted.push(Deleted::TypeParameters(parent));
+            self.fix(fixes, tracker, NAME, description(d::Remove_type_parameters, &[]), out);
+            return;
+        }
+        if token.kind == k::IMPORT_KEYWORD && self.kind(parent) == k::IMPORT_DECLARATION {
+            let specifier = self.child(parent, F::ModuleSpecifier);
+            let shown = if self.kind(specifier) == k::STRING_LITERAL { self.text_u16(specifier).to_vec() } else { self.node_text(specifier) };
+            let mut tracker = Tracker::default();
+            tracker.deleted.push(Deleted::Node(parent));
+            self.fix(fixes, tracker, NAME, description(d::Remove_import_from_0, &[&shown]), out);
+            return;
+        }
+        let written_token = self.source(node)[token.start as usize..token.end as usize].to_vec();
+        let is_import = token.kind == k::IMPORT_KEYWORD
+            || token.kind == k::IDENTIFIER && matches!(self.kind(parent), k::IMPORT_SPECIFIER | k::IMPORT_CLAUSE);
+        if is_import {
+            let mut tracker = Tracker::default();
+            self.try_delete_declaration(fixes, &mut tracker, token);
+            let changes = self.finish(fixes, tracker);
+            if !changes.is_empty() {
+                out.push(CodeFix { fix_name: NAME, description: description(d::Remove_unused_declaration_for_Colon_0, &[&written_token]), changes });
+                return;
+            }
+        }
+        if matches!(self.kind(parent), k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
+            let holder = self.parent(parent);
+            if self.kind(holder) == k::PARAMETER {
+                let elements: Vec<Node> = self.elements(parent, F::Elements).into_iter().filter(|&e| self.kind(e) != k::OMITTED_EXPRESSION).collect();
+                let message = if elements.len() > 1 { d::Remove_unused_declarations_for_Colon_0 } else { d::Remove_unused_declaration_for_Colon_0 };
+                let mut names = Vec::new();
+                for (i, &e) in elements.iter().enumerate() {
+                    if i > 0 {
+                        names.extend(units(", "));
+                    }
+                    names.extend(self.node_text(e));
+                }
+                let mut tracker = Tracker::default();
+                tracker.deleted.extend(elements.iter().map(|&e| Deleted::Node(e)));
+                self.fix(fixes, tracker, NAME, description(message, &[&names]), out);
+                return;
+            }
+            let mut tracker = Tracker::default();
+            let initializer = if self.kind(holder) == k::VARIABLE_DECLARATION { self.initializer(holder) } else { Node::NONE };
+            if initializer.is_some() && matches!(self.kind(initializer), k::CALL_EXPRESSION | k::NEW_EXPRESSION | k::TAGGED_TEMPLATE_EXPRESSION | k::DECORATOR) {
+                // Keeping the call takes the printer's work; left out.
+                return;
+            }
+            tracker.deleted.push(Deleted::Node(holder));
+            self.fix(fixes, tracker, NAME, description(d::Remove_unused_destructuring_declaration, &[]), out);
+            return;
+        }
+        if self.kind(parent) == k::VARIABLE_DECLARATION_LIST && token.start == self.fix_start(parent) {
+            let statement = self.parent(parent);
+            let mut tracker = Tracker::default();
+            tracker.deleted.push(Deleted::Node(if self.kind(statement) == k::VARIABLE_STATEMENT { statement } else { parent }));
+            self.fix(fixes, tracker, NAME, description(d::Remove_variable_statement, &[]), out);
+            return;
+        }
+        if token.kind == k::IDENTIFIER && self.kind(parent) == k::FUNCTION_DECLARATION {
+            let symbol = self.node_symbol(parent);
+            let mut tracker = Tracker::default();
+            if symbol != 0 {
+                tracker.deleted.extend(self.symbol(symbol).declarations.iter().map(|&n| Deleted::Node(n)));
+            }
+            self.fix(fixes, tracker, NAME, description(d::Remove_unused_declaration_for_Colon_0, &[&written_token]), out);
+            return;
+        }
+        if token.kind == k::INFER_KEYWORD {
+            let name = self.name(self.child(parent, F::TypeParameter));
+            let name = self.text_u16(name).to_vec();
+            let mut tracker = Tracker::default();
+            self.replace(&mut tracker, parent, units("unknown"));
+            self.fix(fixes, tracker, NAME, description(d::Replace_infer_0_with_unknown, &[&name]), out);
+        } else {
+            let mut tracker = Tracker::default();
+            self.try_delete_declaration(fixes, &mut tracker, token);
+            let changes = self.finish(fixes, tracker);
+            if !changes.is_empty() {
+                let shown = if self.kind(parent) == k::COMPUTED_PROPERTY_NAME { self.node_text(parent) } else { written_token.clone() };
+                out.push(CodeFix { fix_name: NAME, description: description(d::Remove_unused_declaration_for_Colon_0, &[&shown]), changes });
+            }
+        }
+        if code == d::Property_0_is_declared_but_its_value_is_never_read.code {
+            return;
+        }
+        let mut named = if token.written { token.node } else { Node::NONE };
+        if token.kind == k::INFER_KEYWORD {
+            named = self.name(self.child(parent, F::TypeParameter));
+        }
+        if named.is_none() || self.kind(named) != k::IDENTIFIER || !self.can_prefix(named) {
+            return;
+        }
+        let mut replaced = units("_");
+        replaced.extend(self.text_u16(named));
+        let mut tracker = Tracker::default();
+        self.replace(&mut tracker, named, replaced);
+        let holder = self.parent(named);
+        if self.kind(holder) == k::PARAMETER {
+            let tags = u::js_doc_parameter_tags(self.tree(holder), holder.id);
+            for tag in tags {
+                let tag = self.at(holder, tag);
+                let name = self.name(tag);
+                if name.is_some() && self.kind(name) == k::IDENTIFIER {
+                    let mut replaced = units("_");
+                    replaced.extend(self.text_u16(name));
+                    self.replace(&mut tracker, name, replaced);
+                }
+            }
+        }
+        let shown = if token.kind == k::INFER_KEYWORD { written_token } else { self.node_text(named) };
+        self.fix_if_changed(fixes, tracker, NAME, description(d::Prefix_0_with_an_underscore, &[&shown]), out);
+    }
+
+    fn can_prefix(&self, name: Node) -> bool {
+        let parent = self.parent(name);
+        match self.kind(parent) {
+            k::PARAMETER | k::TYPE_PARAMETER => true,
+            k::VARIABLE_DECLARATION => {
+                matches!(self.kind(self.parent(self.parent(parent))), k::FOR_OF_STATEMENT | k::FOR_IN_STATEMENT)
+            }
+            _ => false,
+        }
+    }
+
+    /// The identifiers of the file that name `symbol`, other than `definition`.
+    fn references_of(&mut self, symbol: SymbolId, definition: Node) -> Vec<Node> {
+        let text = self.text_u16(definition).to_vec();
+        let file = definition.file;
+        let count = self.program.files[file as usize].tree.nodes.len() as u32;
+        let mut found = Vec::new();
+        for id in 1..count {
+            let n = Node { file, id };
+            if n == definition || self.kind(n) != k::IDENTIFIER || self.parent(n).is_none() || self.text_u16(n) != text.as_slice() {
+                continue;
+            }
+            let parent = self.parent(n);
+            let other = self.get_symbol_at_location(n);
+            let matched = other == symbol
+                || self.kind(parent) == k::SHORTHAND_PROPERTY_ASSIGNMENT && self.shorthand_value_symbol(parent) == symbol;
+            if matched {
+                found.push(n);
+            }
+        }
+        found
+    }
+
+    fn is_referenced_in_file(&mut self, name: Node) -> bool {
+        let symbol = self.get_symbol_at_location(name);
+        symbol != 0 && !self.references_of(symbol, name).is_empty()
+    }
+
+    fn try_delete_declaration(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, token: Token) {
+        let node = token.node;
+        let parent = self.token_parent(token);
+        if self.kind(parent) == k::PARAMETER {
+            self.try_delete_parameter(tracker, parent);
+        } else {
+            let target = if self.kind(parent) == k::IMPORT_CLAUSE && token.written {
+                node
+            } else if self.kind(parent) == k::COMPUTED_PROPERTY_NAME {
+                self.parent(parent)
+            } else {
+                parent
+            };
+            if target.is_some() && self.kind(target) != k::SOURCE_FILE {
+                tracker.deleted.push(Deleted::Node(target));
+            }
+        }
+        if token.written && token.kind == k::IDENTIFIER {
+            let symbol = self.get_symbol_at_location(node);
+            if symbol == 0 {
+                return;
+            }
+            for reference in self.references_of(symbol, node) {
+                let mut r = reference;
+                if self.kind(self.parent(r)) == k::PROPERTY_ACCESS_EXPRESSION && self.name(self.parent(r)) == r {
+                    r = self.parent(r);
+                }
+                let above = self.parent(r);
+                let writes = self.kind(above) == k::BINARY_EXPRESSION && self.child(above, F::Left) == r
+                    || matches!(self.kind(above), k::POSTFIX_UNARY_EXPRESSION | k::PREFIX_UNARY_EXPRESSION)
+                        && self.child(above, F::Operand) == r;
+                if writes && self.kind(self.parent(above)) == k::EXPRESSION_STATEMENT {
+                    tracker.deleted.push(Deleted::Node(self.parent(above)));
+                }
+            }
+        }
+        let _ = fixes;
+    }
+
+    fn try_delete_parameter(&mut self, tracker: &mut Tracker, parameter: Node) {
+        if !self.may_delete_parameter(parameter) {
+            return;
+        }
+        let name = self.name(parameter);
+        let modifiers: Vec<Node> = self.elements(parameter, F::Modifiers).into_iter().filter(|&m| self.kind(m) != k::DECORATOR).collect();
+        if !self.elements(parameter, F::Modifiers).is_empty() && (self.kind(name) != k::IDENTIFIER || self.is_referenced_in_file(name)) {
+            for modifier in modifiers {
+                let text = self.source(modifier);
+                let end = skip_trivia_ex(text, self.end(modifier) as usize, true, false, false) as u32;
+                let pos = self.fix_start(modifier);
+                self.delete_range(tracker, modifier.file, pos, end);
+            }
+        } else if self.initializer(parameter).is_none() && self.is_not_provided_arguments(parameter) {
+            tracker.deleted.push(Deleted::Node(parameter));
+        }
+    }
+
+    /// Whether no call of the parameter's function passes it an argument.
+    fn is_not_provided_arguments(&mut self, parameter: Node) -> bool {
+        let function = self.parent(parameter);
+        let index = self.parameters_of(function).iter().position(|&p| p == parameter).unwrap_or(0);
+        let name = self.name(function);
+        if name.is_none() || self.kind(name) != k::IDENTIFIER {
+            return true;
+        }
+        let symbol = self.get_symbol_at_location(name);
+        let text = self.text_u16(name).to_vec();
+        let files: Vec<u32> = (0..self.program.files.len() as u32).collect();
+        for file in files {
+            let count = self.program.files[file as usize].tree.nodes.len() as u32;
+            for id in 1..count {
+                let n = Node { file, id };
+                if n == name || self.kind(n) != k::IDENTIFIER || self.parent(n).is_none() || self.text_u16(n) != text.as_slice() {
+                    continue;
+                }
+                let mut called = n;
+                if self.kind(self.parent(called)) == k::PROPERTY_ACCESS_EXPRESSION && self.name(self.parent(called)) == called {
+                    called = self.parent(called);
+                }
+                let call = self.parent(called);
+                let call = (self.kind(call) == k::CALL_EXPRESSION && self.expression(call) == called).then_some(call);
+                let referenced = self.get_symbol_at_location(n);
+                if referenced != 0 && self.root_symbols(referenced).contains(&symbol) {
+                    let passes = match call {
+                        None => true,
+                        Some(call) => self.elements(call, F::Arguments).len() > index,
+                    };
+                    if passes {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn may_delete_parameter(&mut self, parameter: Node) -> bool {
+        let function = self.parent(parameter);
+        let parameters = self.parameters_of(function);
+        let index = parameters.iter().position(|&p| p == parameter).unwrap_or(0);
+        let last = index + 1 == parameters.len();
+        match self.kind(function) {
+            k::METHOD_DECLARATION | k::CONSTRUCTOR => !self.passed_through_heritage(function, index),
+            k::FUNCTION_DECLARATION => {
+                let name = self.name(function);
+                if name.is_some() {
+                    let symbol = self.get_symbol_at_location(name);
+                    let callback = symbol != 0
+                        && self.references_of(symbol, name).into_iter().any(|r| {
+                            let above = self.parent(r);
+                            self.kind(above) == k::CALL_EXPRESSION && self.elements(above, F::Arguments).contains(&r)
+                        });
+                    if callback {
+                        return last;
+                    }
+                }
+                true
+            }
+            k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION => last,
+            k::SET_ACCESSOR => false,
+            k::GET_ACCESSOR => true,
+            _ => false,
+        }
+    }
+
+    /// The classes and interfaces a declaration extends or implements, at any depth.
+    fn ancestors(&mut self, declaration: Node, seen: &mut Vec<Node>) {
+        let mut types = self.heritage_types(declaration, k::EXTENDS_KEYWORD).unwrap_or_default();
+        types.extend(self.heritage_types(declaration, k::IMPLEMENTS_KEYWORD).unwrap_or_default());
+        for reference in types {
+            let expression = self.expression(reference);
+            let mut symbol = self.resolve_entity_name(expression, sf::VALUE | sf::TYPE | sf::ALIAS, true, false, Node::NONE);
+            if symbol != 0 && self.symbol(symbol).flags & sf::ALIAS != 0 {
+                symbol = self.resolve_alias(symbol);
+            }
+            if symbol == 0 {
+                continue;
+            }
+            for d in self.symbol(symbol).declarations.clone() {
+                if (self.is_class_like(d) || self.kind(d) == k::INTERFACE_DECLARATION) && !seen.contains(&d) {
+                    seen.push(d);
+                    self.ancestors(d, seen);
+                }
+            }
+        }
+    }
+
+    /// Whether the method is called or overridden with the argument elsewhere in its hierarchy.
+    fn passed_through_heritage(&mut self, function: Node, index: usize) -> bool {
+        let holder = self.parent(function);
+        let constructor = self.kind(function) == k::CONSTRUCTOR;
+        let name = if constructor || self.name(function).is_none() { Vec::new() } else { self.node_text(self.name(function)) };
+        let takes = |c: &Self, m: Node| {
+            matches!(c.kind(m), k::METHOD_DECLARATION | k::METHOD_SIGNATURE)
+                && m != function
+                && c.name(m).is_some()
+                && c.node_text(c.name(m)) == name
+                && c.parameters_of(m).len() > index
+        };
+        if self.kind(holder) == k::OBJECT_LITERAL_EXPRESSION {
+            let Some(contextual) = self.get_contextual_type(holder, 0) else { return false };
+            let atom = self.text(self.name(function));
+            let property = self.get_property_of_type(contextual, atom);
+            return property != 0 && self.symbol(property).declarations.clone().into_iter().any(|m| takes(self, m));
+        }
+        if !self.is_class_like(holder) {
+            return false;
+        }
+        let mut related = Vec::new();
+        self.ancestors(holder, &mut related);
+        for file in 0..self.program.files.len() as u32 {
+            if self.program.files[file as usize].file_name.ends_with(".d.ts") {
+                continue;
+            }
+            let count = self.program.files[file as usize].tree.nodes.len() as u32;
+            for id in 1..count {
+                let n = Node { file, id };
+                if self.kind(n) == k::SUPER_KEYWORD && self.parent(n).is_some() {
+                    let mut called = n;
+                    if !constructor {
+                        let access = self.parent(n);
+                        if self.kind(access) != k::PROPERTY_ACCESS_EXPRESSION || self.node_text(self.name(access)) != name {
+                            continue;
+                        }
+                        called = access;
+                    }
+                    let call = self.parent(called);
+                    if self.kind(call) == k::CALL_EXPRESSION && self.expression(call) == called && self.elements(call, F::Arguments).len() > index {
+                        return true;
+                    }
+                }
+                if !constructor && self.parent(n).is_some() && self.is_class_like(n) && n != holder {
+                    let mut above = Vec::new();
+                    self.ancestors(n, &mut above);
+                    if above.contains(&holder) {
+                        related.push(n);
+                    }
+                }
+            }
+        }
+        !constructor && related.into_iter().any(|c| self.members_of(c).into_iter().any(|m| takes(self, m)))
+    }
+}
+
+/// `JSON.stringify` of a property name.
+fn serde_quote(text: &[u16]) -> String {
+    let mut out = String::from("\"");
+    for c in String::from_utf16_lossy(text).chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

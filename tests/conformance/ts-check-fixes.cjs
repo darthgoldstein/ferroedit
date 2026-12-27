@@ -1,0 +1,124 @@
+// Sources whose errors have quick fixes.
+const strict = { strict: true, noUnusedLocals: true, noUnusedParameters: true, allowUnreachableCode: false, allowUnusedLabels: false };
+const one = (name, source, options = strict, file = 'main.ts') => ({ name: `fix-${name}`, options, files: [[`file:///${file}`, source]] });
+const many = (name, files, options = strict) => ({ name: `fix-${name}`, options, files: Object.entries(files).map(([f, s]) => [`file:///${f}`, s]) });
+
+module.exports = () => [
+  one('spelling', `
+const counter = 1;
+countr;
+const o = { name: 'a', 'x-ray': 1 };
+o.nmae;
+o.xray;
+let n: nubmer = 2;
+namespace Space { export const value = 1; export type Kind = string; }
+Space.valeu;
+let k: Space.Knd;
+class Base { render() {} total = 0 }
+class Sub extends Base { override rendr() {} go() { this.totl; } }
+class P { #secret = 1; static has(x: P) { return #secrt in x; } }
+`),
+  many('spelling-import', {
+    'lib.ts': 'export const answer = 42;\nexport function helper() {}\n',
+    'main.ts': "import { answr, helpr } from './lib';\nanswr; helpr;\n",
+  }),
+  one('spelling-jsx', `
+declare namespace JSX { interface IntrinsicElements { label: { htmlFor?: string; className?: string }; div: { title?: string } } }
+const a = <label for="x" class="y" />;
+const b = <div titel="t" />;
+`, { strict: true, jsx: 1 }, 'main.tsx'),
+  one('missing-const', `
+x = 1;
+for (y of [1, 2]) {}
+for (z in {}) {}
+[a, b] = [1, 2];
+c = 1, d = 2;
+`),
+  one('this', `
+class A { value = 1; static count = 0; #p = 2; get() { return value + count; } other() { return #p; } }
+`),
+  one('unused', `
+import { unusedOne, unusedTwo } from './nowhere';
+function f(a: number, b: number, c = 1) { return 1; }
+const [x, y] = [1, 2];
+const { p, q } = { p: 1, q: 2 };
+let r = 1, s = 2;
+r = 3;
+let t = 0;
+t++;
+s;
+function g<T, U>(v: number) { return v; }
+function h<T, U>(v: T) { return v; }
+class C { private z = 1; private m() {} constructor(private w: number) {} }
+for (const u of [1]) {}
+for (let i = 0; ; ) { break; }
+try { } catch (e) { }
+export function used(first: number, second: number) { return first; }
+export const cb = [1].map((item, index) => 1);
+type Unused<X> = string;
+interface Alone {}
+export type Infer<V> = V extends infer W ? 1 : 2;
+`),
+  many('unused-imports', {
+    'lib.ts': 'export default 1;\nexport const a = 1, b = 2, c = 3;\n',
+    'main.ts': "import def from './lib';\nimport other, { a } from './lib';\nimport { b, c } from './lib';\nimport * as ns from './lib';\nimport third, * as all from './lib';\nimport eq = require('./lib');\nexport const x = [a, c, third];\n",
+  }),
+  one('unused-params', `
+export class K { run(used: number, extra: string) { return used; } }
+export class L extends K { run(used: number) { return used; } constructor(n: number, m: number) { super(); } }
+function cbk(e: number, f: number) { return e; }
+[1].forEach(cbk);
+export const fn = function (a: number, b: number) { return b; };
+export function caller() { return helper(1, 2); }
+function helper(q: number, r: number) { return q; }
+`),
+  one('unreachable', `
+export function f(x: number) {
+  if (x) { return 1; }
+  return 2;
+  const after = 1;
+  after;
+}
+export function g() { while (false) { x(); } return; x(); }
+declare function x(): void;
+export function h(a: boolean) { if (false) x(); if (false) { x(); } else { x(); } if (true) x(); else x(); }
+`),
+  one('label', `
+export function f() {
+  unused: for (;;) { break; }
+  other:
+  while (true) { break; }
+}
+`),
+  one('nan', `
+export const f = (x: number) => [x === NaN, x !== NaN, NaN == x, x != NaN];
+`),
+  one('extends-interface', `
+interface I { a: number }
+interface J { b: number }
+class K {}
+export class A extends I { a = 1 }
+export class B extends I implements J { a = 1; b = 2 }
+`),
+  one('property-assignment', `
+export const v = 1;
+export const o = { v = 2 };
+`),
+  one('call-parentheses', `
+export class C { get ready() { return true; } check() { return false; } }
+export function f(c: C) { if (c.check) { return 1; } c.ready(); return c.check ? 2 : 3; }
+declare function g(): boolean;
+export const h = g && 1;
+if (g) {}
+`),
+  one('bigint', `
+export const big = 9007199254740993;
+`),
+  one('await', `
+declare const v: number;
+export async function f() { await v; const a = (await v).toFixed(); const b = new (await Date)(); (await [v]).map(String); return [a, b]; }
+`),
+  one('const-let', `
+export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
+`),
+];

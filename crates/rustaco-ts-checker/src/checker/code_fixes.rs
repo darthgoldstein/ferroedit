@@ -222,6 +222,12 @@ impl<'p> Checker<'p> {
         ]) {
             self.fix_missing_member(fixes, code, start, out);
         }
+        if is(&[d::Expected_0_arguments_but_got_1]) {
+            self.fix_missing_parameters(fixes, start, out);
+        }
+        if is(&[d::JSDoc_types_may_be_moved_to_TypeScript_types]) {
+            self.fix_annotate_from_jsdoc(fixes, start, out);
+        }
         if let Some(implements) = super::class_fixes::answers(code) {
             self.fix_class_members(fixes, start, implements, out);
         }

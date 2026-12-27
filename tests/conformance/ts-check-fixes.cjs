@@ -337,6 +337,8 @@ export class A {
   }),
   one('jsdoc-ts', `/** @type {number} */\nlet a;\n/** @param {string} b\n * @returns {void} */\nfunction f(b) {}\n`),
   one('implements-more', `interface A { a: string; m(x?: number, ...y: string[]): void; o?: () => Promise<this>; [n: number]: string }\ninterface B<T> { get(): T; set(value: T): void; readonly list: T[]; }\nclass C implements A, B<number> {\n  constructor(public z: number) {}\n}\nclass D implements B<string> {\n  own = 1;\n}\ndeclare class E { static s: number; private p; protected q: string; r(): any }\nclass F implements E {}\nabstract class G<T> { protected abstract get v(): T; abstract set v(x: T); public abstract f<U extends T>(u: U): U; }\nclass H extends G<string> { }\nconst I = class extends G<number> {};\n`),
+  one('params-more', `function add(a: number, b?: string) {}\nadd(1, "x", true, [1]);\nconst obj = { deep: { flag: false } };\nfunction one() {}\none(obj.deep.flag, obj["deep"], 2);\nfunction over(a: string): void;\nfunction over(a: any) {}\nover("a", 1);\nconst arrow = (x: number) => x;\narrow(1, "y");\n`),
+  one('jsdoc-annotate', `/** @type {?number} */\nlet a;\n/**\n * @template T\n * @param {T} x\n * @param {...String} rest\n * @returns {Object<string, T>}\n */\nfunction f(x, ...rest) { return {}; }\n/** @param {function(number, *): void} cb @param {{ a: number, b: Array }} o */\nconst g = (cb, o) => {};\n/** @param {number=} n */\nconst h = n => n;\nclass C { /** @type {promise} */ p; /** @return {!Object} */ m() { return {}; } }\n`),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

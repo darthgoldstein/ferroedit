@@ -1538,9 +1538,12 @@ divergences.
     `Promise`, JSDoc types in TypeScript and missing constraints
     (`checker/misc_fixes.rs`), and the members a class lacks of an
     interface it implements or an abstract class it extends
-    (`checker/class_fixes.rs`; overloaded methods are not ported). Text the printer writes is formatted
+    (`checker/class_fixes.rs`; overloaded methods are not ported), missing
+    parameters and annotating from JSDoc (`checker/param_fixes.rs`; a
+    function declared in another file and JSDoc type literals are not
+    ported). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 238 of 238
+    `ts-check-run.cjs --feature=codefixes` compares those: 240 of 240
     cases, and 771 of 779 broken-code cases with
     `WIDE=1` (the other eight differ only on files with syntax errors: how
     deeply an insertion at the end is indented, and one missing fix). It also lists the pinned compiler's other fixes by how

@@ -329,7 +329,7 @@ impl<'p> Checker<'p> {
         tracker.changes.push((fixes.file, start as u32, start as u32, comment));
     }
 
-    fn has_parentheses(&self, fixes: &Fixes, first_parameter: Node) -> bool {
+    pub(crate) fn has_parentheses(&self, fixes: &Fixes, first_parameter: Node) -> bool {
         let mut at = self.fix_start(first_parameter) as usize;
         while at > 0 && matches!(fixes.text[at - 1], 9 | 10 | 13 | 32) {
             at -= 1;
@@ -363,7 +363,13 @@ impl<'p> Checker<'p> {
             return;
         }
         let Some(type_text) = self.type_annotation(fixes, declaration, t) else { return };
-        let end = if u::is_function_like_kind(self.kind(declaration)) {
+        let Some(end) = self.annotation_position(fixes, declaration) else { return };
+        tracker.changes.push((fixes.file, end, end, [units(": "), type_text].concat()));
+    }
+
+    /// Where `tryInsertTypeAnnotation` writes.
+    pub(crate) fn annotation_position(&self, fixes: &Fixes, declaration: Node) -> Option<u32> {
+        Some(if u::is_function_like_kind(self.kind(declaration)) {
             // After the closing parenthesis, when the parser found one.
             let parameters = self.elements(declaration, F::Parameters);
             let name = self.name(declaration);
@@ -375,17 +381,17 @@ impl<'p> Checker<'p> {
                 }
                 None => {
                     if name.is_none() {
-                        return;
+                        return None;
                     }
                     let open = skip(self.end(name) as usize);
                     if fixes.text.get(open) != Some(&u16::from(b'(')) {
-                        return;
+                        return None;
                     }
                     skip(open + 1)
                 }
             };
             if fixes.text.get(at) != Some(&u16::from(b')')) {
-                return;
+                return None;
             }
             at as u32 + 1
         } else {
@@ -396,8 +402,7 @@ impl<'p> Checker<'p> {
             };
             let mark = if mark.is_some() { mark } else { self.name(declaration) };
             self.end(mark)
-        };
-        tracker.changes.push((fixes.file, end, end, [units(": "), type_text].concat()));
+        })
     }
 
     fn annotate_this(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, function: Node) {

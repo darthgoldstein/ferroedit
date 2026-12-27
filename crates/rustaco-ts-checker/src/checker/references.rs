@@ -2818,8 +2818,8 @@ impl<'p> Checker<'p> {
         if string && self.program.files[node.file as usize].imports.contains(&node.id) {
             return None;
         }
-        if declarations.iter().any(|&d| self.program.files[d.file as usize].file_name.contains("/node_modules/")) {
-            return Some(rename_error(d::You_cannot_rename_elements_that_are_defined_in_a_node_modules_folder.text));
+        if let Some(message) = self.would_rename_in_other_node_modules(node.file as usize, symbol) {
+            return Some(rename_error(message));
         }
         // `this` as a token, also where it is written as a type.
         self.at_this_token = l.keyword == Some(k::THIS_KEYWORD);
@@ -2840,6 +2840,31 @@ impl<'p> Checker<'p> {
         };
         let modifiers = self.symbol_modifiers(symbol);
         Some(self.rename_success(l, display, full, kind, modifiers))
+    }
+
+    /// `wouldRenameInOtherNodeModules`: a package's own files may rename what the package declares.
+    fn would_rename_in_other_node_modules(&mut self, original: usize, mut symbol: SymbolId) -> Option<&'static str> {
+        if self.symbol(symbol).flags & sf::ALIAS != 0 {
+            let specifier = self.symbol(symbol).declarations.iter().copied().find(|&d| self.kind(d) == k::IMPORT_SPECIFIER);
+            if specifier.is_some_and(|d| self.child(d, F::PropertyName).is_none()) {
+                symbol = self.resolve_alias(symbol);
+            }
+        }
+        // The folders down to the package under the last `node_modules`.
+        fn package(path: &str) -> Option<Vec<&str>> {
+            let parts: Vec<&str> = path.split('/').collect();
+            let at = parts.iter().rposition(|&part| part == "node_modules")?;
+            Some(parts[..parts.len().min(at + 2)].to_vec())
+        }
+        let program = self.program;
+        let declarations = self.symbol(symbol).declarations.clone();
+        let mut declared = declarations.iter().filter_map(|d| package(&program.files[d.file as usize].file_name));
+        match package(&program.files[original].file_name) {
+            None => declared.next().map(|_| d::You_cannot_rename_elements_that_are_defined_in_a_node_modules_folder.text),
+            Some(own) => declared
+                .any(|other| other != own)
+                .then_some(d::You_cannot_rename_elements_that_are_defined_in_another_node_modules_folder.text),
+        }
     }
 
     fn is_label_name(&mut self, l: Loc) -> bool {

@@ -199,6 +199,9 @@ pub struct Checker<'p> {
     pub(crate) synthetic_default_types: HashMap<TypeId, TypeId>,
     /// For each module, the names it has only through `export type *`, and that declaration.
     pub(crate) type_only_export_stars: HashMap<SymbolId, HashMap<Atom, Node>>,
+    /// Modules that pass a symbol on: by the file asking and the symbol, and over all files.
+    pub(crate) reexport_containers: HashMap<(u32, SymbolId), Vec<SymbolId>>,
+    pub(crate) extended_containers: HashMap<SymbolId, Vec<SymbolId>>,
     /// The types a JSON module has to an `import()` that can only take its default.
     pub(crate) default_only_types: HashMap<TypeId, TypeId>,
     pub(crate) enum_literal_types: HashMap<(SymbolId, bool, u64), TypeId>,
@@ -480,6 +483,8 @@ impl<'p> Checker<'p> {
             potential_reflect_collisions: Vec::new(),
             synthetic_default_types: Default::default(),
             type_only_export_stars: Default::default(),
+            reexport_containers: Default::default(),
+            extended_containers: Default::default(),
             default_only_types: Default::default(),
             diagnostics: Vec::new(),
         };

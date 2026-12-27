@@ -327,7 +327,7 @@ impl<'p> Checker<'p> {
                 additional.push(file_symbol);
             }
         }
-        let _ = symbol;
+        let reexports = self.alternative_containing_modules(symbol, enclosing);
         // The variable a written object type or object literal container belongs to.
         let mut literal = 0;
         if meaning & sf::VALUE != 0 {
@@ -349,16 +349,57 @@ impl<'p> Checker<'p> {
         {
             result = vec![container];
             result.extend(additional);
+            result.extend(reexports);
+            result.extend((literal != 0).then_some(literal));
+            return result;
         } else {
             // `interface SymbolConstructor` is reached through `declare var Symbol`.
             result = self.variable_of_container_type(container, enclosing, meaning).into_iter().collect();
             result.extend(additional);
             result.push(container);
         }
-        if literal != 0 {
-            result.push(literal);
-        }
+        result.extend((literal != 0).then_some(literal));
+        result.extend(reexports);
         result
+    }
+
+    /// `getAlternativeContainingModules`: the modules the asking file imports that pass the symbol
+    /// on, or failing those, any module that does. Looking through a module settles its `export =`.
+    fn alternative_containing_modules(&mut self, symbol: SymbolId, enclosing: Node) -> Vec<SymbolId> {
+        if enclosing.is_none() {
+            return Vec::new();
+        }
+        let program = self.program;
+        if let Some(found) = self.reexport_containers.get(&(enclosing.file, symbol)) {
+            return found.clone();
+        }
+        let mut results = Vec::new();
+        for &import in &program.files[enclosing.file as usize].imports {
+            let specifier = Node { file: enclosing.file, id: import };
+            let module = self.resolve_external_module_name(enclosing, specifier, true);
+            if module != 0 && self.alias_for_symbol_in_container(module, symbol) != 0 {
+                results.push(module);
+            }
+        }
+        if !results.is_empty() {
+            self.reexport_containers.insert((enclosing.file, symbol), results.clone());
+            return results;
+        }
+        if let Some(found) = self.extended_containers.get(&symbol) {
+            return found.clone();
+        }
+        for file in 0..program.files.len() as u32 {
+            if !self.is_external_module(file) {
+                continue;
+            }
+            let root = Node { file, id: program.files[file as usize].tree.root };
+            let module = self.get_symbol_of_declaration(root);
+            if module != 0 && self.alias_for_symbol_in_container(module, symbol) != 0 {
+                results.push(module);
+            }
+        }
+        self.extended_containers.insert(symbol, results.clone());
+        results
     }
 
     /// The first variable in scope whose type is the one the container declares.

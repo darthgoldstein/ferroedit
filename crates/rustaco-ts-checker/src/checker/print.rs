@@ -2009,16 +2009,6 @@ impl<'p> Checker<'p> {
         concat(&[&outer, &utf16("."), &name])
     }
 
-    fn is_global_value(&mut self, symbol: SymbolId) -> bool {
-        if symbol == 0 || self.symbol(symbol).parent != 0 {
-            return false;
-        }
-        let name = self.symbol(symbol).name;
-        let globals = self.globals;
-        let found = self.table_get(globals, name);
-        found != 0 && self.get_merged_symbol(found) == symbol
-    }
-
     fn entity_name_with_arguments(&mut self, symbol: SymbolId, arguments: Vec<Printed>) -> Vec<u16> {
         let mut name = self.qualified_name(symbol);
         if !arguments.is_empty() {

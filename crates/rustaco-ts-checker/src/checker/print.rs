@@ -234,6 +234,11 @@ impl<'p> Checker<'p> {
         text
     }
 
+    /// [`Checker::type_to_node_string`], naming symbols as `enclosing` sees them.
+    pub(crate) fn type_to_node_string_in(&mut self, t: TypeId, enclosing: Node) -> Vec<u16> {
+        self.type_to_string_ex(t, enclosing, flags::NO_TRUNCATION)
+    }
+
     /// `typeToTypeNode` printed on one line: cut off as a node, not as a string.
     pub(crate) fn type_to_node_string(&mut self, t: TypeId, format: u32) -> Vec<u16> {
         if t == self.intrinsics.unresolved {

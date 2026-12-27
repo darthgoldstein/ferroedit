@@ -1503,7 +1503,7 @@ divergences.
     Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
     Monaco's worker methods from two modules: `rustaco-ts-wasm-syntax`
     (607KB, 200KB gzipped) loads with the worker, and
-    `rustaco-ts-wasm` (3.27MB, 1.02MB gzipped) on the first request
+    `rustaco-ts-wasm` (3.40MB, 1.05MB gzipped) on the first request
     that needs types. A page opts in through Monaco's own
     `MonacoEnvironment.getWorkerUrl`; the pinned worker is still the
     default. `ts-worker-run.cjs` compares the two through Monaco's
@@ -1531,15 +1531,18 @@ divergences.
     ordering and `type` rules, or qualifying by a namespace import;
     `checker/import_fixes.rs`), and the missing property, method, index
     signature, enum member, function declaration and object-literal
-    properties (`checker/member_fixes.rs`). Text the printer writes is formatted
+    properties (`checker/member_fixes.rs`), and inferring types from
+    usage, with JSDoc comments in JavaScript files
+    (`checker/infer_fixes.rs`). Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 227 of 227
+    `ts-check-run.cjs --feature=codefixes` compares those: 231 of 231
     cases, and 773 of 779 broken-code cases with
     `WIDE=1` (the other six differ only on files with syntax errors: how
     deeply an insertion at the end is indented, and one missing fix). It also lists the pinned compiler's other fixes by how
     often it offered them.
-    Gaps: the other quick fixes (infer from usage, missing JSX
-    attributes, missing members declared in another file, and the rest of the 72 registrations; of auto-import,
+    Gaps: the other quick fixes (missing JSX attributes, missing members
+    declared in another file, merging inferred JSDoc tags into an
+    existing comment, adding imports for inferred types, and the rest of the 72 registrations; of auto-import,
     `export =`, UMD globals, `require`, JSX tags and `paths`/`baseUrl`
     specifiers are not ported, and `verbatimModuleSyntax` has no
     multi-file oracle case); emit (`getEmitOutput` returns

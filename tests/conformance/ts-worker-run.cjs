@@ -119,7 +119,7 @@ const PORTED = ['addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImp
   'addConvertToUnknownForNonOverlappingTypes', 'addMissingDeclareProperty', 'addMissingInvocationForDecorator', 'wrapDecoratorInParentheses',
   'addNameToNamelessParameter', 'correctQualifiedNameToIndexedAccessType', 'fixOverrideModifier', 'fixNoPropertyAccessFromIndexSignature',
   'fixIncorrectNamedTupleSyntax', 'addMissingNewOperator', 'fixAddModuleReferTypeMissingTypeof', 'fixExpectedComma', 'strictClassInitialization', 'import', 'fixMissingMember', 'fixMissingFunctionDeclaration',
-  'fixMissingProperties'];
+  'fixMissingProperties', 'inferFromUsage'];
 for (const c of cases) c.ported = PORTED;
 
 async function main() {

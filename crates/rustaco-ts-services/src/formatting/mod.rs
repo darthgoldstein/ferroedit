@@ -145,6 +145,11 @@ pub struct Edit {
     pub new_text: Vec<u16>,
 }
 
+/// The column the formatter would indent `node` to.
+pub fn node_indentation(cst: &mut Cst, node: rustaco_ts_syntax::ast::NodeId, options: &Settings) -> i64 {
+    indenter::indentation_for_node(cst, node, (0, 0), options)
+}
+
 /// `getFormattingEditsForDocument`
 pub fn format_document(tree: &mut Tree, text: &[u16], options: &Settings) -> Vec<Edit> {
     let mut cst = Cst::new(tree, text);

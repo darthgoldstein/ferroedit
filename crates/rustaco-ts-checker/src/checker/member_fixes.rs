@@ -21,6 +21,7 @@ enum Wrapper {
     Interface,
     Object,
     Statements,
+    Type,
 }
 
 /// A line of a new declaration, and how deep it is inside it.
@@ -732,6 +733,12 @@ impl<'p> Checker<'p> {
         self.fix_if_changed(fixes, tracker, "fixMissingMember", description(d::Add_missing_enum_member_0, &[name]), out);
     }
 
+    /// A printed type as the formatter leaves it.
+    pub(crate) fn formatted_type(&self, fixes: &Fixes, text: &[u16]) -> Vec<u16> {
+        let formatted = self.inserted(fixes, Wrapper::Type, &[], &[(0, text.to_vec())], 0, &[], false);
+        formatted.strip_suffix(&[u16::from(b';')]).map(<[u16]>::to_vec).unwrap_or(formatted)
+    }
+
     /// A list member as the formatter leaves it after the one ending at `after`.
     fn formatted_member(&mut self, fixes: &Fixes, after: u32, member: &[u16]) -> Vec<u16> {
         let text = join(&[&units(", "), member]);
@@ -768,6 +775,7 @@ impl<'p> Checker<'p> {
             Wrapper::Interface => (units("interface I {\n"), units("\n}")),
             Wrapper::Object => (units("x = "), Vec::new()),
             Wrapper::Statements => (Vec::new(), Vec::new()),
+            Wrapper::Type => (units("type T = "), units(";")),
         };
         let mut body = Vec::new();
         let mut levels = Vec::new();
@@ -1027,7 +1035,7 @@ fn type_parameter_name(index: usize) -> Vec<u16> {
 }
 
 /// `getIndentationString`
-fn indentation_text(columns: i64, settings: &rustaco_ts_services::formatting::Settings) -> Vec<u16> {
+pub(crate) fn indentation_text(columns: i64, settings: &rustaco_ts_services::formatting::Settings) -> Vec<u16> {
     let (tabs, spaces) = if settings.convert_tabs_to_spaces || settings.tab_size <= 0 {
         (0, columns)
     } else {

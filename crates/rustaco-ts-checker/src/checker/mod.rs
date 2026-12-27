@@ -66,6 +66,7 @@ mod doc_comments;
 pub mod definition;
 pub mod code_fixes;
 mod import_fixes;
+mod infer_fixes;
 mod member_fixes;
 pub mod quick_info;
 pub mod signature_help;

@@ -131,6 +131,35 @@ impl<'p> Checker<'p> {
         Some(entries.into_iter().map(|e| self.span_of_entry(e)).collect())
     }
 
+    /// The identifiers that refer to what `name` names, its declarations included.
+    pub(crate) fn referencing_identifiers(&mut self, name: Node) -> Vec<Node> {
+        self.referencing_identifiers_at(name.file as usize, self.fix_start(name) as usize)
+    }
+
+    /// The identifiers that refer to what is written at `position`.
+    pub(crate) fn referencing_identifiers_at(&mut self, file: usize, position: usize) -> Vec<Node> {
+        let Some(location) = self.location_at(file, position) else { return Vec::new() };
+        let files: Vec<usize> = (0..self.program.files.len()).collect();
+        let entries = self.referenced_entries(location, &files, Use::References).unwrap_or_default();
+        let mut out = Vec::new();
+        let mut by_file: Option<(u32, rustaco_ts_syntax::hash::HashMap<(u32, u32), Node>)> = None;
+        for entry in entries {
+            if by_file.as_ref().is_none_or(|f| f.0 != entry.file) {
+                let count = self.program.files[entry.file as usize].tree.nodes.len() as u32;
+                let identifiers = (1..count)
+                    .map(|id| Node { file: entry.file, id })
+                    .filter(|&n| self.kind(n) == k::IDENTIFIER && self.end(n) > self.fix_start(n))
+                    .map(|n| ((self.fix_start(n), self.end(n)), n))
+                    .collect();
+                by_file = Some((entry.file, identifiers));
+            }
+            if let Some(&node) = by_file.as_ref().and_then(|f| f.1.get(&(entry.start, entry.end))) {
+                out.push(node);
+            }
+        }
+        out
+    }
+
     pub fn rename_locations(&mut self, file: usize, position: usize) -> Option<Vec<ReferenceSpan>> {
         self.semantic_diagnostics(file);
         let location = self.location_at(file, position)?;

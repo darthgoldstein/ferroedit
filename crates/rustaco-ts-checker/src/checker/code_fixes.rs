@@ -222,6 +222,9 @@ impl<'p> Checker<'p> {
         ]) {
             self.fix_missing_member(fixes, code, start, out);
         }
+        if super::infer_fixes::infers(code) {
+            self.fix_infer_from_usage(fixes, code, start, out);
+        }
         if is(&[d::Value_of_type_0_is_not_callable_Did_you_mean_to_include_new]) {
             self.fix_missing_new(fixes, start, length, out);
         }

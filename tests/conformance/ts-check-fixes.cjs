@@ -315,6 +315,14 @@ export class A {
     'f.ts': "export const eff = 1;\n",
     'main.ts': "import { bee } from './b';\nimport { eff } from './f';\ndee; bee; eff;\n",
   }),
+  one('infer-constructor', `class P { x; constructor(a, b) { this.x = a + b; } }\nnew P(1, 2);\nnew P(3, 4);\n`),
+  one('infer-shapes', `function f(a, b, ...rest) { a.push(1); b.name.length; rest[0] + 1; }\nf([1], { name: "n" }, 2, 3);\nfunction g(cb, s) { cb(1, "x").then((v) => v); s.charAt(0); }\nlet total; total = 1; total++;\nconst items = []; items.push("a");\nfunction h(o) { o[0] = 1; o["k"]; return o in {}; }\nclass Q { value; set v(x) { this.value = x; } get w() { return 1; } m() { this.v = 2; this.value.toFixed(); } }\nconst arrow = x => x * 2; arrow(1);\n`),
+  many('infer-js', {
+    'main.js': "function f(a, b) { a.toFixed(); b.push(1); }\nf(1);\n\n  function g(x) { return x * 2; }\ng(2);\nconst h = v => v.length;\nh('a');\nlet n;\nn = 1;\nclass C {\n  constructor() { this.q = 1; }\n  get z() { return this.q; }\n  m(p) { p.name.trim(); }\n}\n",
+  }),
+  many('infer-js-indented', {
+    'main.js': "class C {\n    m(p) { p.toFixed(); }\n}\nnew C().m(1);\n function g(x) { return x * 2; }\ng(2);\nfunction outer() {\n\tfunction inner(y) { y.push(1); }\n  inner([]);\n      let z;\n      z = 1;\n}\n",
+  }),
   one('const-let', `
 export function f() { const count = 0, other = 1; count = 1; other++; return [count, other]; }
 `),

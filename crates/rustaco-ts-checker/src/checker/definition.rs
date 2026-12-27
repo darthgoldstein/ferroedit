@@ -20,11 +20,19 @@ pub struct DefinitionSpan {
 impl<'p> Checker<'p> {
     pub fn definition_at(&mut self, file: usize, position: usize) -> Vec<DefinitionSpan> {
         self.semantic_diagnostics(file);
+        let mut found = Vec::new();
         if let Some(file_name) = self.referenced_file_at(file, position) {
-            return vec![DefinitionSpan { file_name, start: 0, length: 0 }];
+            // A file that is there is all there is to show; one that is not comes before what
+            // else the name leads to, such as a pattern's ambient module.
+            let there = self.program.file_index(&file_name).is_some();
+            found.push(DefinitionSpan { file_name, start: 0, length: 0 });
+            if there {
+                return found;
+            }
         }
-        let Some(touched) = self.touched_name(file, position) else { return Vec::new() };
-        self.definitions_of(touched)
+        let Some(touched) = self.touched_name(file, position) else { return found };
+        found.extend(self.definitions_of(touched));
+        found
     }
 
     /// The file a `/// <reference>` comment or a relative module name points at, there or not.

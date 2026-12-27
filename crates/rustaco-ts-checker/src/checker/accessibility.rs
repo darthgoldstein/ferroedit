@@ -418,6 +418,18 @@ impl<'p> Checker<'p> {
     }
 
     /// The names a symbol is written with at `enclosing`, outermost first.
+    /// Whether `symbol` can be written at `enclosing`, itself or through what contains it.
+    pub(crate) fn is_value_symbol_accessible(&mut self, symbol: SymbolId, enclosing: Node, depth: u32) -> bool {
+        if enclosing.is_none() || self.accessible_symbol_chain(symbol, enclosing, sf::VALUE).is_some() {
+            return true;
+        }
+        depth < 4
+            && self
+                .containers_of_symbol(symbol, enclosing, sf::VALUE)
+                .into_iter()
+                .any(|container| self.is_value_symbol_accessible(container, enclosing, depth + 1))
+    }
+
     pub(crate) fn symbol_chain(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<SymbolId> {
         if self.symbol(symbol).flags & sf::TYPE_PARAMETER != 0 || enclosing.is_none() {
             return vec![symbol];

@@ -583,7 +583,7 @@ impl<'p> Checker<'p> {
         if type_flags & tf::UNIQUE_ES_SYMBOL != 0 {
             if builder.flags & tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE == 0 {
                 let symbol = self.ty(t).symbol;
-                if self.is_global_value(symbol) {
+                if symbol != 0 && self.is_value_symbol_accessible(symbol, builder.enclosing, 0) {
                     builder.length += 6;
                     return self.print_symbol(symbol, builder, sf::VALUE, None);
                 }

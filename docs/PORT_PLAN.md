@@ -1578,6 +1578,18 @@ divergences.
     stack (`typeof` an unexported generic reused across modules) the
     port prints the type structurally. The pinned file stays until the
     gaps close.
+12. **Release as an npm package.** Publish the editor so that another project can install and use it.
+    - Name: proposed `rustaco-editor`, not yet chosen by the owner. `rustaco` on npm belongs to another
+      package, itself a browser code editor written in Rust.
+    - `package.json`: remove `"private": true`, choose the first published version (now 0.1.0), and declare
+      the entry points and package contents, including the built WebAssembly.
+    - License: add a root `LICENSE` file (`package.json` and `Cargo.toml` declare MIT), and ship the
+      Monaco and third-party notices of the pinned files with it.
+    - Publishing: a publish step in CI, run from a version tag (there are no tags or publish step yet).
+    - Optional: a hosted demo of `web/index.html`.
+    - Gates: the packed tarball installs into an empty project, and an editor renders there. Publishing
+      itself waits for the owner's go-ahead. Whether this milestone waits for milestone 11 is the owner's
+      decision.
 
 ## 8. Timeline
 

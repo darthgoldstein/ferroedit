@@ -221,7 +221,7 @@ pub struct Checker<'p> {
     /// `simplifiedForReading` and `simplifiedForWriting`, by (type, writing).
     pub(crate) simplified_types: HashMap<(TypeId, bool), TypeId>,
     pub(crate) instantiation_expression_types: HashMap<(Node, TypeId), TypeId>,
-    pub(crate) reported_properties: HashSet<(Node, TypeId)>,
+    pub(crate) reported_properties: HashSet<(Node, TypeId, bool)>,
     pub(crate) awaited_types: HashMap<TypeId, TypeId>,
     pub(crate) awaited_type_stack: Vec<TypeId>,
     pub(crate) inference_contexts: Vec<inference::InferenceContext>,

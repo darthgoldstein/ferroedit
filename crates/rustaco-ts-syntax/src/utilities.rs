@@ -1266,7 +1266,7 @@ fn nested_module_declaration(tree: &Tree, node: NodeId) -> NodeId {
     }
 }
 
-fn single_variable_of_variable_statement(tree: &Tree, node: NodeId) -> NodeId {
+pub fn single_variable_of_variable_statement(tree: &Tree, node: NodeId) -> NodeId {
     if tree.kind(node) != k::VARIABLE_STATEMENT {
         return 0;
     }

@@ -1195,11 +1195,11 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn get_es_symbol_like_type_for_node(&mut self, node: Node) -> TypeId {
-        if self.is_in_js_file(node) && self.kind(node) == k::JS_DOC_TYPE_EXPRESSION {
-            self.unported("JSDoc unique symbol");
-        }
+        let node = self.js_doc_type_owner(node);
         if self.is_valid_es_symbol_declaration(node) {
-            let symbol = self.get_symbol_of_declaration(node);
+            // `exports.x = Symbol()` declares on the access, not on the assignment.
+            let declaration = if self.kind(node) == k::BINARY_EXPRESSION { self.child(node, F::Left) } else { node };
+            let symbol = self.get_symbol_of_declaration(declaration);
             if symbol != 0 {
                 if let Some(t) = self.links(symbol).unique_es_symbol_type {
                     return t;
@@ -1221,6 +1221,19 @@ impl<'p> Checker<'p> {
         self.intrinsics.es_symbol
     }
 
+    /// The declaration a JavaScript `@type` comment is written on.
+    pub(crate) fn js_doc_type_owner(&self, node: Node) -> Node {
+        if !self.is_in_js_file(node) || self.kind(node) != k::JS_DOC_TYPE_EXPRESSION {
+            return node;
+        }
+        let host = u::js_doc_host(self.tree(node), node.id);
+        if host == 0 {
+            return node;
+        }
+        let variable = u::single_variable_of_variable_statement(self.tree(node), host);
+        self.at(node, if variable != 0 { variable } else { host })
+    }
+
     fn is_valid_es_symbol_declaration(&self, node: Node) -> bool {
         match self.kind(node) {
             k::VARIABLE_DECLARATION => {
@@ -1229,8 +1242,9 @@ impl<'p> Checker<'p> {
                     && self.kind(self.parent(self.parent(node))) == k::VARIABLE_STATEMENT
                     && self.node_flags(self.parent(node)) & node_flags::CONST != 0
             }
-            k::PROPERTY_DECLARATION => u::has_syntactic_modifier(self.tree(node), node.id, 8) && u::is_static(self.tree(node), node.id),
-            k::PROPERTY_SIGNATURE => u::has_syntactic_modifier(self.tree(node), node.id, 8),
+            k::PROPERTY_DECLARATION => self.modifier_flags(node) & 8 != 0 && u::is_static(self.tree(node), node.id),
+            k::PROPERTY_SIGNATURE => self.modifier_flags(node) & 8 != 0,
+            k::BINARY_EXPRESSION => self.is_in_js_file(node) && u::assignment_declaration_kind(self.tree(node), node.id) == 1,
             _ => false,
         }
     }

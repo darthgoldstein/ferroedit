@@ -72,14 +72,15 @@ impl<'p> Checker<'p> {
         self.symbol(property).value_declaration.is_none() && self.get_check_flags(property) & cf::CONTAINS_PRIVATE != 0
     }
 
-    pub(crate) fn report_nonexistent_property(&mut self, node: Node, containing: TypeId) {
-        if !self.reported_properties.insert((node, containing)) {
+    pub(crate) fn report_nonexistent_property(&mut self, node: Node, containing: TypeId, unchecked_js: bool) {
+        if !self.reported_properties.insert((node, containing, unchecked_js)) {
             return;
         }
         use rustaco_ts_syntax::diagnostics as d;
         let name_node_kind = self.kind(node);
         let name = self.text(node);
         let mut info: Option<MessageChain> = None;
+        let mut hint = false;
         let mut related: Option<Node> = None;
         let mut related_message = None;
         let mut related_name = Vec::new();
@@ -136,11 +137,13 @@ impl<'p> Checker<'p> {
                     let suggestion = self.suggested_property(node, containing);
                     if suggestion != 0 {
                         let suggested = self.symbol_name(suggestion);
-                        info = Some(MessageChain::chain(
-                            info,
-                            d::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
-                            &[&written, &container, &suggested],
-                        ));
+                        hint = unchecked_js;
+                        let message = if unchecked_js {
+                            d::Property_0_may_not_exist_on_type_1_Did_you_mean_2
+                        } else {
+                            d::Property_0_does_not_exist_on_type_1_Did_you_mean_2
+                        };
+                        info = Some(MessageChain::chain(info, message, &[&written, &container, &suggested]));
                         let value = self.symbol(suggestion).value_declaration;
                         if value.is_some() {
                             related = Some(value);
@@ -166,7 +169,12 @@ impl<'p> Checker<'p> {
             let related = self.diagnostic_for_node(at, message, &args);
             diagnostic.related.push(related);
         }
-        self.add_diagnostic(diagnostic);
+        if hint {
+            diagnostic.message.category = 2;
+            self.add_suggestion(diagnostic);
+        } else {
+            self.add_diagnostic(diagnostic);
+        }
     }
 
     fn suggested_lib_for_property(&mut self, property: &[u16], containing: TypeId) -> Option<&'static str> {

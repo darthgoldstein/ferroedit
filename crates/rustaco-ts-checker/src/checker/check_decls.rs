@@ -1867,9 +1867,7 @@ impl<'p> Checker<'p> {
                 return self.grammar_error_on_node(type_node, d::_0_expected, &[&utf16("symbol")]);
             }
             let parent = self.walk_up_parenthesized_types(self.parent(node));
-            if self.is_in_js_file(parent) {
-                self.unported("unique symbol in JSDoc");
-            }
+            let parent = self.js_doc_type_owner(parent);
             match self.kind(parent) {
                 k::VARIABLE_DECLARATION => {
                     let name = self.name(parent);
@@ -1885,13 +1883,13 @@ impl<'p> Checker<'p> {
                     }
                 }
                 k::PROPERTY_DECLARATION => {
-                    if !self.is_static_member(parent) || !self.has_modifier(parent, mf::READONLY) {
+                    if !self.is_static_member(parent) || self.modifier_flags(parent) & mf::READONLY == 0 {
                         let name = self.name(parent);
                         return self.grammar_error_on_node(name, d::A_property_of_a_class_whose_type_is_a_unique_symbol_type_must_be_both_static_and_readonly, &[]);
                     }
                 }
                 k::PROPERTY_SIGNATURE => {
-                    if !self.has_modifier(parent, mf::READONLY) {
+                    if self.modifier_flags(parent) & mf::READONLY == 0 {
                         let name = self.name(parent);
                         return self.grammar_error_on_node(name, d::A_property_of_an_interface_or_type_literal_whose_type_is_a_unique_symbol_type_must_be_readonly, &[]);
                     }

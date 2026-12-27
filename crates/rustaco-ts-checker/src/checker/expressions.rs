@@ -1046,7 +1046,8 @@ impl<'p> Checker<'p> {
             };
             let Some(info) = index_info else {
                 let left_symbol = self.ty(left_type).symbol;
-                if self.is_js_literal_type(left_type) {
+                let unchecked_js = self.is_unchecked_js_suggestion(node, left_symbol, true);
+                if !unchecked_js && self.is_js_literal_type(left_type) {
                     return self.intrinsics.any;
                 }
                 if left_symbol == self.global_this_symbol && left_symbol != 0 {
@@ -1064,7 +1065,7 @@ impl<'p> Checker<'p> {
                 }
                 if !self.text_u16(right).is_empty() && !self.check_and_report_error_for_extending_interface(node) {
                     let containing = if self.is_this_type_parameter(left_type) { apparent } else { left_type };
-                    self.report_nonexistent_property(right, containing);
+                    self.report_nonexistent_property(right, containing, unchecked_js);
                 }
                 return self.intrinsics.error;
             };

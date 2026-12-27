@@ -238,7 +238,7 @@ impl<'p> Checker<'p> {
             }
             if suggestion != 0 {
                 let suggestion_name = self.symbol_to_string(suggestion);
-                let unchecked_js = self.is_unchecked_js_suggestion(location, suggestion);
+                let unchecked_js = self.is_unchecked_js_suggestion(location, suggestion, false);
                 let found = if meaning == sf::NAMESPACE {
                     d::Cannot_find_namespace_0_Did_you_mean_1
                 } else if unchecked_js {
@@ -256,7 +256,11 @@ impl<'p> Checker<'p> {
                     let related = self.diagnostic_for_node(declaration, d::_0_is_declared_here, &[&suggestion_name]);
                     diagnostic.related.push(related);
                 }
-                self.add_diagnostic(diagnostic);
+                if !unchecked_js {
+                    self.add_diagnostic(diagnostic);
+                } else {
+                    self.add_suggestion(diagnostic);
+                }
             }
         }
         if suggestion == 0 && suggested_lib.is_none() {
@@ -265,11 +269,32 @@ impl<'p> Checker<'p> {
         self.suggestion_count += 1;
     }
 
-    fn is_unchecked_js_suggestion(&mut self, node: Node, _suggestion: SymbolId) -> bool {
-        if self.is_in_js_file(node) {
-            self.unported("isUncheckedJSSuggestion");
+    /// Whether a spelling suggestion is only a hint: plain JavaScript that nothing asked to check.
+    pub(crate) fn is_unchecked_js_suggestion(&mut self, node: Node, suggestion: SymbolId, exclude_classes: bool) -> bool {
+        if node.is_none() || !self.is_in_js_file(node) || self.program.options.check_js.is_some() {
+            return false;
         }
-        false
+        if self.program.files[node.file as usize].tree.check_js_directive.is_some() {
+            return false;
+        }
+        let (mut declaration_file, mut value_declaration, mut flags) = (None, Node::NONE, 0);
+        if suggestion != 0 {
+            declaration_file = self.symbol(suggestion).declarations.first().map(|d| d.file);
+            value_declaration = self.symbol(suggestion).value_declaration;
+            flags = self.symbol(suggestion).flags;
+        }
+        // A class with no `extends` and no decorators.
+        let plain_class = value_declaration.is_none()
+            || !u::is_class_like(self.tree(value_declaration), value_declaration.id)
+            || !self.elements(value_declaration, F::HeritageClauses).is_empty()
+            || self.elements(value_declaration, F::Modifiers).into_iter().any(|m| self.kind(m) == k::DECORATOR);
+        let from_global = declaration_file.is_some_and(|f| f != node.file && !self.is_external_or_common_js_module(f));
+        let on_this = node.is_some()
+            && self.kind(node) == k::PROPERTY_ACCESS_EXPRESSION
+            && self.kind(self.expression(node)) == k::THIS_KEYWORD;
+        !from_global
+            && !(exclude_classes && suggestion != 0 && flags & sf::CLASS != 0 && plain_class)
+            && !(exclude_classes && on_this && plain_class)
     }
 
     pub(crate) fn check_and_report_error_for_missing_prefix(&mut self, location: Node, name: Atom) -> bool {
@@ -483,7 +508,7 @@ impl<'p> Checker<'p> {
         if self.flags(declared) & crate::generated::flags::type_flags::UNION == 0 {
             return false;
         }
-        self.unported("maybeMappedType")
+        self.all_types_assignable_to_kind_strict(declared, crate::generated::flags::type_flags::STRING_OR_NUMBER_LITERAL)
     }
 
     fn check_and_report_error_for_using_namespace_as_type_or_value(&mut self, location: Node, name: Atom, meaning: u32) -> bool {

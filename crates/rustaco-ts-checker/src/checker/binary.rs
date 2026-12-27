@@ -747,6 +747,13 @@ impl<'p> Checker<'p> {
         boolean
     }
 
+    pub(crate) fn all_types_assignable_to_kind_strict(&mut self, t: TypeId, kind: u32) -> bool {
+        if self.flags(t) & tf::UNION != 0 {
+            return self.types_of(t).into_iter().all(|part| self.all_types_assignable_to_kind_strict(part, kind));
+        }
+        self.is_type_assignable_to_kind_strict(t, kind, true)
+    }
+
     pub(crate) fn all_types_assignable_to_kind(&mut self, t: TypeId, kind: u32) -> bool {
         if self.flags(t) & tf::UNION != 0 {
             for part in self.types_of(t) {
@@ -770,7 +777,9 @@ impl<'p> Checker<'p> {
                 self.check_external_emit_helpers(left);
             }
             if self.node_links(left).resolved_symbol.is_none() && self.containing_class(left).is_some() {
-                self.report_nonexistent_property(left, right_type);
+                let right_symbol = self.ty(right_type).symbol;
+                let unchecked_js = self.is_unchecked_js_suggestion(left, right_symbol, true);
+                self.report_nonexistent_property(left, right_type, unchecked_js);
             }
         } else {
             let checked = self.check_non_null_type(left_type, left);

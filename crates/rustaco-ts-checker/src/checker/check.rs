@@ -377,6 +377,10 @@ impl<'p> Checker<'p> {
                     self.check_source_element(expression);
                 }
             }
+            k::JS_DOC_TYPE_EXPRESSION => {
+                let written = self.type_node(node);
+                self.check_source_element(written);
+            }
             k::JS_DOC_SATISFIES_TAG => self.check_js_doc_satisfies_tag(node),
             k::JS_DOC_THIS_TAG => {
                 let host = u::effective_js_doc_host(self.tree(node), node.id);
@@ -549,8 +553,18 @@ impl<'p> Checker<'p> {
             self.error(node, d::JSDoc_may_only_appear_in_the_last_parameter_of_a_signature, &[]);
         }
         let tag = self.parent(parent);
-        if tag.is_none() || self.kind(self.parent(tag)) != k::JS_DOC_PARAMETER_TAG {
+        if tag.is_none() || self.kind(tag) != k::JS_DOC_PARAMETER_TAG {
             self.error(node, d::JSDoc_may_only_appear_in_the_last_parameter_of_a_signature, &[]);
+            return;
+        }
+        let parameter = self.parameter_symbol_from_js_doc(tag);
+        if parameter == 0 {
+            return;
+        }
+        let signature = u::host_signature_from_js_doc(self.tree(tag), tag.id);
+        let last = if signature == 0 { None } else { self.elements(self.at(tag, signature), F::Parameters).last().copied() };
+        if last.is_none_or(|p| self.node_symbol(p) != parameter) {
+            self.error(node, d::A_rest_parameter_must_be_last_in_a_parameter_list, &[]);
         }
     }
 

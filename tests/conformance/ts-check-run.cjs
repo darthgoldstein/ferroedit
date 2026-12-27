@@ -509,7 +509,8 @@ async function main() {
         let value;
         try {
           value = feature.expected(ts, c);
-        } catch {
+        } catch (e) {
+          if (process.env.WHY) console.log(c.name, String(e && e.stack).slice(0, 600));
           skipped++;
           continue;
         }

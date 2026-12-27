@@ -1196,6 +1196,16 @@ impl<'p> Checker<'p> {
             {
                 return false;
             }
+            // A name that leads nowhere can't be written here either.
+            let mut first = expression;
+            while self.kind(first) == k::PROPERTY_ACCESS_EXPRESSION {
+                first = self.expression(first);
+            }
+            if self.kind(first) == k::IDENTIFIER
+                && self.resolve_entity_name(first, sf::VALUE | sf::EXPORT_VALUE, true, true, builder.enclosing) == 0
+            {
+                return false;
+            }
         }
         for declaration in declarations {
             if self.has_late_bindable_name(declaration) {

@@ -386,6 +386,36 @@ impl Service {
         Some(out)
     }
 
+    /// The quick fixes of the diagnostics with `codes` from `start` to `end`.
+    #[wasm_bindgen(js_name = codeFixes)]
+    pub fn code_fixes(&mut self, file_name: &str, start: u32, end: u32, codes: Vec<u32>) -> Option<String> {
+        let (checker, file) = self.at(file_name)?;
+        let found = checker.code_fixes(file, start, end, &codes);
+        let mut out = String::new();
+        json::array(&found, &mut out, |fix, out| {
+            out.push_str("{\"fixName\":");
+            text(fix.fix_name, out);
+            out.push_str(",\"description\":");
+            json::string(&fix.description, out);
+            out.push_str(",\"changes\":");
+            json::array(&fix.changes, out, |file, out| {
+                out.push_str("{\"fileName\":");
+                text(&file.file_name, out);
+                out.push_str(",\"textChanges\":");
+                json::array(&file.changes, out, |change, out| {
+                    out.push_str("{\"span\":");
+                    span(change.start, change.length, out);
+                    out.push_str(",\"newText\":");
+                    json::string(&change.new_text, out);
+                    out.push('}');
+                });
+                out.push('}');
+            });
+            out.push('}');
+        });
+        Some(out)
+    }
+
     /// `flags` holds the preferences: 1 literal parameter names, 2 all parameter names, 4 names
     /// that match the argument, 8 parameter types, 16 variable types, 32 hide types matching the
     /// name, 64 property types, 128 return types, 256 enum values, 512 interactive.

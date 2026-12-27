@@ -1507,7 +1507,7 @@ divergences.
     that needs types. A page opts in through Monaco's own
     `MonacoEnvironment.getWorkerUrl`; the pinned worker is still the
     default. `ts-worker-run.cjs` compares the two through Monaco's
-    worker API: 1,486 of 1,486 answers match. Median times there:
+    worker API: 1,716 of 1,716 answers match. Median times there:
     first syntactic diagnostics 2.3ms against 296ms; first semantic
     diagnostics 190ms against 1.8ms (the Rust worker builds the program
     then, the pinned one at the syntactic request); after an edit to a
@@ -1515,8 +1515,17 @@ divergences.
     diagnostics 35ms against 28ms. The Rust service rebuilds the
     program and checker on every change and reuses only unchanged
     parses; that is the known performance gap here.
-    Gaps: quick fixes (`getCodeFixesAtPosition` returns none; about
-    12,000 lines of TypeScript to port); emit (`getEmitOutput` returns
+    Quick fixes (2026-12-27): `checker/code_fixes.rs` answers
+    spelling, unused declarations, missing `const`, missing `this.`,
+    unreachable code, unused labels, missing call parentheses, `NaN`
+    comparisons, `extends` to `implements`, `=` to `:`, bigint,
+    accidental call parentheses, unnecessary `await` and `const` to
+    `let`. `ts-check-run.cjs --feature=codefixes` compares those: 197
+    of 197 targeted cases, and 779 of 779 broken-code cases with
+    `WIDE=1`. It also lists the pinned compiler's other fixes by how
+    often it offered them.
+    Gaps: the other quick fixes (import fixes, infer from usage,
+    missing member and the rest of the 72 registrations); emit (`getEmitOutput` returns
     none; transforms and printer are about 34,000 lines); compiler
     option diagnostics return none; module-name completions through
     `paths`/`baseUrl`; a few checker paths report themselves

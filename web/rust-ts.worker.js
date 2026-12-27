@@ -269,8 +269,8 @@ class RustTypeScriptWorker {
     return { outputFiles: [], emitSkipped: true };
   }
 
-  async getCodeFixesAtPosition() {
-    return [];
+  getCodeFixesAtPosition(fileName, start, end, errorCodes) {
+    return this._ask(fileName, [], (service) => parse(service.codeFixes(fileName, start, end, new Uint32Array(errorCodes))) ?? []);
   }
 
   async updateExtraLibs(extraLibs) {

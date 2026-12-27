@@ -49,7 +49,14 @@
       const source = model.getValue();
       out.push(['syntactic', (await timed('syntactic', worker.getSyntacticDiagnostics(file))).map(diagnostic)]);
       out.push(['semantic', (await timed('semantic', worker.getSemanticDiagnostics(file))).map(diagnostic)]);
-      out.push(['suggestion', (await timed('suggestion', worker.getSuggestionDiagnostics(file))).map(diagnostic)]);
+      const suggestions = await timed('suggestion', worker.getSuggestionDiagnostics(file));
+      out.push(['suggestion', suggestions.map(diagnostic)]);
+      // The quick fixes of each diagnostic, of the kinds the port has.
+      for (const d of [...await worker.getSemanticDiagnostics(file), ...suggestions]) {
+        const fixes = await worker.getCodeFixesAtPosition(file, d.start, d.start + d.length, [d.code], { tabSize: 4, indentSize: 4 });
+        out.push([`fixes ${d.start} ${d.code}`, fixes.filter((f) => c.ported.includes(f.fixName)).map((f) => [f.description,
+          f.changes.map((x) => [x.fileName, x.textChanges.map((t) => [span(t.span), t.newText])])])]);
+      }
       out.push(['outline', tree(await timed('outline', worker.getNavigationTree(file)))]);
       out.push(['format', (await worker.getFormattingEditsForDocument(file, { tabSize: 4, indentSize: 4, convertTabsToSpaces: true, insertSpaceAfterCommaDelimiter: true })).map((e) => [span(e.span), e.newText])]);
       out.push(['inlay', (await timed('inlay', worker.provideInlayHints(file, 0, source.length))).map((h) => [h.text, h.position, h.kind])]);

@@ -89,11 +89,33 @@ promise.then((v) => v.toFixed());
     },
   },
   {
+    name: 'quick-fixes',
+    language: 'typescript',
+    options: { allowNonTsExtensions: true, target: 99, strict: true, noUnusedLocals: true, noUnusedParameters: true },
+    files: {
+      'main.ts': `import { largest, Circle } from './nowhere';
+const counter = 1;
+countr;
+x = 1;
+class A { value = 1; get() { return value; } }
+export function f(unused: number) { const count = 0; count = 1; return 2; dead(); }
+declare function dead(): void;
+export const big = 9007199254740993;
+`,
+    },
+  },
+  {
     name: 'syntax-errors',
     language: 'typescript',
     files: { 'main.ts': `const x = ;\nfunction f( {\n  return 1\n}\nclass C { m() { if (true) }\n` },
   },
 ];
+
+// The quick fixes the port has, as ts-check-run.cjs lists them.
+const PORTED = ['addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
+  'forgottenThisPropertyAccess', 'unusedIdentifier', 'fixUnreachableCode', 'fixUnusedLabel', 'fixMissingCallParentheses', 'spelling',
+  'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet'];
+for (const c of cases) c.ported = PORTED;
 
 async function main() {
   const server = spawn('python3', ['-m', 'http.server', String(PORT), '--directory', ROOT], { stdio: 'ignore' });

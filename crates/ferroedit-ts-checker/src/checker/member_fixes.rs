@@ -153,7 +153,8 @@ impl<'p> Checker<'p> {
                 self.add_function(fixes, grandparent, &name, true, scope, out);
                 return;
             }
-            if common_js && module.is_none() && declarations.iter().any(|&n| self.kind(n) == k::SOURCE_FILE) {
+            // A CommonJS file's missing method is offered nothing further.
+            if common_js {
                 return;
             }
         }
@@ -831,7 +832,16 @@ impl<'p> Checker<'p> {
             let (from, to) = (self.fix_start(body) as usize, self.end(body) as usize);
             let multiline = fixes.text[from..to].iter().any(|&c| is_line_break(c));
             match statements.last() {
-                Some(&last) if multiline => self.insert_after_member(fixes, &mut tracker, last, &[(0, line)]),
+                Some(&last) if multiline => {
+                    // `needSemicolonBetween` two statements.
+                    let end = self.end(last);
+                    let statement = !matches!(self.kind(last), k::BLOCK | k::FUNCTION_DECLARATION | k::CLASS_DECLARATION)
+                        && (k::VARIABLE_STATEMENT..=k::DEBUGGER_STATEMENT).contains(&self.kind(last));
+                    if statement && fixes.text[end as usize - 1] != u16::from(b';') && self.probably_uses_semicolons(fixes.file) {
+                        tracker.changes.push((fixes.file, end, end, units(";")));
+                    }
+                    self.insert_after_member(fixes, &mut tracker, last, &[(0, line)])
+                }
                 _ => self.replace_block(fixes, &mut tracker, body, &[], &[line]),
             }
             d::Initialize_property_0_in_the_constructor

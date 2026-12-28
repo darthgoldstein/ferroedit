@@ -1592,8 +1592,8 @@ impl<'p> Checker<'p> {
             expanded = self.signatures[signature as usize].parameters.iter().map(|&s| Parameter::Symbol(s)).collect();
         }
         builder.length += 3;
-        // Only the signature asked for, not those written inside it.
-        let write_arguments = std::mem::take(&mut builder.signature_type_arguments);
+        // The flag stands for the signatures written inside this one too.
+        let write_arguments = builder.signature_type_arguments;
         let (target, mapper) = (self.signatures[signature as usize].target, self.signatures[signature as usize].mapper);
         let target_parameters = if write_arguments && target != 0 && mapper != 0 {
             self.signatures[target as usize].type_parameters.clone().filter(|p| !p.is_empty())

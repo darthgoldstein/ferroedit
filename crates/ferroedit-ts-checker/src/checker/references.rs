@@ -1589,7 +1589,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getExportSpecifierLocalTargetSymbol`
-    fn export_specifier_local_target(&mut self, specifier: Node) -> SymbolId {
+    pub(crate) fn export_specifier_local_target(&mut self, specifier: Node) -> SymbolId {
         let property = self.child(specifier, F::PropertyName);
         let name = if property.is_some() { property } else { self.name(specifier) };
         let declaration = self.parent(self.parent(specifier));

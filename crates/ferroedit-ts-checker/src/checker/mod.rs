@@ -7,6 +7,7 @@ mod access;
 mod accessor_fix;
 mod assignment_types;
 mod attribute_fix;
+mod decorator_fix;
 mod install_fix;
 mod small_fixes;
 mod async_function;

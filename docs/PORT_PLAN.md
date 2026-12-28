@@ -1501,8 +1501,8 @@ divergences.
     451, definition 450 of 450 (1 skipped), signaturehelp 448 of 448,
     completions 467 of 467 (2 skipped), references and rename 465 of 465
     each, highlights 465 of 465 (464 in the sweep; rerun after a fix),
-    inlayhints 456 of 456, codefixes 533 of 535 (5 skipped) and options
-    44 of 44. That is 6,421 of 6,423 cases. All 779 broken-code quick
+    inlayhints 456 of 456, codefixes 535 of 537 (5 skipped) and options
+    44 of 44. That is 6,423 of 6,425 cases. All 779 broken-code quick
     fix cases (`WIDE=1`, 3 skipped) match too. A skipped case is one
     where the pinned compiler itself throws.
     Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
@@ -1575,10 +1575,9 @@ divergences.
     namespace or a UMD global, and that name a module by `baseUrl` or
     `paths`.
     Gaps: of the 65 quick-fix names a text scan of the pinned
-    file finds, `fixEnableJsxFlag`, `fixModuleOption`,
-    `fixTargetOption` (all three return nothing without a config file, which
-    the worker has none of) and
-    `fixUnreferenceableDecoratorMetadata` are not ported; the
+    file finds, `fixEnableJsxFlag`, `fixModuleOption` and
+    `fixTargetOption` are not ported: all three return nothing without
+    a config file, which the worker has none of. Also: the
     `resolution-mode` fix always writes `"import"`; emit (`getEmitOutput` returns none;
     transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic

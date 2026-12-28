@@ -96,14 +96,6 @@ const IMPORT_CODES: &[Message] = &[
     d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
     d::Cannot_find_namespace_0,
     d::_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead,
-    d::_0_is_defined_as_an_accessor_in_class_1_but_is_overridden_here_in_2_as_an_instance_property,
-    d::Type_0_is_not_comparable_to_type_1,
-    d::super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class,
-    d::An_index_signature_parameter_type_cannot_be_a_literal_type_or_generic_type_Consider_using_a_mapped_object_type_instead,
-    d::Cannot_find_module_0_or_its_corresponding_type_declarations,
-    d::_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor,
-    d::Type_only_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
-    d::Type_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
     d::_0_only_refers_to_a_type_but_is_being_used_as_a_value_here,
     d::No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer,
     d::_0_cannot_be_used_as_a_value_because_it_was_imported_using_import_type,
@@ -244,6 +236,9 @@ impl<'p> Checker<'p> {
         }
         if is(&[d::Cannot_find_module_0_or_its_corresponding_type_declarations]) {
             self.fix_cannot_find_module(fixes, start, out);
+        }
+        if is(&[d::A_type_referenced_in_a_decorated_signature_must_be_imported_with_import_type_or_a_namespace_import_when_isolatedModules_and_emitDecoratorMetadata_are_enabled]) {
+            self.fix_decorator_metadata(fixes, start, out);
         }
         if is(&[d::This_may_be_converted_to_an_async_function]) {
             self.fix_convert_to_async_function(fixes, start, out);

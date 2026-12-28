@@ -1496,13 +1496,13 @@ divergences.
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
     compiler. Cases that match, by `--feature` (2026-12-28, one sweep at
-    c3e1b2d, completions and codefixes rerun after it): diagnostics, suggestions and locations 447 of 447 each,
-    files and globals 27 of 27 each, corpus 782 of 782, quickinfo 451 of
-    451, definition 450 of 450 (1 skipped), signaturehelp 448 of 448,
-    completions 467 of 467 (2 skipped), references and rename 465 of 465
-    each, highlights 465 of 465 (464 in the sweep; rerun after a fix),
-    inlayhints 456 of 456, codefixes 535 of 537 (5 skipped) and options
-    44 of 44. That is 6,423 of 6,425 cases. All 779 broken-code quick
+    639ba63): diagnostics, suggestions and locations 465 of 465 each,
+    files and globals 27 of 27 each, corpus 782 of 782, quickinfo 469 of
+    469, definition 468 of 468 (1 skipped), signaturehelp 466 of 466,
+    completions 476 of 476 (2 skipped), references, rename and highlights
+    483 of 483 each, inlayhints 474 of 474, codefixes 538 of 540 (5
+    skipped) and options 44 of 44. That is 6,615 of 6,617 cases; the two
+    that differ are both quick-fix formatting. All 779 broken-code quick
     fix cases (`WIDE=1`, 3 skipped) match too. A skipped case is one
     where the pinned compiler itself throws.
     Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
@@ -1578,14 +1578,13 @@ divergences.
     file finds, `fixEnableJsxFlag`, `fixModuleOption` and
     `fixTargetOption` are not ported: all three return nothing without
     a config file, which the worker has none of. Also: the
-    `resolution-mode` fix always writes `"import"`; hover differs at
-    some positions of `zod`, `pdf-lib` and `ajv` (compared as extra cases,
-    2026-12-28; diagnostics 473 of 473 and completions 473 of 473 there).
-    In `pdf-lib`: an index signature from a computed key over a local
-    prints as `[font.name]` for TypeScript's `[x: string]`, and a method
-    on a union of classes prints a two-member return type where
-    TypeScript prints one; neither reproduces in a small case yet. `zod`
-    and `ajv` are not looked into. Also: emit (`getEmitOutput` returns none;
+`resolution-mode` fix always writes `"import"`. On real packages
+    given as extra cases (2026-12-28) hover still differs at some
+    positions: `zod` at 62 (57 are the order of literal types in a
+    union, 3 to 5 add default type arguments inside a qualified name),
+    `pdf-lib` at 1 (a method on a union of classes prints two return
+    types for TypeScript's one) and `ajv` at 1 (a signature is cut short
+    with `... 1 more ...`). Also: emit (`getEmitOutput` returns none;
     transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The

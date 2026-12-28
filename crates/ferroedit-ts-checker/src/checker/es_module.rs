@@ -41,7 +41,7 @@ fn is_reserved_word(text: &[u16]) -> bool {
 }
 
 /// `moduleSpecifierToValidIdentifier`
-fn module_identifier(specifier: &[u16]) -> Vec<u16> {
+pub(crate) fn module_identifier(specifier: &[u16]) -> Vec<u16> {
     let text = String::from_utf16_lossy(specifier);
     let extensions = [".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx", ".json"];
     let without = extensions.iter().find_map(|e| text.strip_suffix(e)).unwrap_or(&text);

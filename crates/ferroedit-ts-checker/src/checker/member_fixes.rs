@@ -403,14 +403,7 @@ impl<'p> Checker<'p> {
     /// A new string literal with the file's quotes.
     pub(crate) fn string_literal(&self, fixes: &Fixes, value: &[u16]) -> Vec<u16> {
         // The quotes are those of the file the error is in, also for a fix that writes elsewhere.
-        let text = &self.program.files[fixes.origin as usize].text;
-        let quote = self
-            .elements(self.source_file_node(fixes.origin), F::Statements)
-            .into_iter()
-            .filter(|&s| self.kind(s) == k::IMPORT_DECLARATION)
-            .map(|s| self.child(s, F::ModuleSpecifier))
-            .find(|&s| s.is_some() && self.kind(s) == k::STRING_LITERAL)
-            .map_or(u16::from(b'"'), |s| text[self.fix_start(s) as usize]);
+        let quote = self.file_quote(fixes.origin);
         let mut out = vec![quote];
         for &c in value {
             match c {

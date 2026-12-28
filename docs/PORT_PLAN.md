@@ -1578,7 +1578,14 @@ divergences.
     file finds, `fixEnableJsxFlag`, `fixModuleOption` and
     `fixTargetOption` are not ported: all three return nothing without
     a config file, which the worker has none of. Also: the
-    `resolution-mode` fix always writes `"import"`; emit (`getEmitOutput` returns none;
+    `resolution-mode` fix always writes `"import"`; hover differs at
+    some positions of `zod`, `pdf-lib` and `ajv` (compared as extra cases,
+    2026-12-28; diagnostics 473 of 473 and completions 473 of 473 there).
+    In `pdf-lib`: an index signature from a computed key over a local
+    prints as `[font.name]` for TypeScript's `[x: string]`, and a method
+    on a union of classes prints a two-member return type where
+    TypeScript prints one; neither reproduces in a small case yet. `zod`
+    and `ajv` are not looked into. Also: emit (`getEmitOutput` returns none;
     transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The

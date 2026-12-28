@@ -266,11 +266,18 @@ impl<'p> Checker<'p> {
         // `typeof a.b` looks `a` up as a value; a qualified type name looks it up as a namespace.
         let meaning = if leftmost != name && meaning != sf::VALUE | sf::EXPORT_VALUE { sf::NAMESPACE } else { meaning };
         let written = self.resolve_entity_name(leftmost, meaning, true, true, Node::NONE);
+        // A parameter is in the scope a signature is written in.
+        if written != 0 && self.is_parameter_symbol(written) {
+            return true;
+        }
         let here = self.resolve_entity_name(leftmost, meaning, true, true, builder.enclosing);
         if written != 0 && self.symbol(written).flags & sf::TYPE_PARAMETER != 0 {
             return true;
         }
         if here == self.unknown_symbol || (here == 0) != (written == 0) {
+            return false;
+        }
+        if here != 0 && self.is_declared_inside_a_function(here) {
             return false;
         }
         // A name a comment imports is never visible to declarations (`hasVisibleDeclarations`).
@@ -297,6 +304,20 @@ impl<'p> Checker<'p> {
                 let (t, _) = self.reused_node_type(node, builder);
                 self.print_type(t, builder)
             }
+        }
+    }
+
+    /// `tryVisitSimpleTypeNode`: a reference that cannot be kept fails the `keyof` or indexed
+    /// access around it, which is then printed from its type as a whole.
+    fn reuse_simple_type(&mut self, node: Node, builder: &mut Builder, failed: &mut bool) -> Option<Printed> {
+        let mut inner = node;
+        while self.kind(inner) == k::PARENTHESIZED_TYPE {
+            inner = self.child(inner, F::Type);
+        }
+        match self.kind(inner) {
+            k::TYPE_REFERENCE | k::TYPE_QUERY | k::INDEXED_ACCESS_TYPE => self.reuse_type_worker(inner, builder, failed),
+            k::TYPE_OPERATOR if self.operator(inner) == k::KEY_OF_KEYWORD => self.reuse_type_worker(inner, builder, failed),
+            _ => Some(self.reuse_type(node, builder, failed)),
         }
     }
 
@@ -359,7 +380,7 @@ impl<'p> Checker<'p> {
                 Printed::of(Shape::Query, concat(&[&utf16("typeof "), &text, &arguments]))
             }
             k::INDEXED_ACCESS_TYPE => {
-                let object = self.reuse_child(node, F::ObjectType, builder, failed).postfix_operand();
+                let object = self.reuse_simple_type(self.child(node, F::ObjectType), builder, failed)?.postfix_operand();
                 let index = self.reuse_child(node, F::IndexType, builder, failed).text;
                 Printed::atom(concat(&[&object, &utf16("["), &index, &utf16("]")]))
             }
@@ -369,7 +390,11 @@ impl<'p> Checker<'p> {
                     k::UNIQUE_KEYWORD => "unique ",
                     _ => "readonly ",
                 };
-                let operand = self.reuse_child(node, F::Type, builder, failed).operator_operand();
+                let operand = if self.operator(node) == k::KEY_OF_KEYWORD {
+                    self.reuse_simple_type(self.child(node, F::Type), builder, failed)?.operator_operand()
+                } else {
+                    self.reuse_child(node, F::Type, builder, failed).operator_operand()
+                };
                 Printed::of(Shape::Operator, concat(&[&utf16(word), &operand]))
             }
             k::PARENTHESIZED_TYPE => {
@@ -569,6 +594,29 @@ impl<'p> Checker<'p> {
         })
     }
 
+    fn is_parameter_symbol(&self, symbol: SymbolId) -> bool {
+        let declaration = self.symbol(symbol).value_declaration;
+        declaration.is_some() && u::is_part_of_parameter_declaration(self.tree(declaration), declaration.id)
+    }
+
+    /// Whether a name is local to a function or block, and so never visible to declarations
+    /// (`isDeclarationVisible`). Type parameters and parameters are seen where they resolve.
+    fn is_declared_inside_a_function(&mut self, symbol: SymbolId) -> bool {
+        if self.symbol(symbol).flags & sf::TYPE_PARAMETER != 0 || self.is_parameter_symbol(symbol) {
+            return false;
+        }
+        let Some(&declaration) = self.symbol(symbol).declarations.first() else { return false };
+        let mut node = self.parent(declaration);
+        while node.is_some() {
+            match self.kind(node) {
+                k::SOURCE_FILE | k::MODULE_DECLARATION => return false,
+                k::BLOCK => return true,
+                _ => node = self.parent(node),
+            }
+        }
+        false
+    }
+
     fn serialize_type_name(&mut self, name: Node, meaning: u32, builder: &mut Builder) -> Option<Printed> {
         let symbol = self.resolve_entity_name(name, meaning, true, false, Node::NONE);
         if symbol == 0 {
@@ -578,6 +626,9 @@ impl<'p> Checker<'p> {
         // resolves to nothing is written as the first import here that resolves to nothing too.
         let exported = symbol != self.unknown_symbol
             && (self.symbol(symbol).parent != 0 || self.is_exported_from_its_module(symbol));
+        if self.is_declared_inside_a_function(symbol) {
+            return None;
+        }
         if !exported {
             let chain = self.accessible_symbol_chain(symbol, builder.enclosing, meaning)?;
             let first = chain.first().copied()?;

@@ -184,6 +184,7 @@ impl<'p> Checker<'p> {
                         && (!(matches && constructor) || matches!(self.kind(d), k::CLASS_DECLARATION | k::CLASS_EXPRESSION))
                 })
                 .collect();
+            let declarations = self.without_expandos(&declarations);
             let mut definitions: Vec<DefinitionSpan> = declarations.into_iter().map(|d| self.definition_of_node(d)).collect();
             if self.kind(node) == k::SUPER_KEYWORD {
                 definitions.insert(0, signature);
@@ -408,10 +409,14 @@ impl<'p> Checker<'p> {
                 return found;
             }
         }
-        // Properties added by assignment are left out when there is a real declaration.
-        let without: Vec<Node> = declarations.iter().copied().filter(|&d| !self.is_expando_declaration(d)).collect();
-        let declarations = if without.is_empty() { declarations.to_vec() } else { without };
+        let declarations = self.without_expandos(&declarations);
         declarations.into_iter().map(|d| self.definition_of_node(d)).collect()
+    }
+
+    /// Properties added by assignment are left out when there is a real declaration.
+    fn without_expandos(&self, declarations: &[Node]) -> Vec<Node> {
+        let without: Vec<Node> = declarations.iter().copied().filter(|&d| !self.is_expando_declaration(d)).collect();
+        if without.is_empty() { declarations.to_vec() } else { without }
     }
 
     /// `isExpandoDeclaration`

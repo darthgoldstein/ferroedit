@@ -317,7 +317,7 @@ impl<'p> Checker<'p> {
             Invocation::TypeArguments(called) => (called, self.get_symbol_at_location(called)),
             Invocation::Contextual { enclosing, symbol, .. } => (enclosing, symbol),
         };
-        let target = if symbol == 0 { Vec::new() } else { self.symbol_to_display(symbol, Node::NONE, 0) };
+        let target = if symbol == 0 { Vec::new() } else { self.symbol_to_display_without_arguments(symbol, Node::NONE, 0) };
         Some(self.signature_help_of(&info, candidates, resolved, &target, enclosing))
     }
 
@@ -392,7 +392,7 @@ impl<'p> Checker<'p> {
                     let target = if target_symbol == 0 {
                         Vec::new()
                     } else {
-                        self.symbol_to_display(target_symbol, source_file, 0)
+                        self.symbol_to_display_without_arguments(target_symbol, source_file, 0)
                     };
                     return Some(self.signature_help_of(info, signatures.to_vec(), first, &target, enclosing));
                 }

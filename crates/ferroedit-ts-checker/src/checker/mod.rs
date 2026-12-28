@@ -172,6 +172,8 @@ pub struct Checker<'p> {
     pub undefined_symbol: SymbolId,
     pub global_this_symbol: SymbolId,
     /// Set while a symbol's own name is written for a hover.
+    /// Whether a name is written without its containers' type parameters.
+    without_container_arguments: bool,
     pub(crate) external_aliases_only: bool,
     /// The call whose candidates are asked for, and the candidates found for it.
     pub(crate) candidates_wanted: Node,
@@ -378,6 +380,7 @@ impl<'p> Checker<'p> {
             empty_symbols: 0,
             undefined_symbol: 0,
             global_this_symbol: 0,
+            without_container_arguments: false,
             external_aliases_only: false,
             candidates_wanted: Node::NONE,
             display_limit: print::HOVER_TRUNCATION_LENGTH,

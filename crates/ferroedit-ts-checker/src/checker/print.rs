@@ -415,6 +415,15 @@ impl<'p> Checker<'p> {
         self.symbol_to_display_with(symbol, enclosing, meaning, false)
     }
 
+    /// The same without `WriteTypeParametersOrArguments`: no container shows its type
+    /// parameters.
+    pub(crate) fn symbol_to_display_without_arguments(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
+        self.without_container_arguments = true;
+        let text = self.symbol_to_display_with(symbol, enclosing, meaning, true);
+        self.without_container_arguments = false;
+        text
+    }
+
     fn symbol_to_display_with(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, external_only: bool) -> Vec<u16> {
         self.external_aliases_only = external_only;
         let chain = self.symbol_chain(symbol, enclosing, meaning);
@@ -434,7 +443,7 @@ impl<'p> Checker<'p> {
         let mut length = 0;
         for i in (0..chain.len()).rev() {
             let written = names[i].len();
-            if let Some(&next) = chain.get(i + 1) {
+            if let Some(&next) = chain.get(i + 1).filter(|_| !self.without_container_arguments) {
                 let arguments;
                 (arguments, length) = self.container_type_arguments(chain[i], next, enclosing, length);
                 names[i].extend(arguments);

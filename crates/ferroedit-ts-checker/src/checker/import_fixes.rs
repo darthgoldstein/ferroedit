@@ -1024,6 +1024,29 @@ impl<'p> Checker<'p> {
     }
 
     /// The specifier the importing file would name a module by.
+    /// `getModuleSpecifierEndingPreference`: the extension to write for `target`, when the
+    /// first relative import of `file` has one.
+    fn written_extension(&mut self, file: u32, target: &str) -> Option<&'static str> {
+        let f = &self.program.files[file as usize];
+        let written = f.imports.iter().map(|&id| Node { file, id }).filter(|&n| self.kind(n) == k::STRING_LITERAL).find_map(|n| {
+            let text = String::from_utf16_lossy(self.text_u16(n));
+            let relative = text == "." || text == ".." || text.starts_with("./") || text.starts_with("../") || text.starts_with('/');
+            let unsupported = [".mts", ".mjs", ".cts", ".cjs"].iter().any(|e| text.ends_with(e));
+            (relative && !unsupported).then(|| [".js", ".jsx", ".ts", ".tsx"].iter().any(|e| text.ends_with(e)))
+        });
+        if written != Some(true) || self.program.options.written.contains_key("allowImportingTsExtensions") {
+            return None;
+        }
+        let preserve = self.program.options.jsx == Some(1);
+        if target.ends_with(".json") {
+            None
+        } else if target.ends_with(".tsx") || target.ends_with(".jsx") {
+            Some(if preserve { ".jsx" } else { ".js" })
+        } else {
+            Some(".js")
+        }
+    }
+
     fn module_specifier(&mut self, file: u32, info: ExportInfo) -> Option<Vec<u16>> {
         let Some(target) = info.file else {
             let name = self.atoms.get(self.symbol(info.module).name).to_vec();
@@ -1064,12 +1087,17 @@ impl<'p> Checker<'p> {
         if !relative.starts_with("../") {
             relative = format!("./{relative}");
         }
-        if !classic {
+        // A file that writes extensions on its imports gets one on a new import too.
+        let extension = self.written_extension(file, to);
+        if let Some(extension) = extension {
+            relative.push_str(extension);
+        }
+        if !classic && extension.is_none() {
             if let Some(directory) = relative.strip_suffix("/index") {
                 relative = directory.to_string();
             }
         }
-        if let Some(other) = crate::resolution::Mapping::new(&self.program.options.written).specifier(to, &relative) {
+        if let Some(other) = crate::resolution::Mapping::new(&self.program.options.written).specifier(to, &relative, extension) {
             relative = other;
         }
         Some(units(&relative))

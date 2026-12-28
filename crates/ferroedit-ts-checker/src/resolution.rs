@@ -98,7 +98,7 @@ impl Mapping {
 
     /// `getLocalModuleSpecifier`: the name by `baseUrl` or `paths` that serves better than the
     /// relative one, if there is one.
-    pub(crate) fn specifier(&self, to: &str, relative: &str) -> Option<String> {
+    pub(crate) fn specifier(&self, to: &str, relative: &str, extension: Option<&str>) -> Option<String> {
         if self.base_url.is_none() && self.paths.is_empty() {
             return None;
         }
@@ -107,12 +107,13 @@ impl Mapping {
         let from_base = relative_to(&base, to)?;
         let extensionless = strip_extension(&from_base);
         let minimal = extensionless.strip_suffix("/index").unwrap_or(extensionless);
-        let script = format!("{extensionless}.js");
+        let script = format!("{extensionless}{}", extension.unwrap_or(".js"));
+        let preferred = if extension.is_some() { script.as_str() } else { minimal };
         let by_paths = self.paths.iter().find_map(|(key, list)| {
             list.iter().find_map(|written| {
                 let normalized = normalize_path(written);
                 let pattern = relative_to(&base, &normalized).unwrap_or(normalized);
-                let mut candidates = vec![minimal, extensionless, script.as_str()];
+                let mut candidates = vec![preferred, minimal, extensionless, script.as_str()];
                 if [".ts", ".tsx", ".js", ".jsx", ".json"].iter().any(|e| pattern.ends_with(e)) {
                     candidates.push(from_base.as_str());
                 }
@@ -132,7 +133,7 @@ impl Mapping {
             Some(name) => name,
             None => {
                 self.base_url.as_ref()?;
-                minimal.to_string()
+                preferred.to_string()
             }
         };
         let components = |path: &str| path.strip_prefix("./").unwrap_or(path).matches('/').count();

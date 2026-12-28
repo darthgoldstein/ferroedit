@@ -1576,8 +1576,7 @@ divergences.
     `paths`.
     Gaps: the accessor-override and `resolution-mode` quick fixes and
     the other registrations the cases never reach; of auto-import,
-    `rootDirs` specifiers and the `.js` ending that a file's other
-    imports would ask for; emit (`getEmitOutput` returns none;
+    `rootDirs` specifiers; emit (`getEmitOutput` returns none;
     transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The

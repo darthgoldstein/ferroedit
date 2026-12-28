@@ -1496,28 +1496,28 @@ divergences.
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
     compiler. Cases that match, by `--feature` (2026-12-28, one sweep at
-    c3e1b2d): diagnostics, suggestions and locations 447 of 447 each,
+    c3e1b2d, completions and codefixes rerun after it): diagnostics, suggestions and locations 447 of 447 each,
     files and globals 27 of 27 each, corpus 782 of 782, quickinfo 451 of
     451, definition 450 of 450 (1 skipped), signaturehelp 448 of 448,
-    completions 458 of 458 (2 skipped), references and rename 465 of 465
+    completions 467 of 467 (2 skipped), references and rename 465 of 465
     each, highlights 465 of 465 (464 in the sweep; rerun after a fix),
-    inlayhints 456 of 456, codefixes 529 of 531 (5 skipped; rerun after the sweep) and options
-    44 of 44. That is 6,408 of 6,410 cases. All 779 broken-code quick
+    inlayhints 456 of 456, codefixes 532 of 534 (5 skipped) and options
+    44 of 44. That is 6,420 of 6,422 cases. All 779 broken-code quick
     fix cases (`WIDE=1`, 3 skipped) match too. A skipped case is one
     where the pinned compiler itself throws.
     Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
-    c3e1b2d). `web/rust-ts.worker.js` serves Monaco's worker methods
+    b3496db). `web/rust-ts.worker.js` serves Monaco's worker methods
     from two modules: `ferroedit-ts-wasm-syntax` (611KB, 201KB
-    gzipped) loads with the worker, and `ferroedit-ts-wasm` (3.98MB,
-    1.21MB gzipped) on the first request that needs types. A page opts
+    gzipped) loads with the worker, and `ferroedit-ts-wasm` (4.01MB,
+    1.22MB gzipped) on the first request that needs types. A page opts
     in through Monaco's own `MonacoEnvironment.getWorkerUrl`; the
     pinned worker is still the default. `ts-worker-run.cjs` compares
     the two through Monaco's worker API: 1,753 of 1,753 answers match.
-    Median times there: first syntactic diagnostics 4.8ms against
-    311ms; first semantic diagnostics 191ms against 2ms (the Rust
+    Median times there: first syntactic diagnostics 5.1ms against
+    340ms; first semantic diagnostics 200ms against 2ms (the Rust
     worker builds the program then, the pinned one at the syntactic
-    request); after an edit to a 600-line file, completions 23ms
-    against 8ms and semantic diagnostics 23ms against 32ms. The Rust
+    request); after an edit to a 600-line file, completions 26ms
+    against 9ms and semantic diagnostics 26ms against 31ms. The Rust
     service makes a new checker on every change and reuses unchanged
     parses, bindings and interned names; copying the library symbols
     and merging globals is what is left of the edit cost.
@@ -1574,9 +1574,12 @@ divergences.
     ported since: import fixes that drop `type`, that bring in a JSX
     namespace or a UMD global, and that name a module by `baseUrl` or
     `paths`.
-    Gaps: quick fixes the cases never reach (every fix the pinned
-    compiler offers on them is ported); the `resolution-mode` fix always
-    writes `"import"`; emit (`getEmitOutput` returns none;
+    Gaps: of the 65 quick-fix names a text scan of the pinned
+    file finds, `fixCannotFindModule`, `fixEnableJsxFlag`, `fixModuleOption`,
+    `fixTargetOption` (all four look to need a config file or a package
+    registry the worker lacks; not verified) and
+    `fixUnreferenceableDecoratorMetadata` are not ported; the
+    `resolution-mode` fix always writes `"import"`; emit (`getEmitOutput` returns none;
     transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The

@@ -95,6 +95,9 @@ const IMPORT_CODES: &[Message] = &[
     d::Cannot_find_namespace_0,
     d::_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead,
     d::_0_is_defined_as_an_accessor_in_class_1_but_is_overridden_here_in_2_as_an_instance_property,
+    d::Type_0_is_not_comparable_to_type_1,
+    d::super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class,
+    d::An_index_signature_parameter_type_cannot_be_a_literal_type_or_generic_type_Consider_using_a_mapped_object_type_instead,
     d::_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor,
     d::Type_only_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
     d::Type_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
@@ -226,6 +229,15 @@ impl<'p> Checker<'p> {
             d::Type_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
         ]) {
             self.fix_resolution_mode(fixes, start, out);
+        }
+        if is(&[d::Argument_of_type_0_is_not_assignable_to_parameter_of_type_1, d::Type_0_is_not_assignable_to_type_1, d::Type_0_is_not_comparable_to_type_1]) {
+            self.fix_missing_async(fixes, code, start, length, out);
+        }
+        if is(&[d::super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class]) {
+            self.fix_super_first(fixes, start, out);
+        }
+        if is(&[d::An_index_signature_parameter_type_cannot_be_a_literal_type_or_generic_type_Consider_using_a_mapped_object_type_instead]) {
+            self.fix_mapped_object_type(fixes, start, out);
         }
         if is(&[d::This_may_be_converted_to_an_async_function]) {
             self.fix_convert_to_async_function(fixes, start, out);

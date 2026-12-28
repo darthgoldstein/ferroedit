@@ -7,6 +7,7 @@ mod access;
 mod accessor_fix;
 mod assignment_types;
 mod attribute_fix;
+mod small_fixes;
 mod async_function;
 mod jsdoc;
 mod class_conversion;

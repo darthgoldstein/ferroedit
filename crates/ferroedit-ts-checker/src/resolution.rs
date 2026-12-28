@@ -96,6 +96,22 @@ impl Mapping {
         Mapping { base_url: written.get("baseUrl").filter(|b| !b.is_empty()).cloned(), paths, root_dirs }
     }
 
+    /// `tryGetModuleNameFromRootDirs`: the shortest way from one root directory's tree to the
+    /// other's, both laid over each other, without its extension handled.
+    pub(crate) fn across_root_dirs(&self, from_directory: &str, to: &str) -> Option<String> {
+        let inside = |path: &str| -> Vec<String> {
+            let below = self.root_dirs.iter().filter_map(|root| relative_to(&normalize_path(root), path));
+            below.filter(|r| r != ".." && !r.starts_with("../")).collect()
+        };
+        let targets = inside(to);
+        let ways = inside(from_directory).into_iter().flat_map(|source| {
+            targets.iter().filter_map(move |target| relative_to(&source, target)).map(|way| {
+                if way.starts_with("../") { way } else { format!("./{way}") }
+            })
+        });
+        ways.min_by_key(|way| way.matches('/').count())
+    }
+
     /// `getLocalModuleSpecifier`: the name by `baseUrl` or `paths` that serves better than the
     /// relative one, if there is one.
     pub(crate) fn specifier(&self, to: &str, relative: &str, extension: Option<&str>) -> Option<String> {

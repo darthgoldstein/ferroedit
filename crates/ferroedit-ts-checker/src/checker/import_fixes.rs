@@ -1087,6 +1087,10 @@ impl<'p> Checker<'p> {
         if !relative.starts_with("../") {
             relative = format!("./{relative}");
         }
+        let mapping = crate::resolution::Mapping::new(&self.program.options.written);
+        if let Some(across) = mapping.across_root_dirs(&from[..from.rfind('/').map_or(0, |at| at + 1)], to) {
+            relative = strip_extension(&across).to_string();
+        }
         // A file that writes extensions on its imports gets one on a new import too.
         let extension = self.written_extension(file, to);
         if let Some(extension) = extension {
@@ -1097,7 +1101,7 @@ impl<'p> Checker<'p> {
                 relative = directory.to_string();
             }
         }
-        if let Some(other) = crate::resolution::Mapping::new(&self.program.options.written).specifier(to, &relative, extension) {
+        if let Some(other) = mapping.specifier(to, &relative, extension) {
             relative = other;
         }
         Some(units(&relative))

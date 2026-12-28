@@ -13,7 +13,6 @@ use ferroedit_ts_syntax::utilities as u;
 
 use super::jsdoc_fixes::DocTag;
 use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
-use super::member_fixes::indentation_text;
 use super::data::*;
 use super::Checker;
 use crate::generated::flags::{object_flags as of, signature_flags as sg, symbol_flags as sf, type_flags as tf, union_reduction};

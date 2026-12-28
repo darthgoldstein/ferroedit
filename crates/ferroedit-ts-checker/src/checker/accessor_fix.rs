@@ -9,7 +9,6 @@ use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
 use super::data::*;
 use super::member_fixes::Line;
 use super::Checker;
-use crate::generated::flags::symbol_flags as sf;
 
 impl<'p> Checker<'p> {
     pub(crate) fn fix_property_override_accessor(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {

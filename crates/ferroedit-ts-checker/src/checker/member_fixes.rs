@@ -832,15 +832,7 @@ impl<'p> Checker<'p> {
             let multiline = fixes.text[from..to].iter().any(|&c| is_line_break(c));
             match statements.last() {
                 Some(&last) if multiline => self.insert_after_member(fixes, &mut tracker, last, &[(0, line)]),
-                _ => {
-                    let base = self.column_of_line(fixes, from as u32);
-                    let mut lines: Vec<Line> = vec![(0, units("{"))];
-                    lines.extend(statements.iter().map(|&s| (1, self.node_text(s))));
-                    lines.push((1, line));
-                    lines.push((0, units("}")));
-                    let text = self.inserted(fixes, Wrapper::Statements, &[], &lines, base, &[], false);
-                    tracker.changes.push((fixes.file, from as u32, to as u32, text));
-                }
+                _ => self.replace_block(fixes, &mut tracker, body, &[], &[line]),
             }
             d::Initialize_property_0_in_the_constructor
         };

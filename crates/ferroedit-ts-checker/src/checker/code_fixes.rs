@@ -196,8 +196,13 @@ impl<'p> Checker<'p> {
             d::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0,
             d::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0,
             d::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0,
+            d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0,
+            d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_containing_class_0_does_not_extend_another_class,
         ]) {
             self.fix_override_modifier(fixes, code, start, out);
+        }
+        if is(&[d::JSDoc_param_tag_has_name_0_but_there_is_no_parameter_with_that_name]) {
+            self.fix_unmatched_parameter(fixes, start, out);
         }
         if is(&[d::Property_0_comes_from_an_index_signature_so_it_must_be_accessed_with_0]) {
             self.fix_index_signature_access(fixes, start, out);
@@ -1862,15 +1867,27 @@ impl<'p> Checker<'p> {
         let of = |c: &Self, kinds: &[u16]| modifiers.iter().copied().find(|&m| kinds.contains(&c.kind(m)));
         let mut tracker = Tracker::default();
         let remove = code == d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0.code
-            || code == d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class.code;
+            || code == d::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class.code
+            || code == d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0.code
+            || code == d::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_containing_class_0_does_not_extend_another_class.code;
         if javascript {
-            // JavaScript says it with a tag. Taking a tag out of a comment is not ported, and
-            // the codes for that are JavaScript's own, so only the adding ones arrive here.
+            // JavaScript says it with a tag.
             if code == d::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0.code
                 || code == d::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0.code
             {
-                self.insert_jsdoc(fixes, &mut tracker, element, vec![units("@override")]);
+                let tag = super::jsdoc_fixes::DocTag::simple(k::JS_DOC_OVERRIDE_TAG, "@override");
+                self.insert_jsdoc(fixes, &mut tracker, element, vec![tag]);
                 self.fix_if_changed(fixes, tracker, "fixOverrideModifier", description(d::Add_override_modifier, &[]), out);
+            } else {
+                let overrides: Vec<u32> = self
+                    .js_docs(element)
+                    .into_iter()
+                    .flat_map(|doc| self.elements(doc, F::Tags))
+                    .filter(|&tag| self.kind(tag) == k::JS_DOC_OVERRIDE_TAG)
+                    .map(|tag| tag.id)
+                    .collect();
+                self.keep_doc_tags(fixes, &mut tracker, element, |id| !overrides.contains(&id));
+                self.fix_if_changed(fixes, tracker, "fixOverrideModifier", description(d::Remove_override_modifier, &[]), out);
             }
             return;
         }

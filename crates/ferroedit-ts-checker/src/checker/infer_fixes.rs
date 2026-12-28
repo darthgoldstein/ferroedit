@@ -9,6 +9,7 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
 
+use super::jsdoc_fixes::DocTag;
 use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
 use super::member_fixes::indentation_text;
 use super::data::*;
@@ -86,6 +87,17 @@ impl<'p> Checker<'p> {
             if matches!(self.kind(parent), k::VARIABLE_DECLARATION | k::PROPERTY_DECLARATION | k::PROPERTY_SIGNATURE) {
                 self.annotate_variable(fixes, &mut tracker, parent);
                 declaration = parent;
+            } else if self.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION {
+                // A property that only assignments declare gets an `@type` above the first one.
+                let name = self.name(parent);
+                let t = self.infer_single(name);
+                if let Some(text) = self.jsdoc_type(parent, t) {
+                    let statement = self.parent(self.parent(parent));
+                    if statement.is_some() && self.kind(statement) == k::EXPRESSION_STATEMENT {
+                        self.insert_jsdoc(fixes, &mut tracker, statement, vec![DocTag::typed(k::JS_DOC_TYPE_TAG, &text)]);
+                        declaration = parent;
+                    }
+                }
             }
             message = d::Infer_type_of_0_from_usage;
         } else if error == d::Variable_0_implicitly_has_an_1_type.code {
@@ -245,7 +257,7 @@ impl<'p> Checker<'p> {
         let mut written = Vec::new();
         for inference in inferences {
             let p = inference.parameter;
-            if self.child(p, F::Initializer).is_some() || self.has_jsdoc(p) || self.kind(self.name(p)) != k::IDENTIFIER {
+            if self.child(p, F::Initializer).is_some() || self.js_doc_type_of(p).is_some() || self.kind(self.name(p)) != k::IDENTIFIER {
                 continue;
             }
             let Some(text) = self.jsdoc_type(p, inference.type_) else { continue };
@@ -274,8 +286,7 @@ impl<'p> Checker<'p> {
             .into_iter()
             .map(|(p, optional, text)| {
                 let name = self.text_u16(self.name(p)).to_vec();
-                let name = if optional { [units("["), name, units("]")].concat() } else { name };
-                [units("@param {"), text, units("} "), name].concat()
+                DocTag::parameter(&name, &text, optional)
             })
             .collect();
         self.insert_jsdoc(fixes, tracker, function, tags);
@@ -292,42 +303,13 @@ impl<'p> Checker<'p> {
         (!text.windows(7).any(|w| w == units("import(").as_slice())).then_some(text)
     }
 
-    /// `insertJsdocCommentBefore`, where the node has no comment yet.
-    pub(crate) fn insert_jsdoc(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, host: Node, tags: Vec<Vec<u16>>) {
+    /// `addJSDocTags`, which for an undocumented node writes a new comment above it.
+    pub(crate) fn insert_jsdoc(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, host: Node, tags: Vec<DocTag>) {
         if self.has_jsdoc(host) {
-            return;
-        }
-        let start = self.fix_start(host) as usize;
-        let mut from = start;
-        while from > 0 && matches!(fixes.text[from - 1], 9 | 11 | 12 | 32) {
-            from -= 1;
-        }
-        // The comment's own lines are indented as the formatter would indent the node.
-        let columns = {
-            let mut cst = ferroedit_ts_services::cst::Cst::new(&mut fixes.tree, fixes.text);
-            ferroedit_ts_services::formatting::node_indentation(&mut cst, host.id, &fixes.options)
-        };
-        let inner = indentation_text(columns, &fixes.options);
-        let indentation = fixes.text[from..start].to_vec();
-        // A lone `@type` fits on one line.
-        let mut comment = if tags.len() == 1 && tags[0].starts_with(&units("@type ")) {
-            [units("/** "), tags[0].clone(), units(" */")].concat()
+            self.add_doc_tags(fixes, tracker, host, tags);
         } else {
-            let mut comment = units("/**");
-            for tag in tags {
-                comment.push(10);
-                comment.extend_from_slice(&inner);
-                comment.extend(units(" * "));
-                comment.extend(tag);
-            }
-            comment.push(10);
-            comment.extend_from_slice(&inner);
-            comment.extend(units(" */"));
-            comment
-        };
-        comment.push(10);
-        comment.extend(indentation);
-        tracker.changes.push((fixes.file, start as u32, start as u32, comment));
+            self.replace_doc_comment(fixes, tracker, host, tags);
+        }
     }
 
     pub(crate) fn has_parentheses(&self, fixes: &Fixes, first_parameter: Node) -> bool {
@@ -358,8 +340,8 @@ impl<'p> Checker<'p> {
             };
             if self.kind(host) == k::VARIABLE_STATEMENT || self.kind(declaration) != k::VARIABLE_DECLARATION {
                 let Some(text) = self.jsdoc_type(declaration, t) else { return };
-                let tag = if self.kind(declaration) == k::GET_ACCESSOR { "@returns {" } else { "@type {" };
-                self.insert_jsdoc(fixes, tracker, host, vec![[units(tag), text, units("}")].concat()]);
+                let kind = if self.kind(declaration) == k::GET_ACCESSOR { k::JS_DOC_RETURN_TAG } else { k::JS_DOC_TYPE_TAG };
+                self.insert_jsdoc(fixes, tracker, host, vec![DocTag::typed(kind, &text)]);
             }
             return;
         }
@@ -412,7 +394,7 @@ impl<'p> Checker<'p> {
         let t = self.combine_types(usage.candidate_this_types);
         if self.is_in_js_file(function) {
             if let Some(text) = self.jsdoc_type(function, t) {
-                self.insert_jsdoc(fixes, tracker, function, vec![[units("@this {"), text, units("}")].concat()]);
+                self.insert_jsdoc(fixes, tracker, function, vec![DocTag::typed(k::JS_DOC_THIS_TAG, &text)]);
             }
             return;
         }

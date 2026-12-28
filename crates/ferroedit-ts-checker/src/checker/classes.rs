@@ -766,7 +766,7 @@ impl<'p> Checker<'p> {
             return;
         }
         let (t, type_with_this, static_type, base_with_this, base_static_type) = types;
-        let has_override = self.has_modifier(member, mf::OVERRIDE);
+        let has_override = self.modifier_flags(member) & mf::OVERRIDE != 0;
         let has_abstract = self.has_modifier(member, mf::ABSTRACT);
         let is_static = self.has_static_modifier(member);
         let is_js = self.is_in_js_file(node);

@@ -89,6 +89,12 @@ impl Printed {
         self.wrapped(needed)
     }
 
+    /// As a member of a union node that is being made, which keeps a union inside it apart.
+    fn constituent(self) -> Vec<u16> {
+        let needed = matches!(self.shape, Shape::Union | Shape::Intersection | Shape::Function | Shape::Conditional);
+        self.wrapped(needed)
+    }
+
     fn union_member(self) -> Vec<u16> {
         let needed = matches!(self.shape, Shape::Intersection | Shape::Function | Shape::Conditional);
         self.wrapped(needed)

@@ -229,6 +229,16 @@ impl<'p> Checker<'p> {
             })
     }
 
+    /// `isJSDocIndexSignature`
+    fn is_js_doc_index_signature(&mut self, node: Node) -> bool {
+        let name = self.child(node, F::TypeName);
+        let arguments = self.elements(node, F::TypeArguments);
+        self.kind(name) == k::IDENTIFIER
+            && self.text_u16(name).to_vec() == utf16("Object")
+            && arguments.len() == 2
+            && matches!(self.kind(arguments[0]), k::STRING_KEYWORD | k::NUMBER_KEYWORD)
+    }
+
     fn has_identifier_text(&mut self, name: Node) -> bool {
         let right = match self.kind(name) {
             k::QUALIFIED_NAME => self.child(name, F::Right),
@@ -314,6 +324,15 @@ impl<'p> Checker<'p> {
     fn reuse_type_worker(&mut self, node: Node, builder: &mut Builder, failed: &mut bool) -> Option<Printed> {
         let kind = self.kind(node);
         Some(match kind {
+            // `Object<string, T>` in a comment is written as the index signature it stands for,
+            // over several lines wherever it is.
+            k::TYPE_REFERENCE if self.is_js_doc_index_signature(node) => {
+                let arguments = self.elements(node, F::TypeArguments);
+                let key = self.reuse_type(arguments[0], builder, failed).text;
+                let value = self.reuse_type(arguments[1], builder, failed).text;
+                let member = concat(&[&utf16("[x: "), &key, &utf16("]: "), &value, &utf16(";")]);
+                Printed::atom(super::object_literal(vec![member], true))
+            }
             k::TYPE_REFERENCE => {
                 if !self.can_reuse_type_node(node, builder) {
                     return None;
@@ -363,7 +382,7 @@ impl<'p> Checker<'p> {
             }
             k::JS_DOC_ALL_TYPE | k::JS_DOC_UNKNOWN_TYPE => Printed::atom(utf16("any")),
             k::JS_DOC_NULLABLE_TYPE | k::JS_DOC_OPTIONAL_TYPE => {
-                let element = self.reuse_child(node, F::Type, builder, failed).union_member();
+                let element = self.reuse_child(node, F::Type, builder, failed).constituent();
                 let other = if kind == k::JS_DOC_NULLABLE_TYPE { " | null" } else { " | undefined" };
                 Printed::of(Shape::Union, concat(&[&element, &utf16(other)]))
             }
@@ -399,7 +418,7 @@ impl<'p> Checker<'p> {
                 let types = self.elements(node, F::Types);
                 let printed = self.reuse_types(types, builder, failed);
                 let members: Vec<Vec<u16>> =
-                    printed.into_iter().map(|p| if union { p.union_member() } else { p.intersection_member() }).collect();
+                    printed.into_iter().map(|p| if union { p.constituent() } else { p.intersection_member() }).collect();
                 let shape = if union { Shape::Union } else { Shape::Intersection };
                 Printed::of(shape, join(members, if union { " | " } else { " & " }))
             }

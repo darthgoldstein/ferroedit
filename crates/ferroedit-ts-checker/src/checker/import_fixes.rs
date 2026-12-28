@@ -1069,6 +1069,9 @@ impl<'p> Checker<'p> {
                 relative = directory.to_string();
             }
         }
+        if let Some(other) = crate::resolution::Mapping::new(&self.program.options.written).specifier(to, &relative) {
+            relative = other;
+        }
         Some(units(&relative))
     }
 

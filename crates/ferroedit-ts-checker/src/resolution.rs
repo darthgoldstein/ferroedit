@@ -38,6 +38,33 @@ pub enum Kind {
     Bundler,
 }
 
+fn strip_extension(path: &str) -> &str {
+    for extension in [".d.ts", ".d.mts", ".d.cts", ".ts", ".tsx", ".js", ".jsx"] {
+        if let Some(stripped) = path.strip_suffix(extension) {
+            return stripped;
+        }
+    }
+    path
+}
+
+/// `getRelativePathIfInSameVolume`
+fn relative_to(directory: &str, path: &str) -> Option<String> {
+    let root = |p: &str| match p.find("://") {
+        Some(scheme) => p[scheme + 3..].find('/').map_or(p.len(), |i| scheme + 3 + i + 1),
+        None => usize::from(p.starts_with('/')),
+    };
+    let (from_root, to_root) = (root(directory), root(path));
+    if directory[..from_root] != path[..to_root] {
+        return None;
+    }
+    let from: Vec<&str> = directory[from_root..].split('/').filter(|p| !p.is_empty()).collect();
+    let to: Vec<&str> = path[to_root..].split('/').filter(|p| !p.is_empty()).collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - common];
+    parts.extend_from_slice(&to[common..]);
+    Some(parts.join("/"))
+}
+
 /// `baseUrl`, `paths` and `rootDirs`: where a specifier is looked for before the usual rules.
 #[derive(Default)]
 pub struct Mapping {
@@ -67,6 +94,49 @@ impl Mapping {
             })
             .unwrap_or_default();
         Mapping { base_url: written.get("baseUrl").filter(|b| !b.is_empty()).cloned(), paths, root_dirs }
+    }
+
+    /// `getLocalModuleSpecifier`: the name by `baseUrl` or `paths` that serves better than the
+    /// relative one, if there is one.
+    pub(crate) fn specifier(&self, to: &str, relative: &str) -> Option<String> {
+        if self.base_url.is_none() && self.paths.is_empty() {
+            return None;
+        }
+        // The worker's host has no current directory.
+        let base = normalize_path(self.base_url.as_deref().unwrap_or(""));
+        let from_base = relative_to(&base, to)?;
+        let extensionless = strip_extension(&from_base);
+        let minimal = extensionless.strip_suffix("/index").unwrap_or(extensionless);
+        let script = format!("{extensionless}.js");
+        let by_paths = self.paths.iter().find_map(|(key, list)| {
+            list.iter().find_map(|written| {
+                let normalized = normalize_path(written);
+                let pattern = relative_to(&base, &normalized).unwrap_or(normalized);
+                let mut candidates = vec![minimal, extensionless, script.as_str()];
+                if [".ts", ".tsx", ".js", ".jsx", ".json"].iter().any(|e| pattern.ends_with(e)) {
+                    candidates.push(from_base.as_str());
+                }
+                match pattern.split_once('*') {
+                    Some((prefix, suffix)) => candidates.iter().find_map(|value| {
+                        if value.len() < prefix.len() + suffix.len() || !value.starts_with(prefix) || !value.ends_with(suffix) {
+                            return None;
+                        }
+                        let matched = &value[prefix.len()..value.len() - suffix.len()];
+                        (!matched.starts_with('.') && !matched.starts_with('/')).then(|| key.replacen('*', matched, 1))
+                    }),
+                    None => candidates.contains(&pattern.as_str()).then(|| key.clone()),
+                }
+            })
+        });
+        let other = match by_paths {
+            Some(name) => name,
+            None => {
+                self.base_url.as_ref()?;
+                minimal.to_string()
+            }
+        };
+        let components = |path: &str| path.strip_prefix("./").unwrap_or(path).matches('/').count();
+        (!other.starts_with("..") && components(relative) >= components(&other)).then_some(other)
     }
 
     /// `matchPatternOrExact`: the substitutions for a name, and what its `*` stands for.

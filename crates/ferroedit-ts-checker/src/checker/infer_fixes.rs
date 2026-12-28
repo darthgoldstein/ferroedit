@@ -186,6 +186,11 @@ impl<'p> Checker<'p> {
         if t == self.intrinsics.any {
             t = self.infer_single(parameter_name);
         }
+        if self.is_in_js_file(accessor) {
+            let inference = Inference { parameter, optional: false, type_: t };
+            self.annotate_js_parameters(fixes, tracker, accessor, vec![inference]);
+            return;
+        }
         self.annotate(fixes, tracker, parameter, t);
     }
 

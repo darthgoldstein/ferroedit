@@ -903,7 +903,7 @@ impl<'p> Checker<'p> {
     // The change tracker's insertions.
 
     /// The column of the first thing written on the line of `at`.
-    fn column_of_line(&self, fixes: &Fixes, at: u32) -> i64 {
+    pub(crate) fn column_of_line(&self, fixes: &Fixes, at: u32) -> i64 {
         let mut column = 0;
         let tab = fixes.options.tab_size.max(1);
         for &c in &fixes.text[line_start(fixes.text, at as usize)..] {

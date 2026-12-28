@@ -201,6 +201,9 @@ impl<'p> Checker<'p> {
         ]) {
             self.fix_override_modifier(fixes, code, start, out);
         }
+        if is(&[d::This_constructor_function_may_be_converted_to_a_class_declaration]) {
+            self.fix_convert_to_class(fixes, start, out);
+        }
         if is(&[d::JSDoc_param_tag_has_name_0_but_there_is_no_parameter_with_that_name]) {
             self.fix_unmatched_parameter(fixes, start, out);
         }
@@ -1059,7 +1062,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `deleteDeclaration`
-    fn delete_declaration(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, in_lists: &mut Vec<Node>, node: Node) {
+    pub(crate) fn delete_declaration(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, in_lists: &mut Vec<Node>, node: Node) {
         let parent = self.parent(node);
         match self.kind(node) {
             k::PARAMETER => {

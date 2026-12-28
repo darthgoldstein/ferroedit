@@ -728,22 +728,17 @@ impl<'p> Checker<'p> {
 
     /// `getInsertionPositionAtSourceFileTop`
     /// `getQuotePreference`: the quotes of the file's first module specifier, else double ones.
+    /// `getQuotePreference`: the quote of the first module specifier, `require` included.
     pub(crate) fn file_quote(&mut self, file: u32) -> u16 {
-        let statements = self.elements(self.source_file_node(file), F::Statements);
-        statements
+        let f = &self.program.files[file as usize];
+        let first = f
+            .imports
             .iter()
-            .find_map(|&s| {
-                let specifier = match self.kind(s) {
-                    k::IMPORT_DECLARATION | k::EXPORT_DECLARATION => self.child(s, F::ModuleSpecifier),
-                    k::IMPORT_EQUALS_DECLARATION if self.kind(self.child(s, F::ModuleReference)) == k::EXTERNAL_MODULE_REFERENCE => {
-                        self.expression(self.child(s, F::ModuleReference))
-                    }
-                    _ => Node::NONE,
-                };
-                (specifier.is_some() && self.kind(specifier) == k::STRING_LITERAL)
-                    .then(|| self.program.files[file as usize].text[self.fix_start(specifier) as usize])
-            })
-            .unwrap_or(u16::from(b'"'))
+            .map(|&id| Node { file, id })
+            .filter(|&n| self.kind(n) == k::STRING_LITERAL)
+            .map(|n| self.fix_start(n))
+            .min();
+        first.map_or(u16::from(b'"'), |at| f.text[at as usize])
     }
 
     fn top_of_file(&mut self, file: u32) -> u32 {

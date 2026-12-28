@@ -213,13 +213,13 @@ impl<'p> Checker<'p> {
     }
 
     /// `isSourceFileFromLibrary`: a fix writes nothing there.
-    fn is_from_library(&self, n: Node) -> bool {
+    pub(crate) fn is_from_library(&self, n: Node) -> bool {
         let source = &self.program.files[n.file as usize];
         source.is_default_lib || source.file_name.contains("/node_modules/")
     }
 
     /// What a fix for this error works with when it writes into `file`.
-    fn reaching(&self, fixes: &Fixes<'p>, file: u32) -> Fixes<'p> {
+    pub(crate) fn reaching(&self, fixes: &Fixes<'p>, file: u32) -> Fixes<'p> {
         let mut there = self.fix_context(file, &fixes.options);
         there.origin = fixes.origin;
         there

@@ -46,13 +46,12 @@ impl<'p> Checker<'p> {
             .filter(|&n| matches!(self.kind(n), k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::METHOD_DECLARATION | k::ARROW_FUNCTION))
             .collect();
         let Some(&implementation) = convertible.last() else { return };
-        // A function in another file is not ported.
-        if self.child(implementation, F::Body).is_none() || implementation.file != fixes.file {
+        if self.child(implementation, F::Body).is_none() || self.is_from_library(implementation) {
             return;
         }
         let parent = self.parent(implementation);
-        let name = if self.name(implementation).is_some() {
-            self.name(implementation)
+        let name = if self.name_of_declaration(implementation).is_some() {
+            self.name_of_declaration(implementation)
         } else if matches!(self.kind(parent), k::VARIABLE_DECLARATION | k::PROPERTY_DECLARATION | k::PARAMETER) {
             self.name(parent)
         } else {
@@ -119,6 +118,14 @@ impl<'p> Checker<'p> {
                 continue;
             }
             let mut tracker = Tracker::default();
+            // The declarations may be in another file than the call.
+            let mut elsewhere;
+            let fixes = if implementation.file == fixes.file {
+                &mut *fixes
+            } else {
+                elsewhere = self.reaching(fixes, implementation.file);
+                &mut elsewhere
+            };
             for &declaration in &declarations {
                 self.add_parameters(fixes, &mut tracker, declaration, &added);
             }

@@ -13,6 +13,7 @@ use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
 use super::data::*;
 use super::print::quoted;
 use super::Checker;
+use ferroedit_ts_syntax::printer::{print_node, Replacements};
 use crate::generated::flags::symbol_flags as sf;
 
 /// The names a new declaration must keep clear of.
@@ -225,28 +226,31 @@ impl<'p> Checker<'p> {
         tracker.changes.push((fixes.file, from, self.end(old), text));
     }
 
-    /// The source of a node with the accesses that an import replaced written as their names.
+    /// A node as printed, with the accesses that an import replaced written as their names.
     fn source_without_use_sites(&mut self, fixes: &Fixes<'p>, node: Node, use_sites: &mut UseSites) -> Vec<u16> {
         let (from, to) = (self.fix_start(node), self.end(node));
-        let mut inside: Vec<(u32, u32, Vec<u16>)> = Vec::new();
+        let mut replacements = Replacements::new();
         use_sites.retain(|(original, replacement)| {
-            let (start, end) = (self.fix_start(*original), self.end(*original));
-            if original.file == node.file && start >= from && end <= to {
-                inside.push((start, end, replacement.clone()));
-                false
-            } else {
-                true
+            let inside = original.file == node.file && self.fix_start(*original) >= from && self.end(*original) <= to;
+            if inside {
+                replacements.insert(original.id, replacement.clone());
             }
+            !inside
         });
-        let mut text = self.printed_source(fixes, node);
-        if !inside.is_empty() {
-            // Applied to the source, from the end, and printed after.
-            let mut source = fixes.text[from as usize..to as usize].to_vec();
-            inside.sort_by_key(|i| std::cmp::Reverse(i.0));
-            for (start, end, replacement) in inside {
-                source.splice((start - from) as usize..(end - from) as usize, replacement);
+        print_node(self.tree(node), fixes.text, node.id, &replacements)
+    }
+
+    /// Nodes of a list that a new declaration takes over, with the source's line breaks
+    /// between them.
+    fn printed_elements(&mut self, fixes: &Fixes<'p>, nodes: &[Node]) -> Vec<u16> {
+        let mut text = Vec::new();
+        for (i, &node) in nodes.iter().enumerate() {
+            if i > 0 {
+                let between = &fixes.text[self.end(nodes[i - 1]) as usize..self.fix_start(node) as usize];
+                text.push(u16::from(b','));
+                text.push(if between.contains(&10) { 10 } else { 32 });
             }
-            text = source;
+            text.extend(self.printed_source(fixes, node));
         }
         text
     }
@@ -432,16 +436,14 @@ impl<'p> Checker<'p> {
         text.push(32);
         text.extend_from_slice(name);
         let type_parameters = self.elements(function, F::TypeParameters);
-        if let (Some(&first), Some(&last)) = (type_parameters.first(), type_parameters.last()) {
+        if !type_parameters.is_empty() {
             text.push(u16::from(b'<'));
-            text.extend_from_slice(&fixes.text[self.fix_start(first) as usize..self.end(last) as usize]);
+            text.extend(self.printed_elements(fixes, &type_parameters));
             text.push(u16::from(b'>'));
         }
         text.push(u16::from(b'('));
         let parameters = self.elements(function, F::Parameters);
-        if let (Some(&first), Some(&last)) = (parameters.first(), parameters.last()) {
-            text.extend_from_slice(&fixes.text[self.fix_start(first) as usize..self.end(last) as usize]);
-        }
+        text.extend(self.printed_elements(fixes, &parameters));
         text.push(u16::from(b')'));
         let written = self.child(function, F::Type);
         if written.is_some() {

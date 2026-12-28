@@ -22,6 +22,7 @@ mod generated {
 pub mod hash;
 pub mod parser;
 mod pragmas;
+pub mod printer;
 pub mod scanner;
 pub mod spelling;
 pub mod utilities;

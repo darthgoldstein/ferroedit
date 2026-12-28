@@ -1,6 +1,7 @@
 //! `convertFunctionToEs6Class`: a constructor function and what is assigned to it and to its
 //! prototype, written as one class.
 
+use ferroedit_ts_syntax::printer::{print_node, Replacements};
 use ferroedit_ts_syntax::chars::{leading_comment_ranges, skip_trivia};
 use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
@@ -273,51 +274,9 @@ impl<'p> Checker<'p> {
         self.comments_before(fixes, self.pos(node) as usize)
     }
 
-    /// The source of a node as the printer writes it again: a statement or property that had
-    /// none gets its semicolon.
+    /// A node of the file as the printer writes it again.
     pub(crate) fn printed_source(&mut self, fixes: &Fixes, node: Node) -> Vec<u16> {
-        let from = self.fix_start(node) as usize;
-        let to = self.end(node) as usize;
-        let mut semicolons = Vec::new();
-        let mut stack = vec![node];
-        while let Some(n) = stack.pop() {
-            if matches!(
-                self.kind(n),
-                k::VARIABLE_STATEMENT
-                    | k::EXPRESSION_STATEMENT
-                    | k::RETURN_STATEMENT
-                    | k::THROW_STATEMENT
-                    | k::BREAK_STATEMENT
-                    | k::CONTINUE_STATEMENT
-                    | k::DEBUGGER_STATEMENT
-                    | k::DO_STATEMENT
-                    | k::PROPERTY_DECLARATION
-            ) {
-                let end = self.end(n) as usize;
-                if end > from && end <= to && fixes.text[end - 1] != u16::from(b';') {
-                    semicolons.push(end - from);
-                }
-            }
-            stack.extend(self.children(n));
-        }
-        semicolons.sort_unstable();
-        semicolons.dedup();
-        let mut text = fixes.text[from..to].to_vec();
-        for at in semicolons.into_iter().rev() {
-            text.insert(at, u16::from(b';'));
-        }
-        // The lines lose the indentation they had; the formatter gives them their own.
-        let mut out = Vec::new();
-        for (i, line) in text.split(|&c| c == 10).enumerate() {
-            if i > 0 {
-                out.push(10);
-                let written = line.iter().position(|&c| c != 9 && c != 32).unwrap_or(line.len());
-                out.extend_from_slice(&line[written..]);
-            } else {
-                out.extend_from_slice(line);
-            }
-        }
-        out
+        print_node(self.tree(node), fixes.text, node.id, &Replacements::new())
     }
 
     /// The parameters and body of a function, as a member writes them.

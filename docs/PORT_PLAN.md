@@ -1495,32 +1495,32 @@ divergences.
     checker, suggestion diagnostics, quick info, definition, signature
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
-    compiler. Cases that match, by `--feature` (2026-12-28, at 5843a74
-    unless a commit is named): diagnostics 438 of 438, suggestions 438
-    of 438, locations 438 of 438, files and globals 27 of 27, corpus
-    782 of 782, quickinfo 441 of 442, definition 441 of 441
-    (1 skipped), signaturehelp 439 of 439, codefixes 512 of 514
-    (4 skipped), and all 779 broken-code cases with `WIDE=1`
-    (3 skipped). Run at an earlier commit that day and not repeated:
-    references and rename 412 of 412 (4e112dd), completions 411 of 412
-    (a4319ed, 2 skipped), highlights 410 of 410, inlayhints 401 of 401
-    and options 44 of 44 (6ddd891).
-    Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
-    Monaco's worker methods from two modules: `ferroedit-ts-wasm-syntax`
-    (607KB, 200KB gzipped) loads with the worker, and
-    `ferroedit-ts-wasm` (3.40MB, 1.05MB gzipped) on the first request
-    that needs types. A page opts in through Monaco's own
-    `MonacoEnvironment.getWorkerUrl`; the pinned worker is still the
-    default. `ts-worker-run.cjs` compares the two through Monaco's
-    worker API: 1,716 of 1,716 answers match. Median times there:
-    first syntactic diagnostics 6ms against 328ms; first semantic
-    diagnostics 182ms against 1ms (the Rust worker builds the program
-    then, the pinned one at the syntactic request); after an edit to a
-    600-line file, completions 22ms against 8ms and semantic
-    diagnostics 23ms against 33ms. The Rust service makes a new
-    checker on every change and reuses unchanged parses, bindings and
-    interned names; copying the library symbols and merging globals is
-    what is left of the edit cost.
+    compiler. Cases that match, by `--feature` (2026-12-28, one sweep at
+    c3e1b2d): diagnostics, suggestions and locations 447 of 447 each,
+    files and globals 27 of 27 each, corpus 782 of 782, quickinfo 451 of
+    451, definition 450 of 450 (1 skipped), signaturehelp 448 of 448,
+    completions 458 of 458 (2 skipped), references and rename 465 of 465
+    each, highlights 465 of 465 (464 in the sweep; rerun after a fix),
+    inlayhints 456 of 456, codefixes 520 of 522 (5 skipped) and options
+    44 of 44. That is 6,399 of 6,401 cases. All 779 broken-code quick
+    fix cases (`WIDE=1`, 3 skipped) match too. A skipped case is one
+    where the pinned compiler itself throws.
+    Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
+    c3e1b2d). `web/rust-ts.worker.js` serves Monaco's worker methods
+    from two modules: `ferroedit-ts-wasm-syntax` (611KB, 201KB
+    gzipped) loads with the worker, and `ferroedit-ts-wasm` (3.98MB,
+    1.21MB gzipped) on the first request that needs types. A page opts
+    in through Monaco's own `MonacoEnvironment.getWorkerUrl`; the
+    pinned worker is still the default. `ts-worker-run.cjs` compares
+    the two through Monaco's worker API: 1,753 of 1,753 answers match.
+    Median times there: first syntactic diagnostics 4.8ms against
+    311ms; first semantic diagnostics 191ms against 2ms (the Rust
+    worker builds the program then, the pinned one at the syntactic
+    request); after an edit to a 600-line file, completions 23ms
+    against 8ms and semantic diagnostics 23ms against 32ms. The Rust
+    service makes a new checker on every change and reuses unchanged
+    parses, bindings and interned names; copying the library symbols
+    and merging globals is what is left of the edit cost.
     Quick fixes (2026-12-27): `checker/code_fixes.rs` answers
     spelling, unused declarations, missing `const`, missing `this.`,
     unreachable code, unused labels, missing call parentheses, `NaN`
@@ -1570,16 +1570,15 @@ divergences.
     members added to a file other than the one with the error.
     Module resolution (`resolution.rs`: classic, node10, node16 and
     bundler, with `package.json` exports) and the module, JavaScript
-    and JSDoc rules that had stopped the checker are ported. The one
-    differing quickinfo and completions case prints a shadowed mapped
-    type parameter without its constraint.
+    and JSDoc rules that had stopped the checker are ported. Also
+    ported since: import fixes that drop `type`, that bring in a JSX
+    namespace or a UMD global, and that name a module by `baseUrl` or
+    `paths`.
     Gaps: the accessor-override and `resolution-mode` quick fixes and
-    the other registrations the cases never reach; of auto-import, UMD
-    globals, promoting a type-only import, JSX tags and
-    `paths`/`baseUrl` specifiers, and `verbatimModuleSyntax` has no
-    multi-file oracle case; emit (`getEmitOutput` returns none;
-    transforms and printer are about 34,000 lines); module resolution
-    and module-name completions through `paths`/`baseUrl`. Where
+    the other registrations the cases never reach; of auto-import,
+    `rootDirs` specifiers and the `.js` ending that a file's other
+    imports would ask for; emit (`getEmitOutput` returns none;
+    transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.

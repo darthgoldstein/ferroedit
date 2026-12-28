@@ -146,7 +146,9 @@ impl<'p> Checker<'p> {
             k::YIELD_KEYWORD => self.yield_highlights(node),
             k::IN_KEYWORD | k::OUT_KEYWORD => Vec::new(),
             _ => {
-                if location.keyword.is_none()
+                // The `export` of `export as namespace` is a modifier's keyword to this test,
+                // though no node of its own.
+                if (location.keyword.is_none() || parent_kind == k::NAMESPACE_EXPORT_DECLARATION)
                     && is_modifier_kind(keyword)
                     && (u::is_declaration(self.tree(parent), parent.id) || parent_kind == k::VARIABLE_STATEMENT)
                 {

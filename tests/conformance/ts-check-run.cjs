@@ -403,7 +403,7 @@ const FEATURES = {
           const fixes = s.getCodeFixesAtPosition(name, d.start, d.start + d.length, [d.code], { tabSize: 4, indentSize: 4 }, {});
           for (const f of fixes) if (!PORTED_FIXES.has(f.fixName)) unported.set(f.fixName, (unported.get(f.fixName) ?? 0) + 1);
           return `${d.start}:${d.length}:${d.code}` + fixes.filter((f) => PORTED_FIXES.has(f.fixName))
-            .map((f) => ` [${f.fixName}|${f.description}${f.changes.map((x) => `|${x.fileName}${x.textChanges.map((t) => `;${t.span.start}+${t.span.length}=${t.newText}`).join('')}`).join('')}]`).join('');
+            .map((f) => ` [${f.fixName}|${f.description}${f.changes.map((x) => `|${x.fileName}${x.textChanges.map((t) => `;${t.span.start}+${t.span.length}=${t.newText}`).join('')}`).join('')}${(f.commands ?? []).map((m) => `|${m.type} ${m.file} ${m.packageName}`).join('')}]`).join('');
         });
       }));
     },
@@ -424,7 +424,7 @@ const FEATURES = {
 };
 
 // The quick fixes the port answers, and how often the pinned compiler offers one it does not.
-const PORTED_FIXES = new Set(['addMissingAsync', 'classSuperMustPrecedeThisAccess', 'fixConvertToMappedObjectType', 'addMissingResolutionModeImportAttribute', 'fixPropertyOverrideAccessor', 'convertToEsModule', 'convertToAsyncFunction', 'convertFunctionToEs6Class', 'deleteUnmatchedParameter', 'renameUnmatchedParameter', 'returnValueCorrect', 'invalidImportSyntax', 'fixImplicitThis', 'convertLiteralTypeToMappedType', 'addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
+const PORTED_FIXES = new Set(['fixCannotFindModule', 'addMissingAsync', 'classSuperMustPrecedeThisAccess', 'fixConvertToMappedObjectType', 'addMissingResolutionModeImportAttribute', 'fixPropertyOverrideAccessor', 'convertToEsModule', 'convertToAsyncFunction', 'convertFunctionToEs6Class', 'deleteUnmatchedParameter', 'renameUnmatchedParameter', 'returnValueCorrect', 'invalidImportSyntax', 'fixImplicitThis', 'convertLiteralTypeToMappedType', 'addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
   'forgottenThisPropertyAccess', 'unusedIdentifier', 'fixUnreachableCode', 'fixUnusedLabel', 'fixMissingCallParentheses', 'spelling',
   'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet',
   'addMissingAwait', 'addMissingAwaitToInitializer', 'fixAwaitInSyncFunction', 'disableJsDiagnostics',

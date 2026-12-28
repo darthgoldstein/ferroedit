@@ -431,6 +431,13 @@ impl Service {
                 });
                 out.push('}');
             });
+            if let Some((file, package)) = &fix.install {
+                out.push_str(",\"commands\":[{\"type\":\"install package\",\"file\":");
+                text(file, out);
+                out.push_str(",\"packageName\":");
+                text(package, out);
+                out.push_str("}]");
+            }
             out.push('}');
         });
         Some(out)

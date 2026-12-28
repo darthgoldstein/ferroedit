@@ -40,6 +40,8 @@ pub struct CodeFix {
     pub fix_name: &'static str,
     pub description: Vec<u16>,
     pub changes: Vec<FileTextChanges>,
+    /// A package to install, asked for from a file: the file and the package.
+    pub install: Option<(String, &'static str)>,
 }
 
 /// What `ChangeTracker` collects: ranges to replace and declarations to delete.
@@ -98,6 +100,7 @@ const IMPORT_CODES: &[Message] = &[
     d::Type_0_is_not_comparable_to_type_1,
     d::super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class,
     d::An_index_signature_parameter_type_cannot_be_a_literal_type_or_generic_type_Consider_using_a_mapped_object_type_instead,
+    d::Cannot_find_module_0_or_its_corresponding_type_declarations,
     d::_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor,
     d::Type_only_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
     d::Type_import_of_an_ECMAScript_module_from_a_CommonJS_module_must_have_a_resolution_mode_attribute,
@@ -238,6 +241,9 @@ impl<'p> Checker<'p> {
         }
         if is(&[d::An_index_signature_parameter_type_cannot_be_a_literal_type_or_generic_type_Consider_using_a_mapped_object_type_instead]) {
             self.fix_mapped_object_type(fixes, start, out);
+        }
+        if is(&[d::Cannot_find_module_0_or_its_corresponding_type_declarations]) {
+            self.fix_cannot_find_module(fixes, start, out);
         }
         if is(&[d::This_may_be_converted_to_an_async_function]) {
             self.fix_convert_to_async_function(fixes, start, out);
@@ -759,6 +765,7 @@ impl<'p> Checker<'p> {
         let new_text = units(if directive.is_some() { "// @ts-nocheck" } else { "// @ts-nocheck\n" });
         out.push(CodeFix {
             fix_name: "disableJsDiagnostics",
+                install: None,
             description: description(d::Disable_checking_for_this_file, &[]),
             changes: vec![FileTextChanges { file_name, changes: vec![TextChange { start, length, new_text }] }],
         });
@@ -1219,14 +1226,14 @@ impl<'p> Checker<'p> {
 
     pub(crate) fn fix(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
         let changes = self.finish(fixes, tracker);
-        out.push(CodeFix { fix_name, description, changes });
+        out.push(CodeFix { fix_name, description, changes, install: None });
     }
 
     /// `fix`, only when it changes something.
     pub(crate) fn fix_if_changed(&mut self, fixes: &mut Fixes, tracker: Tracker, fix_name: &'static str, description: Vec<u16>, out: &mut Vec<CodeFix>) {
         let changes = self.finish(fixes, tracker);
         if !changes.is_empty() {
-            out.push(CodeFix { fix_name, description, changes });
+            out.push(CodeFix { fix_name, description, changes, install: None });
         }
     }
 
@@ -2212,7 +2219,7 @@ impl<'p> Checker<'p> {
             self.try_delete_declaration(fixes, &mut tracker, token);
             let changes = self.finish(fixes, tracker);
             if !changes.is_empty() {
-                out.push(CodeFix { fix_name: NAME, description: description(d::Remove_unused_declaration_for_Colon_0, &[&written_token]), changes });
+                out.push(CodeFix { fix_name: NAME, description: description(d::Remove_unused_declaration_for_Colon_0, &[&written_token]), changes, install: None });
                 return;
             }
         }
@@ -2279,7 +2286,7 @@ impl<'p> Checker<'p> {
             let changes = self.finish(fixes, tracker);
             if !changes.is_empty() {
                 let shown = if self.kind(parent) == k::COMPUTED_PROPERTY_NAME { self.node_text(parent) } else { written_token.clone() };
-                out.push(CodeFix { fix_name: NAME, description: description(d::Remove_unused_declaration_for_Colon_0, &[&shown]), changes });
+                out.push(CodeFix { fix_name: NAME, description: description(d::Remove_unused_declaration_for_Colon_0, &[&shown]), changes, install: None });
             }
         }
         if code == d::Property_0_is_declared_but_its_value_is_never_read.code {

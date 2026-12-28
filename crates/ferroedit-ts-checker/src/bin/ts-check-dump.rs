@@ -180,6 +180,9 @@ fn code_fixes(program: &Program, roots: &[String]) -> String {
                             line.extend(&c.new_text);
                         }
                     }
+                    if let Some((file, package)) = &fix.install {
+                        line.extend(format!("|install package {file} {package}").encode_utf16());
+                    }
                     line.push(u16::from(b']'));
                 }
                 json_string(&line, &mut out);

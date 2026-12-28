@@ -586,12 +586,12 @@ impl<'p> Checker<'p> {
         let declares = matches!(self.kind(right), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION | k::CLASS_EXPRESSION)
             && (own.is_none() || self.text_u16(own) == name.as_slice());
         if !declares {
-            // The object and its dot become the keywords.
+            // The object and its dot become the keywords, and comments above them go with them.
             let mut dot = self.end(object) as usize;
             while fixes.text.get(dot).is_some_and(|&c| c != u16::from(b'.')) {
                 dot += 1;
             }
-            tracker.changes.push((fixes.file, self.fix_start(object), dot as u32 + 1, units("export const ")));
+            tracker.changes.push((fixes.file, self.adjusted_start(object, 4), dot as u32 + 1, units("export const ")));
             return false;
         }
         let start = self.fix_start(right);

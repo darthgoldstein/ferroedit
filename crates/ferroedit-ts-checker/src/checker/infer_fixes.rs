@@ -238,10 +238,9 @@ impl<'p> Checker<'p> {
             self.annotate_js_parameters(fixes, tracker, function, inferences);
             return;
         }
-        let parens = self.kind(function) == k::ARROW_FUNCTION && !self.has_parentheses(fixes, parameters[0]);
+        let parens = self.kind(function) == k::ARROW_FUNCTION && !self.arrow_has_parentheses(fixes, function, parameters[0]);
         if parens {
-            let at = self.fix_start(parameters[0]);
-            tracker.changes.push((fixes.file, at, at, units("(")));
+            self.open_parenthesis(fixes, tracker, parameters[0]);
         }
         for inference in inferences {
             let p = inference.parameter;
@@ -272,10 +271,9 @@ impl<'p> Checker<'p> {
             return;
         }
         if inline {
-            let parens = self.kind(function) == k::ARROW_FUNCTION && !self.has_parentheses(fixes, parameters[0]);
+            let parens = self.kind(function) == k::ARROW_FUNCTION && !self.arrow_has_parentheses(fixes, function, parameters[0]);
             if parens {
-                let at = self.fix_start(parameters[0]);
-                tracker.changes.push((fixes.file, at, at, units("(")));
+                self.open_parenthesis(fixes, tracker, parameters[0]);
             }
             for (p, _, text) in written {
                 let at = self.fix_start(p);
@@ -314,6 +312,27 @@ impl<'p> Checker<'p> {
             self.add_doc_tags(fixes, tracker, host, tags);
         } else {
             self.replace_doc_comment(fixes, tracker, host, tags);
+        }
+    }
+
+    /// Whether an arrow function's parameters are written in parentheses.
+    fn arrow_has_parentheses(&self, fixes: &Fixes, function: Node, first_parameter: Node) -> bool {
+        fixes.text[self.fix_start(function) as usize..self.fix_start(first_parameter) as usize].contains(&u16::from(b'('))
+    }
+
+    /// `insertNodeBefore` of `(`: a parameter that begins its line has it from the line's start.
+    fn open_parenthesis(&mut self, fixes: &Fixes, tracker: &mut Tracker, parameter: Node) {
+        let start = self.fix_start(parameter) as usize;
+        let mut line = start;
+        while line > 0 && matches!(fixes.text[line - 1], 9 | 32) {
+            line -= 1;
+        }
+        if line > 0 && matches!(fixes.text[line - 1], 10 | 13) {
+            let indentation = super::member_fixes::indentation_text(self.column_of_line(fixes, start as u32), &fixes.options);
+            let text = [indentation, units("(")].concat();
+            tracker.changes.push((fixes.file, line as u32, line as u32, text));
+        } else {
+            tracker.changes.push((fixes.file, start as u32, start as u32, units("(")));
         }
     }
 

@@ -544,4 +544,7 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   many("esm-aliases", { "main.js": "var e = module.exports = {};\ne.a = 1;\nvar f = exports;\nf.b = function () {};\nexports = module.exports;\n" }, { allowJs: true, checkJs: true }),
   many("esm-nested", { "main.js": "function init() {\n  exports.late = require('./x');\n}\nif (init) { module.exports.cond = 1; }\nconst v = require('./v');\nv.go(exports.cond);\n" }, { allowJs: true, checkJs: true }),
   many("esm-mixed-statement", { "main.js": "var fs = require('fs'), n = 1, m;\nfs; n; m;\nmodule.exports.z = n;\n" }, { allowJs: true, checkJs: true }),
+  one("infer-arrow-argument", "function run(cb) { cb(1, \"a\"); }\nrun(x => x);\nrun(\n    y => y.toFixed());\n[1, 2].map(item => item * 2);\n", { allowJs: true, checkJs: true, strict: true }, "main.js"),
+  one("infer-arrow-argument-ts", "function run(cb) { cb(1, \"a\"); }\nrun(x => x);\nrun(\n    y => y.toFixed());\nconst o = {\n    f: z => z * 2,\n};\n", strict, "main.ts"),
+  many("esm-comments-above", { "main.js": "x;\n\n// one\n\n/** two */\nexports.c = 1;\n/** @type {number} */ exports.d = 2;\nif (x) {\n    // three\n    exports.e = 3; // four\n}\n// five\nexports.f = function () {};\n// six\nmodule.exports.g = require('./h').i;\n" }, { allowJs: true, checkJs: true }),
 ];

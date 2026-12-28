@@ -543,7 +543,7 @@ impl<'p> Checker<'p> {
             })
     }
 
-    fn is_fixable_promise_handler(&mut self, node: Node) -> bool {
+    pub(crate) fn is_fixable_promise_handler(&mut self, node: Node) -> bool {
         if self.promise_handler_name(node).is_none() || !self.has_supported_promise_arguments(node) {
             return false;
         }

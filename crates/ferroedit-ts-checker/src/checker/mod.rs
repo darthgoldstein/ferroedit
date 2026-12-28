@@ -5,6 +5,7 @@
 pub mod data;
 mod access;
 mod assignment_types;
+mod async_function;
 mod jsdoc;
 mod class_conversion;
 mod es_module;

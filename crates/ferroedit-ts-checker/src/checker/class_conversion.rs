@@ -2,6 +2,7 @@
 //! prototype, written as one class.
 
 use ferroedit_ts_syntax::printer::{print_node, Replacements};
+use ferroedit_ts_syntax::scanner::Scanner;
 use ferroedit_ts_syntax::chars::{leading_comment_ranges, skip_trivia};
 use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
@@ -336,6 +337,12 @@ impl<'p> Checker<'p> {
 
     /// A class written anew: formatted by itself, then indented as the line it goes to.
     pub(crate) fn formatted_class(&mut self, fixes: &Fixes<'p>, source: &[u16], at: u32) -> Vec<u16> {
+        let base = self.column_of_line(fixes, at);
+        self.formatted_new(fixes, source, base)
+    }
+
+    /// A new node: formatted by itself, its later lines indented by `base` columns.
+    pub(crate) fn formatted_new(&mut self, fixes: &Fixes<'p>, source: &[u16], base: i64) -> Vec<u16> {
         debug_assert!(skip_trivia(source, 0) <= source.len());
         let mut settings = fixes.options.clone();
         if !self.probably_uses_semicolons(fixes.file) {
@@ -358,17 +365,46 @@ impl<'p> Checker<'p> {
                 formatted.splice(edit.start..edit.start + edit.length, edit.new_text.iter().copied());
             }
         }
-        let base = self.column_of_line(fixes, at);
-        let indentation = indentation_text(base, &settings);
+        // The lines inside a template or a string are its text, and stay as they are.
+        let mut scanner = Scanner::new(&formatted, self.program.options.emit_script_target(), true);
+        let mut inside = Vec::new();
+        // Whether each open brace is that of a template's `${`.
+        let mut braces = Vec::new();
+        loop {
+            let mut token = scanner.scan();
+            if token == k::END_OF_FILE_TOKEN {
+                break;
+            }
+            if token == k::OPEN_BRACE_TOKEN {
+                braces.push(false);
+            } else if token == k::CLOSE_BRACE_TOKEN && braces.pop() == Some(true) {
+                token = scanner.re_scan_template_token(false);
+            }
+            if matches!(token, k::TEMPLATE_HEAD | k::TEMPLATE_MIDDLE) {
+                braces.push(true);
+            }
+            if matches!(token, k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TEMPLATE_HEAD | k::TEMPLATE_MIDDLE | k::TEMPLATE_TAIL) {
+                inside.push(scanner.token_start..scanner.pos);
+            }
+        }
+        let tab = settings.tab_size.max(1);
         let mut out = Vec::new();
+        let mut start = 0;
         for (i, line) in formatted.split(|&c| c == 10).enumerate() {
             if i > 0 {
                 out.push(10);
-                if !line.is_empty() {
-                    out.extend_from_slice(&indentation);
-                }
             }
-            out.extend_from_slice(line);
+            let kept = inside.iter().any(|r| r.start < start && start < r.end);
+            start += line.len() + 1;
+            if i == 0 || line.is_empty() || kept {
+                out.extend_from_slice(line);
+                continue;
+            }
+            // The column is the position's indentation and the line's own together.
+            let written = line.iter().take_while(|&&c| matches!(c, 9 | 32)).count();
+            let own = line[..written].iter().fold(0, |n, &c| if c == 9 { n + tab - n % tab } else { n + 1 });
+            out.extend(indentation_text(base + own, &settings));
+            out.extend_from_slice(&line[written..]);
         }
         out
     }

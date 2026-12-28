@@ -204,6 +204,9 @@ impl<'p> Checker<'p> {
         if is(&[d::File_is_a_CommonJS_module_it_may_be_converted_to_an_ES_module]) {
             self.fix_convert_to_es_module(fixes, out);
         }
+        if is(&[d::This_may_be_converted_to_an_async_function]) {
+            self.fix_convert_to_async_function(fixes, start, out);
+        }
         if is(&[d::This_constructor_function_may_be_converted_to_a_class_declaration]) {
             self.fix_convert_to_class(fixes, start, out);
         }

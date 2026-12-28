@@ -4,6 +4,7 @@
 
 pub mod data;
 mod access;
+mod accessor_fix;
 mod assignment_types;
 mod async_function;
 mod jsdoc;

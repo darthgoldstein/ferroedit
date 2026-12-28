@@ -168,7 +168,7 @@ impl<'p> Checker<'p> {
         self.fix_if_changed(fixes, tracker, "convertToAsyncFunction", description(d::Convert_to_async_function, &[]), out);
     }
 
-    fn identifiers_of(&self, text: &[u16]) -> HashSet<Vec<u16>> {
+    pub(crate) fn identifiers_of(&self, text: &[u16]) -> HashSet<Vec<u16>> {
         let mut used = HashSet::new();
         let mut scanner = Scanner::new(text, self.program.options.emit_script_target(), true);
         loop {

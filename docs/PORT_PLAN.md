@@ -1501,8 +1501,8 @@ divergences.
     451, definition 450 of 450 (1 skipped), signaturehelp 448 of 448,
     completions 458 of 458 (2 skipped), references and rename 465 of 465
     each, highlights 465 of 465 (464 in the sweep; rerun after a fix),
-    inlayhints 456 of 456, codefixes 520 of 522 (5 skipped) and options
-    44 of 44. That is 6,399 of 6,401 cases. All 779 broken-code quick
+    inlayhints 456 of 456, codefixes 525 of 527 (5 skipped; rerun after the sweep) and options
+    44 of 44. That is 6,404 of 6,406 cases. All 779 broken-code quick
     fix cases (`WIDE=1`, 3 skipped) match too. A skipped case is one
     where the pinned compiler itself throws.
     Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
@@ -1574,8 +1574,8 @@ divergences.
     ported since: import fixes that drop `type`, that bring in a JSX
     namespace or a UMD global, and that name a module by `baseUrl` or
     `paths`.
-    Gaps: the accessor-override and `resolution-mode` quick fixes and
-    the other registrations the cases never reach; of auto-import,
+    Gaps: the `resolution-mode` quick fix and the other
+    registrations the cases never reach; of auto-import,
     `rootDirs` specifiers; emit (`getEmitOutput` returns none;
     transforms and printer are about 34,000 lines). Where
     TypeScript overflows its stack (`typeof` an unexported generic

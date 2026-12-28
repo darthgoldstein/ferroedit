@@ -424,7 +424,7 @@ const FEATURES = {
 };
 
 // The quick fixes the port answers, and how often the pinned compiler offers one it does not.
-const PORTED_FIXES = new Set(['convertToEsModule', 'convertToAsyncFunction', 'convertFunctionToEs6Class', 'deleteUnmatchedParameter', 'renameUnmatchedParameter', 'returnValueCorrect', 'invalidImportSyntax', 'fixImplicitThis', 'convertLiteralTypeToMappedType', 'addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
+const PORTED_FIXES = new Set(['fixPropertyOverrideAccessor', 'convertToEsModule', 'convertToAsyncFunction', 'convertFunctionToEs6Class', 'deleteUnmatchedParameter', 'renameUnmatchedParameter', 'returnValueCorrect', 'invalidImportSyntax', 'fixImplicitThis', 'convertLiteralTypeToMappedType', 'addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
   'forgottenThisPropertyAccess', 'unusedIdentifier', 'fixUnreachableCode', 'fixUnusedLabel', 'fixMissingCallParentheses', 'spelling',
   'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet',
   'addMissingAwait', 'addMissingAwaitToInitializer', 'fixAwaitInSyncFunction', 'disableJsDiagnostics',

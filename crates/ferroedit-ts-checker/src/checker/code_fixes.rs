@@ -94,6 +94,8 @@ const IMPORT_CODES: &[Message] = &[
     d::Cannot_find_name_0_Did_you_mean_the_static_member_1_0,
     d::Cannot_find_namespace_0,
     d::_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead,
+    d::_0_is_defined_as_an_accessor_in_class_1_but_is_overridden_here_in_2_as_an_instance_property,
+    d::_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor,
     d::_0_only_refers_to_a_type_but_is_being_used_as_a_value_here,
     d::No_value_exists_in_scope_for_the_shorthand_property_0_Either_declare_one_or_provide_an_initializer,
     d::_0_cannot_be_used_as_a_value_because_it_was_imported_using_import_type,
@@ -210,6 +212,12 @@ impl<'p> Checker<'p> {
         }
         if is(&[d::File_is_a_CommonJS_module_it_may_be_converted_to_an_ES_module]) {
             self.fix_convert_to_es_module(fixes, out);
+        }
+        if is(&[
+            d::_0_is_defined_as_an_accessor_in_class_1_but_is_overridden_here_in_2_as_an_instance_property,
+            d::_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor,
+        ]) {
+            self.fix_property_override_accessor(fixes, code, start, out);
         }
         if is(&[d::This_may_be_converted_to_an_async_function]) {
             self.fix_convert_to_async_function(fixes, start, out);

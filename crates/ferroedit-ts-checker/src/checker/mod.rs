@@ -7,6 +7,7 @@ mod access;
 mod assignment_types;
 mod jsdoc;
 mod class_conversion;
+mod es_module;
 mod jsdoc_fixes;
 mod accessibility;
 mod awaited;

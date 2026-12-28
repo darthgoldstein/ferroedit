@@ -275,7 +275,7 @@ impl<'p> Checker<'p> {
 
     /// The source of a node as the printer writes it again: a statement or property that had
     /// none gets its semicolon.
-    fn printed_source(&mut self, fixes: &Fixes, node: Node) -> Vec<u16> {
+    pub(crate) fn printed_source(&mut self, fixes: &Fixes, node: Node) -> Vec<u16> {
         let from = self.fix_start(node) as usize;
         let to = self.end(node) as usize;
         let mut semicolons = Vec::new();
@@ -376,7 +376,7 @@ impl<'p> Checker<'p> {
     }
 
     /// A class written anew: formatted by itself, then indented as the line it goes to.
-    fn formatted_class(&mut self, fixes: &Fixes<'p>, source: &[u16], at: u32) -> Vec<u16> {
+    pub(crate) fn formatted_class(&mut self, fixes: &Fixes<'p>, source: &[u16], at: u32) -> Vec<u16> {
         debug_assert!(skip_trivia(source, 0) <= source.len());
         let mut settings = fixes.options.clone();
         if !self.probably_uses_semicolons(fixes.file) {

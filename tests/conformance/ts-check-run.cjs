@@ -392,7 +392,7 @@ const FEATURES = {
   },
   // The quick fixes of every type error and suggestion, of the fixes the port has.
   codefixes: {
-    cases: () => process.env.WIDE ? corpus() : [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')(), ...require('./ts-check-fixes.cjs')()],
+    cases: () => process.env.WIDE ? corpus() : process.env.MORE_CASES ? require(process.env.MORE_CASES)() : [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')(), ...require('./ts-check-fixes.cjs')()],
     expected: (ts, c) => {
       const s = service(ts, c);
       const program = s.getProgram();
@@ -424,7 +424,7 @@ const FEATURES = {
 };
 
 // The quick fixes the port answers, and how often the pinned compiler offers one it does not.
-const PORTED_FIXES = new Set(['convertFunctionToEs6Class', 'deleteUnmatchedParameter', 'renameUnmatchedParameter', 'returnValueCorrect', 'invalidImportSyntax', 'fixImplicitThis', 'convertLiteralTypeToMappedType', 'addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
+const PORTED_FIXES = new Set(['convertToEsModule', 'convertFunctionToEs6Class', 'deleteUnmatchedParameter', 'renameUnmatchedParameter', 'returnValueCorrect', 'invalidImportSyntax', 'fixImplicitThis', 'convertLiteralTypeToMappedType', 'addMissingConst', 'fixNaNEquality', 'extendsInterfaceBecomesImplements', 'fixPropertyAssignment',
   'forgottenThisPropertyAccess', 'unusedIdentifier', 'fixUnreachableCode', 'fixUnusedLabel', 'fixMissingCallParentheses', 'spelling',
   'useBigintLiteral', 'removeAccidentalCallParentheses', 'removeUnnecessaryAwait', 'fixConvertConstToLet',
   'addMissingAwait', 'addMissingAwaitToInitializer', 'fixAwaitInSyncFunction', 'disableJsDiagnostics',

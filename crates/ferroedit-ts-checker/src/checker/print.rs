@@ -114,6 +114,8 @@ struct Builder {
     mapper: MapperId,
     /// Where the text is shown, when that is somewhere in a file.
     enclosing: Node,
+    /// The containers whose type parameters have been written, once each (`typeParameterSymbolList`).
+    written_parameters: HashSet<SymbolId>,
     /// The signature scope the builder is inside, 0 outside any (`fakeScopeForSignatureDeclaration`).
     scope: u32,
     /// The approximate length past which members are left out.
@@ -222,6 +224,7 @@ impl<'p> Checker<'p> {
             mapper: 0,
             enclosing,
             scope: 0,
+            written_parameters: HashSet::default(),
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
@@ -281,6 +284,7 @@ impl<'p> Checker<'p> {
             mapper: 0,
             enclosing,
             scope: 0,
+            written_parameters: HashSet::default(),
             limit: self.display_limit,
             multiline: true,
             signature_type_arguments: false,
@@ -476,6 +480,7 @@ impl<'p> Checker<'p> {
             mapper: 0,
             enclosing: Node::NONE,
             scope: 0,
+            written_parameters: HashSet::default(),
             limit: MAXIMUM_TRUNCATION_LENGTH,
             multiline: false,
             signature_type_arguments: false,
@@ -866,7 +871,7 @@ impl<'p> Checker<'p> {
             builder.enclosing,
             builder.scope,
             t,
-            builder.flags,
+            builder.flags | if self.external_aliases_only { crate::generated::flags::node_builder_flags::USE_ONLY_EXTERNAL_ALIASING } else { 0 },
             builder.multiline,
         ));
         if let Some((printed, truncating, added)) = key.and_then(|key| self.serialized_types.get(&key)) {
@@ -1514,6 +1519,8 @@ impl<'p> Checker<'p> {
         // Types written inside an instantiated signature are read through its mapper.
         let outer = builder.mapper;
         let scope = builder.scope;
+        // What a signature writes first is written first again after it.
+        let written_parameters = builder.written_parameters.clone();
         let mapper = self.signatures[signature as usize].mapper;
         if mapper != 0 {
             builder.mapper = mapper;
@@ -1521,6 +1528,7 @@ impl<'p> Checker<'p> {
         let printed = self.print_signature_in_scope(signature, shape, builder);
         builder.mapper = outer;
         builder.scope = scope;
+        builder.written_parameters = written_parameters;
         printed
     }
 
@@ -2191,6 +2199,9 @@ impl<'p> Checker<'p> {
                 if builder.flags & crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME != 0 {
                     let enclosing = builder.enclosing;
                     for i in 0..chain.len() - 1 {
+                        if !builder.written_parameters.insert(chain[i]) {
+                            continue;
+                        }
                         let arguments = self.container_type_arguments(chain[i], chain[i + 1], enclosing);
                         names[i].extend(arguments);
                     }

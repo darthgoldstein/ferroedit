@@ -1715,7 +1715,30 @@ impl<'p> Checker<'p> {
                         _ => None,
                     },
                 };
-                reused.unwrap_or_else(|| self.print_type(returned, builder)).text
+                match reused {
+                    Some(reused) => reused.text,
+                    // A predicate that was written and can't be copied is that of the
+                    // declaration's own signature: a union of signatures may have none.
+                    None => match written.filter(|&w| self.kind(w) == k::TYPE_PREDICATE) {
+                        Some(_) => {
+                            let own = self.get_signature_from_declaration(declaration);
+                            match self.get_type_predicate_of_signature(own) {
+                                Some(predicate) => {
+                                    let asserts = if matches!(predicate.kind, 2 | 3) { "asserts " } else { "" };
+                                    let subject = if matches!(predicate.kind, 1 | 3) { self.atoms.get(predicate.parameter_name).to_vec() } else { utf16("this") };
+                                    let mut text = concat(&[&utf16(asserts), &subject]);
+                                    if let Some(t) = predicate.type_ {
+                                        text.extend(utf16(" is "));
+                                        text.extend(self.print_type(t, builder).text);
+                                    }
+                                    text
+                                }
+                                None => self.print_type(returned, builder).text,
+                            }
+                        }
+                        None => self.print_type(returned, builder).text,
+                    },
+                }
             }
         };
         let head = concat(&[&type_parameters, &parameters]);

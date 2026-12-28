@@ -144,7 +144,7 @@ impl<'p> Checker<'p> {
             }
             k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION => {
                 if let Some(source_name) = self.get_accessed_property_name(source) {
-                    let target_name = if u::is_access_expression(self.tree(target), target.id) {
+                    let target_name = if self.is_access(target) {
                         self.get_accessed_property_name(target)
                     } else {
                         None
@@ -173,7 +173,7 @@ impl<'p> Checker<'p> {
                 false
             }
             k::QUALIFIED_NAME => {
-                u::is_access_expression(self.tree(target), target.id) && {
+                self.is_access(target) && {
                     let right = self.child(source, F::Right);
                     let name = self.text_u16(right).to_vec();
                     self.get_accessed_property_name(target) == Some(name) && {

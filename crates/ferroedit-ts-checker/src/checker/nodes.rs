@@ -55,7 +55,7 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn node_flags(&self, n: Node) -> u32 {
-        if n.is_none() {
+        if n.is_none() || n.file == SYNTHETIC_NODE {
             return 0;
         }
         self.tree(n).flags(n.id)

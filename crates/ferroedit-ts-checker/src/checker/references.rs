@@ -1891,9 +1891,13 @@ impl<'p> Checker<'p> {
         }
         let parent = self.parent_of_loc(l);
         let file = l.node.file;
+        // A group takes its place when it is asked for, whether or not anything is put in it
+        // (`referenceAdder`).
         if matches!(self.kind(parent), k::CLASS_DECLARATION | k::CLASS_EXPRESSION) {
+            self.adder(search.symbol, state);
             self.own_constructor_references(search.symbol, file, search.symbol, state);
         } else if let Some(class) = self.class_extending(l) {
+            self.adder(search.symbol, state);
             self.super_constructor_accesses(class, search.symbol, state);
             self.inherited_constructor_references(class, state);
         }

@@ -458,6 +458,7 @@ impl<'p> Checker<'p> {
             let mut builder = self.display_builder(enclosing);
             // A symbol's name is written on one line.
             builder.multiline = false;
+            builder.flags |= crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME;
             let mut printed = Vec::new();
             for &parameter in parameters.iter() {
                 let argument = self.instantiate_type(parameter, mapper);

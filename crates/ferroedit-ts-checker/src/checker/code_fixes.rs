@@ -57,6 +57,13 @@ enum Deleted {
     TypeParameters(Node),
 }
 
+impl Tracker {
+    /// `delete`: a declaration goes with what only it keeps.
+    pub(crate) fn delete(&mut self, n: Node) {
+        self.deleted.push(Deleted::Node(n));
+    }
+}
+
 /// A token of the file, with the written node it is or is part of.
 #[derive(Clone, Copy)]
 pub(crate) struct Token {

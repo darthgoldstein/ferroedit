@@ -86,7 +86,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getJsxNamespace`: the name the factory is reached through.
-    fn jsx_namespace_name(&self, location: Node) -> Vec<u16> {
+    pub(crate) fn jsx_namespace_name(&self, location: Node) -> Vec<u16> {
         if self.is_jsx_opening_fragment(location) {
             if let Some(entity) = self.jsx_fragment_factory(location) {
                 return entity[0].clone();

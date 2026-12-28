@@ -6,7 +6,7 @@ use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
-use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
+use super::code_fixes::{description, units, CodeFix, Fixes, Token, Tracker};
 use super::data::*;
 use super::Checker;
 use crate::generated::flags::symbol_flags as sf;
@@ -122,24 +122,22 @@ fn strip_extension(path: &str) -> &str {
 
 impl<'p> Checker<'p> {
     pub(crate) fn fix_import(&mut self, fixes: &mut Fixes<'p>, code: u32, start: u32, out: &mut Vec<CodeFix>) {
-        if code == d::_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead.code
-            || code == d::_0_cannot_be_used_as_a_value_because_it_was_imported_using_import_type.code
-            || code == d::This_JSX_tag_requires_0_to_be_in_scope_but_it_could_not_be_found.code
-        {
+        let token = self.token_for(fixes, start);
+        if code == d::_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead.code {
+            self.fix_import_umd(fixes, token, out);
             return;
         }
-        let token = self.token_for(fixes, start);
         if !token.written || token.kind != k::IDENTIFIER {
             return;
         }
         let node = token.node;
+        if code == d::_0_cannot_be_used_as_a_value_because_it_was_imported_using_import_type.code {
+            self.fix_promote_to_value_import(fixes, node, out);
+            return;
+        }
         let file = fixes.file;
         let in_js = self.is_in_js_file(node);
         let require = self.should_use_require(file);
-        let name = self.text_u16(node).to_vec();
-        if name == units("default") {
-            return;
-        }
         let semantic = self.meaning_from_location(node);
         let mut meaning = 0;
         if semantic & super::quick_info::meaning::NAMESPACE != 0 {
@@ -151,8 +149,51 @@ impl<'p> Checker<'p> {
         if semantic & super::quick_info::meaning::VALUE != 0 {
             meaning |= sf::VALUE;
         }
-        let groups = self.export_infos(file, &name, meaning);
         let imports = self.existing_imports(file);
+        let written = self.text_u16(node).to_vec();
+        // Each fix with the name it brings in, a JSX namespace's after the others.
+        let mut found: Vec<(bool, Vec<u16>, ImportFix)> = Vec::new();
+        for name in self.symbol_names_to_import(node) {
+            if name == units("default") {
+                continue;
+            }
+            for group in self.export_infos(file, &name, meaning) {
+                let fixes = self.fixes_for_group(file, Some(node), group, &imports, require, in_js);
+                found.extend(fixes.into_iter().map(|fix| (name != written, name.clone(), fix)));
+            }
+        }
+        self.write_import_fixes(fixes, token.start, &written, found, out);
+    }
+
+    /// `getSymbolNamesToImport`: a JSX tag may also lack the namespace that makes elements.
+    fn symbol_names_to_import(&mut self, node: Node) -> Vec<Vec<u16>> {
+        let name = self.text_u16(node).to_vec();
+        let parent = self.parent(node);
+        let tag = matches!(self.kind(parent), k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT | k::JSX_CLOSING_ELEMENT)
+            && self.child(parent, F::TagName) == node
+            && matches!(self.program.options.jsx, Some(2 | 3));
+        if !tag {
+            return vec![name];
+        }
+        let namespace = self.jsx_namespace_name(self.source_file_node(node.file));
+        let text = String::from_utf16_lossy(&name);
+        let intrinsic = text.starts_with(|c: char| c.is_ascii_lowercase()) || text.contains('-');
+        if !intrinsic {
+            let atom = self.atom(&String::from_utf16_lossy(&namespace));
+            if self.resolve_name(node, atom, sf::VALUE, None, false, true) != 0 {
+                return vec![name];
+            }
+            let atom = self.atom(&text);
+            if self.resolve_name(node, atom, sf::VALUE, None, false, false) != 0 {
+                return vec![namespace];
+            }
+            return vec![name, namespace];
+        }
+        vec![namespace]
+    }
+
+    /// `getImportFixes` for the modules that export one symbol.
+    fn fixes_for_group(&mut self, file: u32, usage: Option<Node>, group: Vec<ExportInfo>, imports: &[(Node, SymbolId)], require: bool, in_js: bool) -> Vec<ImportFix> {
         let mut found = Vec::new();
         let base = |kind: u8, import_kind: u8| ImportFix {
             kind,
@@ -165,75 +206,259 @@ impl<'p> Checker<'p> {
             promote: false,
             reexport_of_importer: false,
         };
-        for group in groups {
-            let existing: Vec<(Node, ExportInfo)> = group
-                .iter()
-                // A JavaScript file only takes values through its imports.
-                .filter(|info| !in_js || info.flags & sf::VALUE != 0)
-                .flat_map(|&info| imports.iter().filter(move |i| i.1 == info.module).map(move |i| (i.0, info)))
-                .collect();
-            // A namespace import of the module can qualify the name.
-            let namespace = existing.iter().find_map(|&(declaration, info)| {
-                if info.import_kind != 0 {
-                    return None;
-                }
-                let prefix = self.namespace_of_import(declaration)?;
-                Some(ImportFix { node: declaration, prefix, ..base(0, info.import_kind) })
-            });
-            found.extend(namespace);
-            // An `import type` takes a name used as a type, and another import a value; else
-            // the first that can take it.
-            let mut add: Option<ImportFix> = None;
-            for &(declaration, info) in &existing {
-                if self.kind(declaration) == k::VARIABLE_DECLARATION {
-                    let pattern = self.name(declaration);
-                    if info.import_kind <= 1 && self.kind(pattern) == k::OBJECT_BINDING_PATTERN {
-                        let specifier = self.specifier_of_import(declaration);
-                        add = Some(ImportFix { node: pattern, specifier, ..base(2, info.import_kind) });
-                        break;
-                    }
-                    continue;
-                }
-                let as_type_only = self.add_as_type_only(node, info);
-                let Some(fix) = self.add_to_import(declaration, info, as_type_only) else { continue };
-                let clause_type_only = self.is_type_only_import_or_export_declaration(fix.node);
-                if (as_type_only == 4) != clause_type_only {
-                    add = Some(fix);
+        let existing: Vec<(Node, ExportInfo)> = group
+            .iter()
+            // A JavaScript file only takes values through its imports.
+            .filter(|info| !in_js || info.flags & sf::VALUE != 0)
+            .flat_map(|&info| imports.iter().filter(move |i| i.1 == info.module).map(move |i| (i.0, info)))
+            .collect();
+        // A namespace import of the module can qualify the name.
+        let namespace = existing.iter().find_map(|&(declaration, info)| {
+            if info.import_kind != 0 || usage.is_none() {
+                return None;
+            }
+            let prefix = self.namespace_of_import(declaration)?;
+            Some(ImportFix { node: declaration, prefix, ..base(0, info.import_kind) })
+        });
+        found.extend(namespace);
+        let add_as_type_only = |c: &mut Self, info: ExportInfo| match usage {
+            Some(node) => c.add_as_type_only(node, info),
+            None => 4,
+        };
+        // An `import type` takes a name used as a type, and another import a value; else
+        // the first that can take it.
+        let mut add: Option<ImportFix> = None;
+        for &(declaration, info) in &existing {
+            if self.kind(declaration) == k::VARIABLE_DECLARATION {
+                let pattern = self.name(declaration);
+                if info.import_kind <= 1 && self.kind(pattern) == k::OBJECT_BINDING_PATTERN {
+                    let specifier = self.specifier_of_import(declaration);
+                    add = Some(ImportFix { node: pattern, specifier, ..base(2, info.import_kind) });
                     break;
                 }
-                add.get_or_insert(fix);
-            }
-            if let Some(add) = add {
-                found.push(add);
                 continue;
             }
-            // A module that is already imported is named as it was.
-            if let Some(&(declaration, info)) = existing.first() {
-                let specifier = self.specifier_of_import(declaration);
-                let type_only = !require && self.add_as_type_only(node, info) == 2;
-                found.push(ImportFix { specifier, type_only, ..base(3, info.import_kind) });
-                continue;
+            let as_type_only = add_as_type_only(self, info);
+            let Some(fix) = self.add_to_import(declaration, info, as_type_only) else { continue };
+            let clause_type_only = self.is_type_only_import_or_export_declaration(fix.node);
+            if (as_type_only == 4) != clause_type_only {
+                add = Some(fix);
+                break;
             }
-            for (i, info) in group.iter().enumerate() {
-                let Some(specifier) = self.module_specifier(file, *info) else { continue };
-                if in_js && info.flags & sf::VALUE == 0 {
-                    found.push(ImportFix { specifier, ..base(1, info.import_kind) });
-                    continue;
-                }
-                let type_only = self.add_as_type_only(node, *info) == 2;
-                let reexport_of_importer = i > 0
-                    && info.file.is_some_and(|target| {
-                        let target = &self.program.files[target].file_name;
-                        let base = target.rsplit('/').next().unwrap_or("");
-                        strip_extension(base) == "index"
-                            && self.program.files[file as usize].file_name.starts_with(crate::program::directory_path(target))
-                    });
-                found.push(ImportFix { specifier, type_only, reexport_of_importer, ..base(3, info.import_kind) });
-            }
+            add.get_or_insert(fix);
         }
+        if let Some(add) = add {
+            found.push(add);
+            return found;
+        }
+        // A module that is already imported is named as it was.
+        if let Some(&(declaration, info)) = existing.first() {
+            let specifier = self.specifier_of_import(declaration);
+            let type_only = !require && add_as_type_only(self, info) == 2;
+            found.push(ImportFix { specifier, type_only, ..base(3, info.import_kind) });
+            return found;
+        }
+        for (i, info) in group.iter().enumerate() {
+            let Some(specifier) = self.module_specifier(file, *info) else { continue };
+            if in_js && info.flags & sf::VALUE == 0 && usage.is_some() {
+                found.push(ImportFix { specifier, ..base(1, info.import_kind) });
+                continue;
+            }
+            let type_only = add_as_type_only(self, *info) == 2;
+            let reexport_of_importer = i > 0
+                && info.file.is_some_and(|target| {
+                    let target = &self.program.files[target].file_name;
+                    let base = target.rsplit('/').next().unwrap_or("");
+                    strip_extension(base) == "index"
+                        && self.program.files[file as usize].file_name.starts_with(crate::program::directory_path(target))
+                });
+            found.push(ImportFix { specifier, type_only, reexport_of_importer, ..base(3, info.import_kind) });
+        }
+        found
+    }
+
+    /// A global that a UMD module declares, in a file that is a module.
+    fn fix_import_umd(&mut self, fixes: &mut Fixes<'p>, token: Token, out: &mut Vec<CodeFix>) {
+        let node = token.node;
+        let identifier = token.written && token.kind == k::IDENTIFIER;
+        let mut umd = if identifier { self.get_symbol_at_location(node) } else { 0 };
+        let declares = |c: &Self, s: SymbolId| {
+            s != 0 && c.symbol(s).declarations.first().is_some_and(|&d| c.kind(d) == k::NAMESPACE_EXPORT_DECLARATION)
+        };
+        if !declares(self, umd) {
+            // The `<` of a fragment is no node of its own.
+            let parent = if token.written { self.parent(node) } else { self.token_parent(token) };
+            if !matches!(self.kind(parent), k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT | k::JSX_OPENING_FRAGMENT) {
+                return;
+            }
+            let namespace = self.jsx_namespace_name(parent);
+            let atom = self.atom(&String::from_utf16_lossy(&namespace));
+            umd = self.resolve_name(node, atom, sf::VALUE, None, false, false);
+        }
+        if !declares(self, umd) {
+            return;
+        }
+        let file = fixes.file;
+        let name = self.symbol_name(umd).to_vec();
+        let target = self.symbol(umd).declarations[0].file as usize;
+        let module = self.node_symbol(self.source_file_node(target as u32));
+        let flags = self.get_symbol_flags(umd);
+        let info = ExportInfo { symbol: umd, module, file: Some(target), import_kind: self.umd_import_kind(file), flags };
+        let imports = self.existing_imports(file);
+        let require = self.should_use_require(file);
+        let in_js = self.is_in_js_file(node);
+        let found = self.fixes_for_group(file, None, vec![info], &imports, require, in_js);
+        let found = found.into_iter().map(|fix| (false, name.clone(), fix)).collect();
+        let written = if identifier { self.text_u16(node).to_vec() } else { Vec::new() };
+        self.write_import_fixes(fixes, token.start, &written, found, out);
+    }
+
+    /// `getUmdImportKind`
+    fn umd_import_kind(&mut self, file: u32) -> u8 {
+        if self.program.options.verbatim_module_syntax && self.program.options.emit_module_kind() == 1 {
+            return 3;
+        }
+        if self.program.options.allow_synthetic_default_imports() {
+            return 1;
+        }
+        match self.program.options.emit_module_kind() {
+            1..=3 => {
+                if self.is_in_js_file(self.source_file_node(file)) && self.is_external_module(file) {
+                    2
+                } else {
+                    3
+                }
+            }
+            _ => 2,
+        }
+    }
+
+    /// `getTypeOnlyPromotionFix`: the `type` of an import goes, so that its name is a value.
+    fn fix_promote_to_value_import(&mut self, fixes: &mut Fixes<'p>, node: Node, out: &mut Vec<CodeFix>) {
+        let names = self.symbol_names_to_import(node);
+        let [name] = names.as_slice() else { return };
+        let atom = self.atom(&String::from_utf16_lossy(name));
+        let symbol = self.resolve_name(node, atom, sf::VALUE, None, false, true);
+        if symbol == 0 {
+            return;
+        }
+        let declaration = self.get_type_only_alias_declaration(symbol, 0);
+        if !declaration.is_some() || declaration.file != fixes.file {
+            return;
+        }
+        let file = fixes.file;
+        let verbatim = self.program.options.verbatim_module_syntax;
+        let mut tracker = Tracker::default();
+        let message = match self.kind(declaration) {
+            k::IMPORT_SPECIFIER if self.is_type_only_specifier(declaration) => {
+                let bindings = self.parent(declaration);
+                let import = self.parent(self.parent(bindings));
+                let elements = self.elements(bindings, F::Elements);
+                let property = self.child(declaration, F::PropertyName);
+                let written = self.name(declaration);
+                let mut moved = false;
+                if elements.len() > 1 {
+                    let own = self.named_imports(import);
+                    let (order, comparer, _) = named_import_order(&own);
+                    let new = (false, self.text_u16(written).to_vec());
+                    let index = own.iter().position(|other| compare_specifiers(other, &new, order, comparer) != std::cmp::Ordering::Less).unwrap_or(own.len());
+                    if elements.iter().position(|&e| e == declaration) != Some(index) {
+                        let mut text = Vec::new();
+                        if property.is_some() {
+                            text.extend(self.node_text(property));
+                            text.extend(units(" as "));
+                        }
+                        text.extend(self.node_text(written));
+                        tracker.delete(declaration);
+                        self.insert_specifier(fixes, &mut tracker, bindings, &elements, index, &text);
+                        moved = true;
+                    }
+                }
+                if !moved {
+                    let from = self.fix_start(declaration);
+                    let to = self.fix_start(if property.is_some() { property } else { written });
+                    tracker.changes.push((file, from, to, Vec::new()));
+                }
+                let specifier = self.text_u16(self.child(import, F::ModuleSpecifier)).to_vec();
+                description(d::Remove_type_from_import_of_0_from_1, &[name, &specifier])
+            }
+            k::IMPORT_SPECIFIER | k::IMPORT_CLAUSE | k::NAMESPACE_IMPORT => {
+                let clause = match self.kind(declaration) {
+                    k::IMPORT_SPECIFIER => self.parent(self.parent(declaration)),
+                    k::NAMESPACE_IMPORT => self.parent(declaration),
+                    _ => declaration,
+                };
+                self.remove_type_keyword(fixes, &mut tracker, clause);
+                if verbatim {
+                    let bindings = self.child(clause, F::NamedBindings);
+                    if bindings.is_some() && self.kind(bindings) == k::NAMED_IMPORTS {
+                        let elements = self.elements(bindings, F::Elements);
+                        if elements.len() > 1 {
+                            let own = self.named_imports(self.parent(clause));
+                            let (_, _, sorted) = named_import_order(&own);
+                            if sorted && self.kind(declaration) == k::IMPORT_SPECIFIER && elements.first() != Some(&declaration) {
+                                let text = self.node_text(declaration);
+                                tracker.delete(declaration);
+                                self.insert_specifier(fixes, &mut tracker, bindings, &elements, 0, &text);
+                            }
+                            for element in elements {
+                                if element != declaration && !self.is_type_only_specifier(element) {
+                                    let at = self.fix_start(element);
+                                    tracker.changes.push((file, at, at, units("type ")));
+                                }
+                            }
+                        }
+                    }
+                }
+                let specifier = self.text_u16(self.child(self.parent(clause), F::ModuleSpecifier)).to_vec();
+                description(d::Remove_type_from_import_declaration_from_0, &[&specifier])
+            }
+            k::IMPORT_EQUALS_DECLARATION => {
+                self.remove_type_keyword(fixes, &mut tracker, declaration);
+                let reference = self.child(declaration, F::ModuleReference);
+                let specifier = if self.kind(reference) == k::EXTERNAL_MODULE_REFERENCE {
+                    self.text_u16(self.expression(reference)).to_vec()
+                } else {
+                    self.node_text(reference)
+                };
+                description(d::Remove_type_from_import_declaration_from_0, &[&specifier])
+            }
+            _ => return,
+        };
+        self.fix_if_changed(fixes, tracker, "import", message, out);
+    }
+
+    /// Whether an import specifier is written with `type`.
+    fn is_type_only_specifier(&self, specifier: Node) -> bool {
+        let text = self.source(specifier);
+        let at = self.fix_start(specifier) as usize;
+        let name = self.name(specifier);
+        let property = self.child(specifier, F::PropertyName);
+        let first = if property.is_some() { property } else { name };
+        at < self.fix_start(first) as usize && text[at..].starts_with(&units("type"))
+    }
+
+    /// Takes the `type` keyword of an import away, with the space before it.
+    fn remove_type_keyword(&self, fixes: &Fixes, tracker: &mut Tracker, declaration: Node) {
+        let text = fixes.text;
+        let mut at = self.fix_start(declaration) as usize;
+        // The keyword of `import x = require(...)` comes after `import`.
+        if !text[at..].starts_with(&units("type")) {
+            at = ferroedit_ts_syntax::chars::skip_trivia(text, at + "import".len());
+        }
+        let mut from = at;
+        while from > 0 && matches!(text[from - 1], 9 | 32) {
+            from -= 1;
+        }
+        tracker.changes.push((declaration.file, from as u32, at as u32 + 4, Vec::new()));
+    }
+
+    /// `written` is what the error is on: a fix for another name says which.
+    fn write_import_fixes(&mut self, fixes: &mut Fixes<'p>, usage: u32, written: &[u16], mut found: Vec<(bool, Vec<u16>, ImportFix)>, out: &mut Vec<CodeFix>) {
+        let file = fixes.file;
         let separators = |s: &[u16]| s.iter().filter(|&&c| c == u16::from(b'/')).count();
-        found.sort_by(|a, b| {
-            a.kind.cmp(&b.kind).then_with(|| {
+        found.sort_by(|(namespace_a, _, a), (namespace_b, _, b)| {
+            namespace_a.cmp(namespace_b).then_with(|| a.kind.cmp(&b.kind)).then_with(|| {
                 if a.kind == 0 || b.kind == 0 {
                     return std::cmp::Ordering::Equal;
                 }
@@ -242,13 +467,13 @@ impl<'p> Checker<'p> {
                     .then_with(|| separators(&a.specifier).cmp(&separators(&b.specifier)))
             })
         });
-        for fix in found {
+        for (_, name, fix) in found {
             let mut tracker = Tracker::default();
             let message = match fix.kind {
                 0 => {
                     let mut qualified = fix.prefix.clone();
                     qualified.push(u16::from(b'.'));
-                    tracker.changes.push((file, token.start, token.start, qualified.clone()));
+                    tracker.changes.push((file, usage, usage, qualified.clone()));
                     qualified.extend_from_slice(&name);
                     description(d::Change_0_to_1, &[&name, &qualified])
                 }
@@ -259,24 +484,36 @@ impl<'p> Checker<'p> {
                     prefix.extend_from_slice(&fix.specifier);
                     prefix.push(quote);
                     prefix.extend(units(")."));
-                    tracker.changes.push((file, token.start, token.start, prefix.clone()));
+                    tracker.changes.push((file, usage, usage, prefix.clone()));
                     prefix.extend_from_slice(&name);
                     description(d::Change_0_to_1, &[&name, &prefix])
                 }
                 2 if self.kind(fix.node) == k::OBJECT_BINDING_PATTERN => {
                     self.add_name_to_pattern(fixes, &mut tracker, &fix, &name);
-                    description(d::Update_import_from_0, &[&fix.specifier])
+                    if name == written {
+                        description(d::Update_import_from_0, &[&fix.specifier])
+                    } else {
+                        description(d::Import_0_from_1, &[&name, &fix.specifier])
+                    }
                 }
                 2 => {
                     self.add_name_to_import(fixes, &mut tracker, &fix, &name);
                     if fix.promote {
                         self.promote_from_type_only(fixes, &mut tracker, fix.node);
                     }
-                    description(d::Update_import_from_0, &[&fix.specifier])
+                    if name == written {
+                        description(d::Update_import_from_0, &[&fix.specifier])
+                    } else {
+                        description(d::Import_0_from_1, &[&name, &fix.specifier])
+                    }
                 }
                 _ => {
                     self.add_import(fixes, &mut tracker, &fix, &name);
-                    description(d::Add_import_from_0, &[&fix.specifier])
+                    if name == written {
+                        description(d::Add_import_from_0, &[&fix.specifier])
+                    } else {
+                        description(d::Import_0_from_1, &[&name, &fix.specifier])
+                    }
                 }
             };
             self.fix_if_changed(fixes, tracker, "import", message, out);
@@ -653,6 +890,14 @@ impl<'p> Checker<'p> {
         } else {
             own.len()
         };
+        self.insert_specifier(fixes, tracker, bindings, &elements, index, name);
+    }
+
+    /// `insertImportSpecifierAtIndex`
+    fn insert_specifier(&mut self, fixes: &Fixes, tracker: &mut Tracker, bindings: Node, elements: &[Node], index: usize, name: &[u16]) {
+        let text = fixes.text;
+        let file = bindings.file;
+        let declaration = self.parent(self.parent(bindings));
         let line_start = |at: u32| {
             let mut at = at as usize;
             while at > 0 && !ferroedit_ts_syntax::chars::is_line_break(i32::from(text[at - 1])) {

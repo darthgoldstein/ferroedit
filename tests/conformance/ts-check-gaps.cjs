@@ -573,4 +573,6 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
   many("missing-parameter-elsewhere-ts", {"main.ts": "import { run, C } from './u';\nrun(1, 'a');\nnew C().m(2);\nconst o = { f: () => {} };\no.f(3);\n", "u.ts": "export const run = () => {};\nexport class C { m() {} }\n"}, strict),
   many("import-fix-require", {"main.js": "const u = require('./u');\nu;\nx;\nb();\n", "u.js": "exports.b = 1;\nexports.x = 1;\n"}, { allowJs: true, checkJs: true }),
   many("import-fix-require-default", {"main.js": "const { a } = require('./u');\nconst d = require('./d');\nb;\nthing;\nnew Other();\n", "u.js": "exports.a = 1;\nexports.b = 1;\n", "d.js": "module.exports = { thing: 1 };\n", "Other.js": "module.exports = class Other {};\n"}, { allowJs: true, checkJs: true }),
+  many("require-destructured-references", {"main.js": "const { A, b: c, d } = require('./a');\nA; c; d;\nconst E = require('./e');\nE;\nconst f = require('./a').d;\nf;\n", "a.js": "class A {}\nfunction b() {}\nexports.d = 1;\nmodule.exports.A = A;\nmodule.exports.b = b;\n", "e.js": "module.exports = class E {};\n"}, { allowJs: true, checkJs: true }),
+  many("require-object-exports-references", {"main.js": "const { A, b } = require('./a');\nnew A(); b();\n", "a.js": "class A {}\nfunction b() {}\nmodule.exports = { A, b };\n"}, { allowJs: true, checkJs: true }),
 ];

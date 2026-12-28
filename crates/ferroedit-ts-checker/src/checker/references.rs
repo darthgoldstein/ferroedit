@@ -2618,6 +2618,19 @@ impl<'p> Checker<'p> {
             }
             k::IMPORT_SPECIFIER => self.child(parent, F::PropertyName).is_none(),
             k::IMPORT_CLAUSE | k::NAMESPACE_IMPORT => true,
+            // A name taken from `require` in JavaScript.
+            k::BINDING_ELEMENT if self.is_in_js_file(node) => {
+                let declaration = self.parent(self.parent(parent));
+                if self.kind(declaration) == k::VARIABLE_DECLARATION {
+                    let mut value = self.child(declaration, F::Initializer);
+                    while value.is_some() && matches!(self.kind(value), k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION) {
+                        value = self.expression(value);
+                    }
+                    value.is_some() && self.kind(value) == k::CALL_EXPRESSION && self.is_require_call(value, true)
+                } else {
+                    false
+                }
+            }
             _ => false,
         };
         if !is_import {
@@ -2645,6 +2658,21 @@ impl<'p> Checker<'p> {
 
     fn skip_export_specifier_symbol(&mut self, symbol: SymbolId) -> SymbolId {
         for declaration in self.symbol(symbol).declarations.clone() {
+            if self.kind(declaration) == k::PROPERTY_ACCESS_EXPRESSION
+                && u::is_module_exports_access_expression(self.tree(declaration), self.expression(declaration).id)
+                && self.kind(self.name(declaration)) != k::PRIVATE_IDENTIFIER
+            {
+                return self.get_symbol_at_location(declaration);
+            }
+            // `module.exports = { a }` exports the local itself.
+            if self.kind(declaration) == k::SHORTHAND_PROPERTY_ASSIGNMENT {
+                let above = self.parent(self.parent(declaration));
+                if self.kind(above) == k::BINARY_EXPRESSION && u::assignment_declaration_kind(self.tree(above), above.id) == u::assignment::MODULE_EXPORTS {
+                    let name = self.name(declaration);
+                    let text = self.text(name);
+                    return self.resolve_name(name, text, sf::VALUE | sf::TYPE | sf::NAMESPACE | sf::ALIAS, None, false, false);
+                }
+            }
             if self.kind(declaration) == k::EXPORT_SPECIFIER && self.child(declaration, F::PropertyName).is_none() {
                 let export = self.parent(self.parent(declaration));
                 if self.child(export, F::ModuleSpecifier).is_none() {

@@ -26,6 +26,16 @@ impl<'p> Checker<'p> {
         self.add_suggestion(diagnostic);
     }
 
+    /// The language service's `isDeprecatedDeclaration`: by modifier flags, which a parameter's
+    /// comment does not set.
+    pub(crate) fn has_deprecated_modifier(&self, declaration: Node) -> bool {
+        let mut root = declaration;
+        while matches!(self.kind(root), k::BINDING_ELEMENT | k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
+            root = self.parent(root);
+        }
+        self.kind(root) != k::PARAMETER && self.is_deprecated_declaration(declaration)
+    }
+
     pub(crate) fn is_deprecated_declaration(&self, declaration: Node) -> bool {
         self.combined_node_flags(declaration) & node_flags::DEPRECATED != 0
     }

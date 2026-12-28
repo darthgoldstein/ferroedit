@@ -954,7 +954,7 @@ impl<'p> Checker<'p> {
     pub(crate) fn is_deprecated_completion(&mut self, symbol: SymbolId) -> bool {
         let resolved = self.skip_alias_symbol(symbol);
         let declarations = self.symbol(resolved).declarations.to_vec();
-        !declarations.is_empty() && declarations.into_iter().all(|d| self.is_deprecated_declaration(d))
+        !declarations.is_empty() && declarations.into_iter().all(|d| self.has_deprecated_modifier(d))
     }
 
     fn can_be_referenced_at_type_location(&mut self, symbol: SymbolId, seen: &mut HashSet<SymbolId>) -> bool {

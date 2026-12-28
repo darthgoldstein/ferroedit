@@ -685,8 +685,8 @@ impl<'p> Checker<'p> {
         let declarations = self.symbol(symbol).declarations.clone();
         let Some(&first) = declarations.first() else { return };
         let exclude = if declarations.len() > 1
-            && self.is_deprecated_declaration(first)
-            && declarations.iter().any(|&d| !self.is_deprecated_declaration(d))
+            && self.has_deprecated_modifier(first)
+            && declarations.iter().any(|&d| !self.has_deprecated_modifier(d))
         {
             mf::DEPRECATED
         } else {
@@ -695,12 +695,7 @@ impl<'p> Checker<'p> {
         let mut combined = 0;
         if u::is_declaration(self.tree(first), first.id) {
             combined = u::combined_modifier_flags(self.tree(first), first.id);
-            // A parameter's comment gives it no modifiers (`getRawJSDocModifierFlagsNoCache`).
-            let mut root = first;
-            while matches!(self.kind(root), k::BINDING_ELEMENT | k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
-                root = self.parent(root);
-            }
-            if self.kind(root) != k::PARAMETER && self.is_deprecated_declaration(first) {
+            if self.has_deprecated_modifier(first) {
                 combined |= mf::DEPRECATED;
             }
             combined &= !exclude;

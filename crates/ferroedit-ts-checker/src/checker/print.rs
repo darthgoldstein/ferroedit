@@ -302,6 +302,7 @@ impl<'p> Checker<'p> {
     /// `signatureToDisplayParts`, as text.
     pub(crate) fn signature_to_display(&mut self, signature: SignatureId, enclosing: Node, arrow: bool) -> Vec<u16> {
         let mut builder = self.display_builder(enclosing);
+        builder.flags |= crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME;
         builder.signature_type_arguments = true;
         // TypeScript writes construct signatures here as call signatures too.
         let shape = if arrow { SignatureShape::FunctionType } else { SignatureShape::Call };
@@ -457,7 +458,7 @@ impl<'p> Checker<'p> {
     /// `signatureToString` of a call signature, or of a construct signature.
     pub(crate) fn signature_to_string(&mut self, signature: SignatureId, construct: bool) -> Vec<u16> {
         let mut builder = Builder {
-            flags: tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE | tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE,
+            flags: tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE | tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE | crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME,
             length: 0,
             truncating: false,
             visited: HashSet::default(),
@@ -2175,7 +2176,16 @@ impl<'p> Checker<'p> {
         };
         if builder.enclosing.is_some() {
             if chain.len() > 1 {
-                let names: Vec<Vec<u16>> = chain.iter().map(|&s| self.symbol_name_as_written(s)).collect();
+                let mut names: Vec<Vec<u16>> = chain.iter().map(|&s| self.symbol_name_as_written(s)).collect();
+                // A signature writes the type parameters of a generic container too
+                // (`lookupTypeParameterNodes`).
+                if builder.flags & crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME != 0 {
+                    let enclosing = builder.enclosing;
+                    for i in 0..chain.len() - 1 {
+                        let arguments = self.container_type_arguments(chain[i], chain[i + 1], enclosing);
+                        names[i].extend(arguments);
+                    }
+                }
                 name = join(names, ".");
             } else if chain[0] != symbol {
                 name = self.symbol_name_as_written(chain[0]);

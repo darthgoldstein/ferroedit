@@ -22,6 +22,24 @@ impl<'p> Checker<'p> {
         (mapped, mapped != t)
     }
 
+    /// `existingTypeNodeIsNotReferenceOrIsReferenceWithCompatibleTypeArgumentCount`: a generic
+    /// name a comment writes with too few arguments has them filled in.
+    fn has_enough_type_arguments(&mut self, node: Node, name: Node, builder: &Builder) -> bool {
+        let t = self.reused_node_type(node, builder).0;
+        if self.object_flags(t) & of::REFERENCE == 0 {
+            return true;
+        }
+        let symbol = self.resolve_entity_name(name, sf::TYPE, true, false, Node::NONE);
+        let target = self.object(t).target;
+        if symbol == 0 || self.get_declared_type_of_symbol(symbol) != target {
+            return true;
+        }
+        let Some(parameters) = self.object(target).local_type_parameters.clone() else {
+            return true;
+        };
+        self.elements(node, F::TypeArguments).len() >= self.get_min_type_argument_count(&parameters)
+    }
+
     /// `canReuseTypeNode`
     fn can_reuse_type_node(&mut self, node: Node, builder: &Builder) -> bool {
         if self.reused_node_type(node, builder).1 {
@@ -38,13 +56,28 @@ impl<'p> Checker<'p> {
                     symbol = self.resolve_entity_name(name, sf::NAMESPACE, true, true, Node::NONE);
                 }
                 if symbol == 0 {
-                    return false;
+                    // A name that means nothing stands for itself (an unresolved symbol, which
+                    // counts as a type alias).
+                    return (self.node_flags(node) & ferroedit_ts_syntax::ast::flags::JSDOC == 0
+                        || self.intended_type_from_js_doc_reference(node).is_none())
+                        && self.has_identifier_text(name);
                 }
-                if self.symbol(symbol).flags & sf::TYPE_PARAMETER != 0 && builder.mapper != 0 {
-                    let declared = self.get_declared_type_of_symbol(symbol);
-                    if self.instantiate_type(declared, builder.mapper) != declared {
-                        return false;
+                if self.symbol(symbol).flags & sf::TYPE_PARAMETER != 0 {
+                    if builder.mapper != 0 {
+                        let declared = self.get_declared_type_of_symbol(symbol);
+                        if self.instantiate_type(declared, builder.mapper) != declared {
+                            return false;
+                        }
                     }
+                    return true;
+                }
+                // A name a comment writes that stands for another type is not written back.
+                if self.node_flags(node) & ferroedit_ts_syntax::ast::flags::JSDOC != 0 {
+                    // (A name that resolves to nothing counts as a type alias.)
+                    let resolved = self.resolve_entity_name(name, sf::TYPE, true, false, Node::NONE);
+                    return self.has_enough_type_arguments(node, name, builder)
+                        && self.intended_type_from_js_doc_reference(node).is_none()
+                        && (resolved == self.unknown_symbol || resolved != 0 && self.symbol(resolved).flags & sf::TYPE != 0);
                 }
                 true
             }
@@ -181,6 +214,29 @@ impl<'p> Checker<'p> {
         Some(printed)
     }
 
+    fn is_imported_by_a_comment(&mut self, symbol: SymbolId) -> bool {
+        let declarations = self.symbol(symbol).declarations.clone();
+        !declarations.is_empty()
+            && declarations.iter().all(|&declaration| {
+                let mut node = declaration;
+                while node.is_some() {
+                    if self.kind(node) == k::JS_DOC_IMPORT_TAG {
+                        return true;
+                    }
+                    node = self.parent(node);
+                }
+                false
+            })
+    }
+
+    fn has_identifier_text(&mut self, name: Node) -> bool {
+        let right = match self.kind(name) {
+            k::QUALIFIED_NAME => self.child(name, F::Right),
+            _ => name,
+        };
+        right.is_some() && !self.text_u16(right).is_empty()
+    }
+
     /// Whether the name a written node starts with means the same where the type is printed.
     pub(super) fn entity_name_is_reusable(&mut self, name: Node, meaning: u32, builder: &Builder) -> bool {
         if builder.enclosing.is_none() {
@@ -205,6 +261,10 @@ impl<'p> Checker<'p> {
             return true;
         }
         if here == self.unknown_symbol || (here == 0) != (written == 0) {
+            return false;
+        }
+        // A name a comment imports is never visible to declarations (`hasVisibleDeclarations`).
+        if here != 0 && self.symbol(here).flags & sf::ALIAS != 0 && self.is_imported_by_a_comment(here) {
             return false;
         }
         written == 0 || {
@@ -492,13 +552,19 @@ impl<'p> Checker<'p> {
 
     fn serialize_type_name(&mut self, name: Node, meaning: u32, builder: &mut Builder) -> Option<Printed> {
         let symbol = self.resolve_entity_name(name, meaning, true, false, Node::NONE);
-        if symbol == 0 || symbol == self.unknown_symbol {
+        if symbol == 0 {
             return None;
         }
-        // It can be named if a chain leads to it from here or a module exports it.
-        let exported = self.symbol(symbol).parent != 0 || self.is_exported_from_its_module(symbol);
-        if !exported && self.accessible_symbol_chain(symbol, builder.enclosing, meaning).is_none() {
-            return None;
+        // It can be named if a chain leads to it from here or a module exports it. A name that
+        // resolves to nothing is written as the first import here that resolves to nothing too.
+        let exported = symbol != self.unknown_symbol
+            && (self.symbol(symbol).parent != 0 || self.is_exported_from_its_module(symbol));
+        if !exported {
+            let chain = self.accessible_symbol_chain(symbol, builder.enclosing, meaning)?;
+            let first = chain.first().copied()?;
+            if self.symbol(first).flags & sf::ALIAS != 0 && self.is_imported_by_a_comment(first) {
+                return None;
+            }
         }
         Some(self.print_symbol(symbol, builder, meaning, None))
     }

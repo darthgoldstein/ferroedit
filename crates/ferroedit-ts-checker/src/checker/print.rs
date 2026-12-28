@@ -1399,6 +1399,11 @@ impl<'p> Checker<'p> {
             && matches!(self.kind(declaration), k::PROPERTY_SIGNATURE | k::PROPERTY_DECLARATION | k::PARAMETER | k::VARIABLE_DECLARATION)
         {
             self.type_node(declaration)
+        } else if builder.enclosing.is_some()
+            && declaration.is_some()
+            && matches!(self.kind(declaration), k::JS_DOC_PROPERTY_TAG | k::JS_DOC_PARAMETER_TAG)
+        {
+            self.get_effective_type_annotation_node(declaration)
         } else {
             Node::NONE
         };

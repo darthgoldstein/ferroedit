@@ -324,6 +324,8 @@ impl<'p> Checker<'p> {
         }
         let mut builder = self.display_builder(enclosing);
         builder.multiline = false;
+        // `symbolToTypeParameterDeclarations` cuts off like an error.
+        builder.limit = MAXIMUM_TRUNCATION_LENGTH;
         let printed: Vec<Vec<u16>> = parameters.iter().map(|&p| self.print_type_parameter(p, &mut builder)).collect();
         concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
     }
@@ -419,11 +421,19 @@ impl<'p> Checker<'p> {
                     name = quoted(&specifier, 34);
                 }
             }
-            // A generic container of the name keeps its type parameters.
-            if let Some(&next) = chain.get(i + 1) {
-                name.extend(self.container_type_arguments(s, next, enclosing));
-            }
             names.push(name);
+        }
+        // A generic container of the name keeps its type parameters. TypeScript writes the chain
+        // from its end, so those of a container are measured with what follows it.
+        let mut length = 0;
+        for i in (0..chain.len()).rev() {
+            let written = names[i].len();
+            if let Some(&next) = chain.get(i + 1) {
+                let arguments;
+                (arguments, length) = self.container_type_arguments(chain[i], next, enclosing, length);
+                names[i].extend(arguments);
+            }
+            length += 1 + written;
         }
         // The type arguments of a container are named the same way.
         self.external_aliases_only = false;
@@ -445,28 +455,44 @@ impl<'p> Checker<'p> {
         text
     }
 
-    fn container_type_arguments(&mut self, container: SymbolId, next: SymbolId, enclosing: Node) -> Vec<u16> {
+    /// `lookupTypeParameterNodes`: the text, and the approximate length after it.
+    fn container_type_arguments(&mut self, container: SymbolId, next: SymbolId, enclosing: Node, length: usize) -> (Vec<u16>, usize) {
         let target = if self.symbol(container).flags & sf::ALIAS != 0 { self.resolve_alias(container) } else { container };
         if self.symbol(target).flags & (sf::CLASS | sf::INTERFACE | sf::TYPE_ALIAS) == 0 {
-            return Vec::new();
+            return (Vec::new(), length);
         }
         let Some(parameters) = self.get_local_type_parameters_of_class_or_interface_or_type_alias(target) else {
-            return Vec::new();
+            return (Vec::new(), length);
         };
         if self.get_check_flags(next) & cf::INSTANTIATED != 0 {
             let mapper = self.links(next).mapper;
             let mut builder = self.display_builder(enclosing);
-            // A symbol's name is written on one line.
+            // A symbol's name is written on one line, and cut off like an error.
             builder.multiline = false;
+            builder.limit = MAXIMUM_TRUNCATION_LENGTH;
+            builder.length = length;
             builder.flags |= crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME;
+            // `mapToTypeNodes`
+            let count = parameters.len();
             let mut printed = Vec::new();
-            for &parameter in parameters.iter() {
-                let argument = self.instantiate_type(parameter, mapper);
-                printed.push(self.print_type(argument, &mut builder).text);
+            if self.truncation_reached(&mut builder) {
+                printed.push(utf16("..."));
+            } else {
+                for (i, &parameter) in parameters.iter().enumerate() {
+                    if self.truncation_reached(&mut builder) && i + 3 < count {
+                        printed.push(utf16(&format!("... {} more ...", count - i - 1)));
+                        let argument = self.instantiate_type(parameters[count - 1], mapper);
+                        printed.push(self.print_type(argument, &mut builder).text);
+                        break;
+                    }
+                    builder.length += 2;
+                    let argument = self.instantiate_type(parameter, mapper);
+                    printed.push(self.print_type(argument, &mut builder).text);
+                }
             }
-            return concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")]);
+            return (concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")]), builder.length);
         }
-        self.type_parameters_to_display(&parameters, enclosing)
+        (self.type_parameters_to_display(&parameters, enclosing), length)
     }
 
     /// `signatureToString` of a call signature, or of a construct signature.
@@ -2203,7 +2229,7 @@ impl<'p> Checker<'p> {
                         if !builder.written_parameters.insert(chain[i]) {
                             continue;
                         }
-                        let arguments = self.container_type_arguments(chain[i], chain[i + 1], enclosing);
+                        let (arguments, _) = self.container_type_arguments(chain[i], chain[i + 1], enclosing, builder.length);
                         names[i].extend(arguments);
                     }
                 }

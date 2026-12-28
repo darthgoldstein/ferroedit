@@ -289,7 +289,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The same member in the first base type that has one.
-    fn base_members(&mut self, declaration: Node) -> Option<SymbolId> {
+    fn base_members(&mut self, declaration: Node, seen: &mut HashSet<SymbolId>) -> Option<SymbolId> {
         let parent = self.parent(declaration);
         if parent.is_none() {
             return None;
@@ -310,7 +310,8 @@ impl<'p> Checker<'p> {
                 let base_symbol = self.ty(base).symbol;
                 let t = if is_static && base_symbol != 0 { self.get_type_of_symbol(base_symbol) } else { base };
                 let symbol = self.get_property_of_type(t, name);
-                if symbol != 0 {
+                // A member already taken from leaves the next base to be asked (`firstDefined`).
+                if symbol != 0 && seen.insert(symbol) {
                     return Some(symbol);
                 }
             }
@@ -323,21 +324,17 @@ impl<'p> Checker<'p> {
         if depth < 16 && (doc.is_empty() || declarations.iter().any(|&d| self.has_inherit_doc_tag(d))) {
             let mut seen = HashSet::default();
             for &declaration in declarations {
-                let Some(symbol) = self.base_members(declaration) else { continue };
-                if !seen.insert(symbol) {
-                    continue;
-                }
+                let Some(symbol) = self.base_members(declaration, &mut seen) else { continue };
                 let inherited_from = self.symbol(symbol).declarations.clone();
                 let inherited = self.documentation_of(&inherited_from, depth + 1);
-                if !inherited.is_empty() {
-                    if !doc.is_empty() {
-                        let mut joined = inherited;
-                        joined.push(u16::from(b'\n'));
-                        joined.extend(doc);
-                        doc = joined;
-                    } else {
-                        doc = inherited;
-                    }
+                // Inherited text comes first even when the base has none to give.
+                if !doc.is_empty() {
+                    let mut joined = inherited;
+                    joined.push(u16::from(b'\n'));
+                    joined.extend(doc);
+                    doc = joined;
+                } else {
+                    doc = inherited;
                 }
             }
         }
@@ -349,10 +346,7 @@ impl<'p> Checker<'p> {
         if depth < 16 && (tags.is_empty() || declarations.iter().any(|&d| self.has_inherit_doc_tag(d))) {
             let mut seen = HashSet::default();
             for &declaration in declarations {
-                let Some(symbol) = self.base_members(declaration) else { continue };
-                if !seen.insert(symbol) {
-                    continue;
-                }
+                let Some(symbol) = self.base_members(declaration, &mut seen) else { continue };
                 let mut from = self.symbol(symbol).declarations.clone();
                 let accessor = matches!(self.kind(declaration), k::GET_ACCESSOR | k::SET_ACCESSOR);
                 if !accessor && from.len() != 1 {

@@ -779,6 +779,9 @@ impl<'p> Checker<'p> {
         semantic: u32,
         alias: SymbolId,
     ) -> Display {
+        // Type parameters are written as the file described sees them, not the place in it
+        // (`writeTypeParametersOfSymbol`); for an alias that is the file of what it names.
+        let file = if location.is_some() { self.source_file_node(location.file) } else { enclosing };
         let mut display = Display { file: location.file, ..Display::default() };
         let symbol_flags = self.combined_local_and_export_flags(symbol);
         display.kind = if semantic & meaning::VALUE != 0 { self.kind_of_value_symbol(symbol, location) } else { "" };
@@ -865,13 +868,9 @@ impl<'p> Checker<'p> {
                             display.text(": ");
                             let type_symbol = self.ty(value_type).symbol;
                             if self.object_flags(value_type) & of::ANONYMOUS == 0 && type_symbol != 0 {
-                                let name = self.symbol_to_display(type_symbol, enclosing, 0);
+                                // Named as types are, through any alias, without type arguments.
+                                let name = self.symbol_to_display_through_aliases(type_symbol, enclosing, 0);
                                 display.parts.extend(name);
-                                let parameters = self.get_local_type_parameters_of_class_or_interface_or_type_alias(type_symbol);
-                                if let Some(parameters) = parameters {
-                                    let text = self.type_parameters_to_display(&parameters, enclosing);
-                                    display.parts.extend(text);
-                                }
                                 display.text("\n");
                             }
                             if construct {
@@ -936,19 +935,19 @@ impl<'p> Checker<'p> {
                 display.text("class ");
             }
             self.full_symbol_name(&mut display, symbol, symbol, alias, Node::NONE);
-            self.type_parameters_of_symbol(&mut display, symbol, enclosing);
+            self.type_parameters_of_symbol(&mut display, symbol, file);
         }
         if symbol_flags & sf::INTERFACE != 0 && semantic & meaning::TYPE != 0 {
             self.next_meaning(&mut display, alias);
             display.text("interface ");
             self.full_symbol_name(&mut display, symbol, symbol, alias, Node::NONE);
-            self.type_parameters_of_symbol(&mut display, symbol, enclosing);
+            self.type_parameters_of_symbol(&mut display, symbol, file);
         }
         if symbol_flags & sf::TYPE_ALIAS != 0 && semantic & meaning::TYPE != 0 {
             self.next_meaning(&mut display, alias);
             display.text("type ");
             self.full_symbol_name(&mut display, symbol, symbol, alias, Node::NONE);
-            self.type_parameters_of_symbol(&mut display, symbol, enclosing);
+            self.type_parameters_of_symbol(&mut display, symbol, file);
             display.text(" = ");
             let parent = self.parent(location);
             let declared = if parent.is_some() && self.is_const_type_reference(parent) {
@@ -986,7 +985,7 @@ impl<'p> Checker<'p> {
             if parent != 0 {
                 display.text(" in ");
                 self.full_symbol_name(&mut display, parent, symbol, alias, enclosing);
-                self.type_parameters_of_symbol(&mut display, parent, enclosing);
+                self.type_parameters_of_symbol(&mut display, parent, file);
             } else {
                 let parameter = self.get_declaration_of_kind(symbol, k::TYPE_PARAMETER);
                 let declaration = self.parent(parameter);
@@ -1008,7 +1007,7 @@ impl<'p> Checker<'p> {
                         display.text(" in type ");
                         let declared = self.get_symbol_of_declaration(declaration);
                         self.full_symbol_name(&mut display, declared, symbol, alias, Node::NONE);
-                        self.type_parameters_of_symbol(&mut display, declared, enclosing);
+                        self.type_parameters_of_symbol(&mut display, declared, file);
                     }
                 }
             }

@@ -465,6 +465,10 @@ impl<'p> Checker<'p> {
         if enclosing.is_none() || self.accessible_symbol_chain(symbol, enclosing, sf::VALUE).is_some() {
             return true;
         }
+        // A module can be named by importing it (`allowModules`).
+        if self.has_external_module_declaration(symbol) {
+            return true;
+        }
         depth < 4
             && self
                 .containers_of_symbol(symbol, enclosing, sf::VALUE)

@@ -395,7 +395,16 @@ impl<'p> Checker<'p> {
 
     /// `symbolToDisplayParts`, as text.
     pub(crate) fn symbol_to_display(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
-        self.external_aliases_only = true;
+        self.symbol_to_display_with(symbol, enclosing, meaning, true)
+    }
+
+    /// The same without `UseOnlyExternalAliasing`: any alias may name the symbol.
+    pub(crate) fn symbol_to_display_through_aliases(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
+        self.symbol_to_display_with(symbol, enclosing, meaning, false)
+    }
+
+    fn symbol_to_display_with(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, external_only: bool) -> Vec<u16> {
+        self.external_aliases_only = external_only;
         let chain = self.symbol_chain(symbol, enclosing, meaning);
         let mut names = Vec::new();
         for (i, &s) in chain.iter().enumerate() {

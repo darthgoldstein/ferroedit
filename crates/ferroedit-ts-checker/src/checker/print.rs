@@ -1265,6 +1265,59 @@ impl<'p> Checker<'p> {
         members
     }
 
+    /// `isDeclarationVisible`
+    fn is_declaration_visible(&self, node: Node) -> bool {
+        let parent = self.parent(node);
+        match self.kind(node) {
+            k::SOURCE_FILE | k::TYPE_PARAMETER | k::NAMESPACE_EXPORT_DECLARATION => true,
+            k::BINDING_ELEMENT => self.is_declaration_visible(self.parent(parent)),
+            k::VARIABLE_DECLARATION | k::MODULE_DECLARATION | k::CLASS_DECLARATION | k::INTERFACE_DECLARATION
+            | k::TYPE_ALIAS_DECLARATION | k::FUNCTION_DECLARATION | k::ENUM_DECLARATION | k::IMPORT_EQUALS_DECLARATION => {
+                // `getDeclarationContainer`
+                let mut container = node;
+                while matches!(self.kind(container), k::VARIABLE_DECLARATION | k::VARIABLE_DECLARATION_LIST) {
+                    container = self.parent(container);
+                }
+                let container = self.parent(container);
+                let written = if self.kind(node) == k::VARIABLE_DECLARATION { self.parent(parent) } else { node };
+                if !self.has_modifier(written, mf::EXPORT) {
+                    return self.is_global_source_file(container);
+                }
+                self.is_declaration_visible(container)
+            }
+            k::PROPERTY_DECLARATION | k::PROPERTY_SIGNATURE | k::GET_ACCESSOR | k::SET_ACCESSOR | k::METHOD_DECLARATION
+            | k::METHOD_SIGNATURE => !self.has_modifier(node, mf::PRIVATE | mf::PROTECTED) && self.is_declaration_visible(parent),
+            k::CONSTRUCTOR | k::CONSTRUCT_SIGNATURE | k::CALL_SIGNATURE | k::INDEX_SIGNATURE | k::PARAMETER | k::MODULE_BLOCK
+            | k::FUNCTION_TYPE | k::CONSTRUCTOR_TYPE | k::TYPE_LITERAL | k::TYPE_REFERENCE | k::ARRAY_TYPE | k::TUPLE_TYPE
+            | k::UNION_TYPE | k::INTERSECTION_TYPE | k::PARENTHESIZED_TYPE | k::NAMED_TUPLE_MEMBER => self.is_declaration_visible(parent),
+            _ => false,
+        }
+    }
+
+    /// `hasVisibleDeclarations`: also what an export could be added to.
+    fn declaration_can_be_shown(&self, d: Node) -> bool {
+        if self.kind(d) == k::IDENTIFIER || self.is_declaration_visible(d) {
+            return true;
+        }
+        let statement = match self.kind(d) {
+            k::IMPORT_CLAUSE => self.parent(d),
+            k::NAMESPACE_IMPORT => self.parent(self.parent(d)),
+            k::IMPORT_SPECIFIER => self.parent(self.parent(self.parent(d))),
+            k::VARIABLE_DECLARATION => {
+                let list = self.parent(d);
+                let statement = self.parent(list);
+                if self.kind(statement) != k::VARIABLE_STATEMENT {
+                    return false;
+                }
+                statement
+            }
+            k::MODULE_DECLARATION | k::CLASS_DECLARATION | k::INTERFACE_DECLARATION | k::TYPE_ALIAS_DECLARATION
+            | k::FUNCTION_DECLARATION | k::ENUM_DECLARATION | k::IMPORT_EQUALS_DECLARATION => d,
+            _ => return false,
+        };
+        !self.has_modifier(statement, mf::EXPORT) && self.is_declaration_visible(self.parent(statement))
+    }
+
     /// An index signature written as the computed names that made it, when all can be named here.
     fn print_computed_name_members(&mut self, info: IndexInfoId, builder: &mut Builder, elided: bool, members: &mut Vec<Vec<u16>>) -> bool {
         let IndexInfo { is_readonly, components, .. } = self.index_infos[info as usize];
@@ -1275,20 +1328,23 @@ impl<'p> Checker<'p> {
         for &declaration in declarations.iter() {
             let name = self.name(declaration);
             let expression = self.expression(name);
-            if !u::is_entity_name_expression(self.tree(expression), expression.id)
-                || !self.entity_name_is_reusable(expression, sf::VALUE | sf::EXPORT_VALUE, builder)
-            {
+            if !u::is_entity_name_expression(self.tree(expression), expression.id) {
                 return false;
             }
-            // A name that leads nowhere can't be written here either.
+            // `isEntityNameVisible`: the name leads somewhere from here, to what can be seen.
             let mut first = expression;
             while self.kind(first) == k::PROPERTY_ACCESS_EXPRESSION {
                 first = self.expression(first);
             }
-            if self.kind(first) == k::IDENTIFIER
-                && self.resolve_entity_name(first, sf::VALUE | sf::EXPORT_VALUE, true, true, builder.enclosing) == 0
-            {
-                return false;
+            if self.kind(first) == k::IDENTIFIER {
+                let found = self.resolve_entity_name(first, sf::VALUE | sf::EXPORT_VALUE, true, true, builder.enclosing);
+                if found == 0 {
+                    return false;
+                }
+                let hidden = !self.symbol(found).declarations.iter().all(|&d| self.declaration_can_be_shown(d));
+                if hidden {
+                    return false;
+                }
             }
         }
         for declaration in declarations {

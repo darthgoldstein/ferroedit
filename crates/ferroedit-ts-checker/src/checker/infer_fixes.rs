@@ -2,6 +2,8 @@
 //! variable, property, parameter, accessor or `this` from how it is used. In JavaScript files it
 //! writes JSDoc comments, but does not merge tags into a comment that is already there.
 
+use ferroedit_ts_services::cst::Cst;
+use ferroedit_ts_services::formatting::indentation_at;
 use ferroedit_ts_syntax::ast::Atom;
 use ferroedit_ts_syntax::diagnostic::Message;
 use ferroedit_ts_syntax::diagnostics as d;
@@ -17,8 +19,10 @@ use super::Checker;
 use crate::generated::flags::{object_flags as of, signature_flags as sg, symbol_flags as sf, type_flags as tf, union_reduction};
 
 /// What the uses of a name say about its type.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Usage {
+    /// Merged from others, so that `calls` and `constructs` are there even when empty.
+    combined: bool,
     is_number: bool,
     is_string: bool,
     is_number_or_string: bool,
@@ -31,7 +35,7 @@ struct Usage {
     candidate_this_types: Vec<TypeId>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Call {
     argument_types: Vec<TypeId>,
     result: Usage,
@@ -328,7 +332,9 @@ impl<'p> Checker<'p> {
             line -= 1;
         }
         if line > 0 && matches!(fixes.text[line - 1], 10 | 13) {
-            let indentation = super::member_fixes::indentation_text(self.column_of_line(fixes, start as u32), &fixes.options);
+            let mut tree = fixes.tree.clone();
+            let column = indentation_at(&mut Cst::new(&mut tree, fixes.text), line, true, &fixes.options);
+            let indentation = super::member_fixes::indentation_text(column, &fixes.options);
             let text = [indentation, units("(")].concat();
             tracker.changes.push((fixes.file, line as u32, line as u32, text));
         } else {
@@ -819,8 +825,8 @@ impl<'p> Checker<'p> {
             self.links_mut(symbol).type_ = Some(t);
             self.tables[members as usize].entries.insert(*name, symbol);
         }
-        let calls = if usage.calls.is_empty() { Vec::new() } else { vec![self.signature_from_calls(&usage.calls)] };
-        let constructs = if usage.constructs.is_empty() { Vec::new() } else { vec![self.signature_from_calls(&usage.constructs)] };
+        let calls = if usage.calls.is_empty() && !usage.combined { Vec::new() } else { vec![self.signature_from_calls(&usage.calls)] };
+        let constructs = if usage.constructs.is_empty() && !usage.combined { Vec::new() } else { vec![self.signature_from_calls(&usage.constructs)] };
         let mut indexes = Vec::new();
         if let Some(index) = &usage.string_index {
             let inferred = self.usage_types(index);
@@ -883,7 +889,7 @@ impl<'p> Checker<'p> {
     fn all_properties_assignable(&mut self, t: TypeId, usage: &Usage) -> bool {
         usage.properties.iter().all(|(name, property)| {
             let Some(source) = self.get_type_of_property_of_type(t, *name) else { return false };
-            if property.calls.is_empty() {
+            if property.calls.is_empty() && !property.combined {
                 let inferred = self.usage_types(property);
                 let target = self.combine_types(inferred);
                 self.is_type_assignable_to(source, target)
@@ -986,21 +992,18 @@ fn combine_usages(usages: &[&Usage]) -> Usage {
             }
         }
     }
-    let copy_calls = |calls: &[Call]| -> Vec<Call> { calls.iter().map(copy_call).collect() };
     Usage {
+        combined: true,
         is_number: usages.iter().any(|u| u.is_number),
         is_string: usages.iter().any(|u| u.is_string),
         is_number_or_string: usages.iter().any(|u| u.is_number_or_string),
         candidate_types: usages.iter().flat_map(|u| u.candidate_types.iter().copied()).collect(),
         properties: properties.into_iter().map(|(name, list)| (name, combine_usages(&list))).collect(),
-        calls: usages.iter().flat_map(|u| copy_calls(&u.calls)).collect(),
-        constructs: usages.iter().flat_map(|u| copy_calls(&u.constructs)).collect(),
-        number_index: usages.iter().rev().find_map(|u| u.number_index.as_deref()).map(|u| Box::new(combine_usages(&[u]))),
-        string_index: usages.iter().rev().find_map(|u| u.string_index.as_deref()).map(|u| Box::new(combine_usages(&[u]))),
+        calls: usages.iter().flat_map(|u| u.calls.iter().cloned()).collect(),
+        constructs: usages.iter().flat_map(|u| u.constructs.iter().cloned()).collect(),
+        number_index: usages.iter().find_map(|u| u.number_index.clone()),
+        string_index: usages.iter().find_map(|u| u.string_index.clone()),
         candidate_this_types: usages.iter().flat_map(|u| u.candidate_this_types.iter().copied()).collect(),
     }
 }
 
-fn copy_call(call: &Call) -> Call {
-    Call { argument_types: call.argument_types.clone(), result: combine_usages(&[&call.result]) }
-}

@@ -1495,14 +1495,16 @@ divergences.
     checker, suggestion diagnostics, quick info, definition, signature
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
-    compiler; cases that match, by `--feature` (2026-12-27): diagnostics
-    283 of 283, suggestions 283 of 283, locations 283 of 283, files and
-    globals 27 of 27, quickinfo 287 of 287, definition 286 of 286
-    (1 skipped), signaturehelp 284 of 284, references, rename and
-    highlights 301 of 301, inlayhints 292 of 292, completions 294 of
-    294 (2 skipped), codefixes 357 of 361 (2 skipped), corpus 782 of
-    782, options (compiler option and global diagnostics) 44 of 44.
-    That is 4,432 of 4,436 cases.
+    compiler. Cases that match, by `--feature` (2026-12-28, at 5843a74
+    unless a commit is named): diagnostics 438 of 438, suggestions 438
+    of 438, locations 438 of 438, files and globals 27 of 27, corpus
+    782 of 782, quickinfo 441 of 442, definition 441 of 441
+    (1 skipped), signaturehelp 439 of 439, codefixes 512 of 514
+    (4 skipped), and all 779 broken-code cases with `WIDE=1`
+    (3 skipped). Run at an earlier commit that day and not repeated:
+    references and rename 412 of 412 (4e112dd), completions 411 of 412
+    (a4319ed, 2 skipped), highlights 410 of 410, inlayhints 401 of 401
+    and options 44 of 44 (6ddd891).
     Slice 3, the worker (2026-12-27). `web/rust-ts.worker.js` serves
     Monaco's worker methods from two modules: `ferroedit-ts-wasm-syntax`
     (607KB, 200KB gzipped) loads with the worker, and
@@ -1542,8 +1544,8 @@ divergences.
     (`checker/misc_fixes.rs`), and the members a class lacks of an
     interface it implements or an abstract class it extends
     (`checker/class_fixes.rs`; overloaded methods are not ported), missing
-    parameters and annotating from JSDoc (`checker/param_fixes.rs`; a
-    function declared in another file and JSDoc type literals are not
+    parameters and annotating from JSDoc (`checker/param_fixes.rs`; JSDoc
+    type literals are not
     ported), `require` to `import`, a JSDoc typedef to a type and
     `undefined` on an optional property (`checker/conversion_fixes.rs`), and
     missing JSX attributes, wrapping in a JSX fragment, invalid JSX
@@ -1551,33 +1553,36 @@ divergences.
     and export fixes, and exporting a member another file imports.
     Text the printer writes is formatted
     in place as `formatNodeGivenIndentation` would.
-    `ts-check-run.cjs --feature=codefixes` compares those: 357 of 361
-    cases (2 skipped), and all 779 broken-code cases with
-    `WIDE=1`. It also lists the pinned compiler's other fixes by how
-    often it offered them. Three of the four differing cases need
-    inferred JSDoc tags merged into an existing comment, and one is the
-    formatting of a one-line constructor.
+    Also ported (2026-12-28): conversion to an ES module, to a class and
+    to an `async` function, unmatched JSDoc `@param` tags, merging
+    inferred JSDoc tags, auto-import with `require` and of `export =`
+    modules, and missing parameters of functions in other files.
+    `ts-check-run.cjs --feature=codefixes` compares all of these; it
+    also lists the pinned compiler's other fixes by how often it offered
+    them. The two differing cases are the formatting of one-line class
+    blocks without semicolons, and comments and JSDoc indentation that
+    the ES module conversion prints differently. On one real package
+    (ESLint's rules) two fixes of one case differ: a comment inside an
+    inferred type, and the ES module conversion's blank lines around a
+    comment inside an expression.
     Also ported: the return-value, implicit-`this`,
     literal-type-to-mapped-type and invalid-import-syntax fixes, and
     members added to a file other than the one with the error.
     Module resolution (`resolution.rs`: classic, node10, node16 and
     bundler, with `package.json` exports) and the module, JavaScript
-    and JSDoc rules that had stopped the checker are ported. 16 places
-    still report themselves unported; most match an assertion failure
-    in TypeScript, and the reachable ones known are mapped types with
-    shadowed type parameters and two property-initialization shapes.
-    Gaps: the other quick fixes (conversion to an ES module, a class or
-    `async`, accessor overrides, unmatched JSDoc `@param` tags, the
-    `resolution-mode` attribute, and the rest of the registrations the
-    cases never reach; of auto-import, `export =`, UMD globals,
-    `require`, JSX tags and `paths`/`baseUrl` specifiers are not
-    ported, and `verbatimModuleSyntax` has no multi-file oracle case);
-    emit (`getEmitOutput` returns none; transforms and printer are
-    about 34,000 lines); module resolution and module-name completions
-    through `paths`/`baseUrl`. Where TypeScript overflows its stack
-    (`typeof` an unexported generic reused across modules) the port
-    prints the type structurally. The pinned file stays until the gaps
-    close.
+    and JSDoc rules that had stopped the checker are ported. The one
+    differing quickinfo and completions case prints a shadowed mapped
+    type parameter without its constraint.
+    Gaps: the accessor-override and `resolution-mode` quick fixes and
+    the other registrations the cases never reach; of auto-import, UMD
+    globals, promoting a type-only import, JSX tags and
+    `paths`/`baseUrl` specifiers, and `verbatimModuleSyntax` has no
+    multi-file oracle case; emit (`getEmitOutput` returns none;
+    transforms and printer are about 34,000 lines); module resolution
+    and module-name completions through `paths`/`baseUrl`. Where
+    TypeScript overflows its stack (`typeof` an unexported generic
+    reused across modules) the port prints the type structurally. The
+    pinned file stays until the gaps close.
 12. **Release as an npm package.** Publish the editor so that another project can install and use it.
     - Name: `ferroedit`, chosen by the owner.
     - `package.json`: remove `"private": true`, choose the first published version (now 0.1.0), and declare

@@ -2671,6 +2671,14 @@ impl<'p> Checker<'p> {
             meanings |= sf::VALUE;
         }
         let promotes = previous.is_some_and(|p| {
+            // Punctuation and most keywords are never expressions, so nothing need be promoted
+            // after them.
+            let kind = finder.kind(p);
+            let word = ferroedit_ts_syntax::scanner::is_keyword(kind)
+                && !matches!(kind, k::THIS_KEYWORD | k::SUPER_KEYWORD | k::NULL_KEYWORD | k::TRUE_KEYWORD | k::FALSE_KEYWORD);
+            if word || (k::OPEN_BRACE_TOKEN..=k::CARET_EQUALS_TOKEN).contains(&kind) {
+                return false;
+            }
             let node = finder.written_node(p);
             !self.is_valid_type_only_alias_use_site(node)
         });

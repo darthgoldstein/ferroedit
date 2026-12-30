@@ -317,7 +317,8 @@ impl TypeScript<'_> {
         } else {
             exported
         };
-        let assignment = self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, name), (F::Initializer, value)]);
+        let property = self.f.clone_node(name);
+        let assignment = self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, property), (F::Initializer, value)]);
         self.f.range_of(assignment, n);
         assignment
     }
@@ -636,11 +637,17 @@ impl TypeScript<'_> {
         };
         let left = export_name(self);
         let target = export_name(self);
+        let target_name = target;
         let assignment = self.assign(target, empty);
         let mut argument = self.binary(left, k::BAR_BAR_TOKEN, assignment);
         if exported {
             let local = self.f.identifier(&text);
             argument = self.assign(local, argument);
+        }
+        // At the top of a module, the object may be assigned to exports as well.
+        if self.namespace == 0 {
+            let exports = if self.has_modifier(n, k::EXPORT_KEYWORD) { vec![self.f.identifier(&text)] } else { Vec::new() };
+            self.f.exported_locals.insert(target_name, exports);
         }
         let parameter_name = self.f.identifier(parameter);
         let declaration = self.f.make(k::PARAMETER, &[(F::Name, parameter_name)]);
@@ -961,6 +968,7 @@ impl TypeScript<'_> {
             return;
         }
         let mut statements = self.elements(root, F::Statements);
+        let mut prologue = 0;
         for &s in &statements {
             if self.kind(s) != k::EXPRESSION_STATEMENT || self.kind(self.child(s, F::Expression)) != k::STRING_LITERAL {
                 break;
@@ -968,11 +976,12 @@ impl TypeScript<'_> {
             if self.f.tree.text(self.child(s, F::Expression)) == units("use strict").as_slice() {
                 return;
             }
+            prologue += 1;
         }
         let text = self.f.string(&units("use strict"));
         let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, text)]);
         self.f.info(statement).starts_on_new_line = Some(true);
-        statements.insert(0, statement);
+        statements.insert(prologue, statement);
         let list = self.f.tree.list(root, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
         let slot = self.f.list_at(statements, list.0, list.1);
         self.f.tree.root = self.f.update(root, &[(F::Statements, slot)]);

@@ -1,9 +1,11 @@
 //! The transforms of `getScriptTransformers`, in the compiler's order. So far: the type
 //! syntax (`transformTypeScript`) and ECMAScript modules (`transformECMAScriptModule`).
 
+mod commonjs;
 mod decorators;
 mod entities;
 mod esm;
+mod helpers;
 mod jsx;
 mod typescript;
 
@@ -34,6 +36,10 @@ pub trait Resolver {
     /// The factory that makes the element opened here, as the parts of its name.
     fn jsx_factory(&mut self, location: NodeId) -> Vec<Vec<u16>>;
     fn jsx_fragment_factory(&mut self) -> Option<Vec<Vec<u16>>>;
+    /// The import clause or specifier that the name, used at `location`, stands for; 0 for none.
+    fn referenced_import(&mut self, location: NodeId, name: &[u16]) -> NodeId;
+    /// The declaration of the local value that the name stands for; 0 for none.
+    fn referenced_value_declaration(&mut self, name: NodeId) -> NodeId;
     /// The names inside a decorated class that refer to the class itself.
     fn class_references(&mut self, class: NodeId) -> Vec<NodeId>;
     fn is_unique_local_name(&mut self, name: &[u16], container: NodeId) -> bool;
@@ -54,6 +60,7 @@ pub struct Options {
     /// Whether the file is a CommonJS module by what it assigns.
     pub common_js: bool,
     pub experimental_decorators: bool,
+    pub es_module_interop: bool,
     pub always_strict: bool,
     pub preserve_const_enums: bool,
     pub isolated_modules: bool,
@@ -68,6 +75,8 @@ pub struct Transformed {
     pub substitutions: Substitutions,
     /// The helper functions the file calls, in the order they are written in.
     pub helpers: Vec<&'static str>,
+    /// Whether the file holds something that is not ported: its output is then not to be used.
+    pub unsupported: bool,
 }
 
 pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options: &Options) -> Transformed {
@@ -77,7 +86,8 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     decorators::transform(&mut factory, &mut substitutions, resolver, options);
     jsx::transform(&mut factory, text, resolver, options);
     esm::transform(&mut factory, tree, options);
+    let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options);
     factory.helpers.sort_by_key(|h| h.0);
     let helpers = factory.helpers.iter().map(|h| h.1).collect();
-    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers }
+    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, unsupported: !complete }
 }

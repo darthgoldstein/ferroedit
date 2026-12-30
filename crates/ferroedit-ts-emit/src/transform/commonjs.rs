@@ -1,0 +1,1129 @@
+//! `transformModule` for CommonJS. What it cannot write yet (destructured exports) it reports, and
+//! the file is then written as nothing rather than wrongly.
+
+use ferroedit_ts_syntax::ast::{flags, NodeId, Tree};
+use ferroedit_ts_syntax::hash::{HashMap, HashSet};
+use ferroedit_ts_syntax::kind as k;
+use ferroedit_ts_syntax::schema::F;
+use ferroedit_ts_syntax::utilities as u;
+
+use super::helpers as h;
+use super::{Options, Resolver};
+use crate::factory::{visit_each_child, Factory, Visited, Visitor};
+use crate::node::{emit as ef, Substitutions};
+
+const COMMONJS: u32 = 1;
+
+struct CommonJs<'a> {
+    f: &'a mut Factory,
+    substitutions: &'a mut Substitutions,
+    parsed: &'a Tree,
+    resolver: &'a mut dyn Resolver,
+    options: &'a Options,
+    /// `m_1` of each import and re-export.
+    module_names: HashMap<NodeId, Vec<u16>>,
+    generated: HashSet<Vec<u16>>,
+    /// `export { a as b }` of a local name, by the local name.
+    specifiers: HashMap<Vec<u16>, Vec<NodeId>>,
+    /// The names each declaration is exported as.
+    bindings: HashMap<NodeId, Vec<NodeId>>,
+    export_equals: NodeId,
+    hoisted: Vec<NodeId>,
+    temporaries: u32,
+    unsupported: bool,
+}
+
+#[derive(Default)]
+struct Info {
+    names: Vec<NodeId>,
+    seen: HashSet<Vec<u16>>,
+    functions: Vec<NodeId>,
+    default: bool,
+}
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// Whether the file was transformed as far as it asks: `false` where a construct is not ported.
+pub fn transform(
+    f: &mut Factory,
+    substitutions: &mut Substitutions,
+    parsed: &Tree,
+    resolver: &mut dyn Resolver,
+    options: &Options,
+) -> bool {
+    if options.module != COMMONJS || f.tree.is_declaration_file {
+        return true;
+    }
+    let external = parsed.external_module_indicator != 0;
+    let dynamic = contains_import_call(parsed, parsed.root);
+    if !external && !dynamic {
+        return true;
+    }
+    let mut t = CommonJs {
+        f,
+        substitutions,
+        parsed,
+        resolver,
+        options,
+        module_names: HashMap::default(),
+        generated: HashSet::default(),
+        specifiers: HashMap::default(),
+        bindings: HashMap::default(),
+        export_equals: 0,
+        hoisted: Vec::new(),
+        temporaries: 0,
+        unsupported: false,
+    };
+    t.module(external);
+    !t.unsupported
+}
+
+fn contains_import_call(tree: &Tree, node: NodeId) -> bool {
+    tree.kind(node) == k::CALL_EXPRESSION && tree.kind(tree.child(node, F::Expression)) == k::IMPORT_KEYWORD
+        || tree.for_each_child(node, &mut |child| contains_import_call(tree, child))
+}
+
+impl Visitor for CommonJs<'_> {
+    fn factory(&mut self) -> &mut Factory {
+        self.f
+    }
+
+    fn visit(&mut self, n: NodeId) -> Visited {
+        self.expression_like(n, false)
+    }
+}
+
+impl CommonJs<'_> {
+    fn kind(&self, n: NodeId) -> u16 {
+        self.f.tree.kind(n)
+    }
+
+    fn child(&self, n: NodeId, field: F) -> NodeId {
+        self.f.tree.child(n, field)
+    }
+
+    fn elements(&self, n: NodeId, field: F) -> Vec<NodeId> {
+        self.f.tree.elements(n, field).to_vec()
+    }
+
+    fn text(&self, n: NodeId) -> Vec<u16> {
+        self.f.tree.text(n).to_vec()
+    }
+
+    fn has_modifier(&self, n: NodeId, kind: u16) -> bool {
+        self.f.tree.elements(n, F::Modifiers).iter().any(|&m| self.kind(m) == kind)
+    }
+
+    fn parsed_node(&self, n: NodeId) -> bool {
+        n < self.f.parsed
+    }
+
+    // ---- the pieces --------------------------------------------------------------------------
+
+    fn identifier(&mut self, text: &str) -> NodeId {
+        self.f.identifier(&units(text))
+    }
+
+    fn access(&mut self, object: NodeId, name: NodeId) -> NodeId {
+        if self.kind(name) == k::STRING_LITERAL {
+            let text = self.text(name);
+            let key = self.f.string(&text);
+            return self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, object), (F::ArgumentExpression, key)]);
+        }
+        let text = self.text(name);
+        let name = self.f.identifier(&text);
+        self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, name)])
+    }
+
+    fn exports_member(&mut self, name: NodeId) -> NodeId {
+        let exports = self.identifier("exports");
+        self.access(exports, name)
+    }
+
+    fn call(&mut self, callee: NodeId, arguments: Vec<NodeId>) -> NodeId {
+        let arguments = self.f.list(arguments);
+        self.f.make(k::CALL_EXPRESSION, &[(F::Expression, callee), (F::Arguments, arguments)])
+    }
+
+    fn method(&mut self, object: &str, name: &str, arguments: Vec<NodeId>) -> NodeId {
+        let object = self.identifier(object);
+        let name = self.identifier(name);
+        let callee = self.access(object, name);
+        self.call(callee, arguments)
+    }
+
+    fn binary(&mut self, left: NodeId, operator: u16, right: NodeId) -> NodeId {
+        let token = self.f.token(operator);
+        self.f.make(k::BINARY_EXPRESSION, &[(F::Left, left), (F::OperatorToken, token), (F::Right, right)])
+    }
+
+    fn assign(&mut self, left: NodeId, right: NodeId) -> NodeId {
+        self.binary(left, k::EQUALS_TOKEN, right)
+    }
+
+    fn void_zero(&mut self) -> NodeId {
+        let zero = self.f.number("0");
+        self.f.make(k::VOID_EXPRESSION, &[(F::Expression, zero)])
+    }
+
+    fn statement(&mut self, expression: NodeId) -> NodeId {
+        self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, expression)])
+    }
+
+    fn property(&mut self, name: &str, value: NodeId) -> NodeId {
+        let name = self.identifier(name);
+        self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, name), (F::Initializer, value)])
+    }
+
+    fn object(&mut self, properties: Vec<NodeId>, multi_line: bool) -> NodeId {
+        let properties = self.f.list(properties);
+        let object = self.f.make(k::OBJECT_LITERAL_EXPRESSION, &[(F::Properties, properties)]);
+        if multi_line {
+            self.f.tree.node_mut(object).bits |= ferroedit_ts_syntax::ast::bits::MULTI_LINE;
+        }
+        object
+    }
+
+    fn declarations(&mut self, declarations: Vec<NodeId>, constant: bool) -> NodeId {
+        let declarations = self.f.list(declarations);
+        let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+        if constant && self.options.target >= 2 {
+            self.f.tree.node_mut(list).flags |= flags::CONST;
+        }
+        self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)])
+    }
+
+    fn declaration(&mut self, name: &[u16], value: NodeId) -> NodeId {
+        let name = self.f.identifier(name);
+        self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, name), (F::Initializer, value)])
+    }
+
+    fn helper_call(&mut self, name: &str, arguments: Vec<NodeId>) -> NodeId {
+        let callee = self.identifier(name);
+        self.call(callee, arguments)
+    }
+
+    fn import_star(&mut self, value: NodeId) -> NodeId {
+        self.f.helper(h::CREATE_BINDING_PRIORITY, h::CREATE_BINDING);
+        self.f.helper(h::SET_MODULE_DEFAULT_PRIORITY, h::SET_MODULE_DEFAULT);
+        self.f.helper(h::IMPORT_STAR_PRIORITY, h::IMPORT_STAR);
+        self.helper_call("__importStar", vec![value])
+    }
+
+    fn import_default(&mut self, value: NodeId) -> NodeId {
+        self.f.helper(h::IMPORT_DEFAULT_PRIORITY, h::IMPORT_DEFAULT);
+        self.helper_call("__importDefault", vec![value])
+    }
+
+    /// A name made from a module's, such as `m_1` for `"./m"`.
+    fn unique(&mut self, base: &str) -> Vec<u16> {
+        for i in 1.. {
+            let name = units(&format!("{base}_{i}"));
+            if self.f.tree.atoms.find(&name).is_none() && self.generated.insert(name.clone()) {
+                return name;
+            }
+        }
+        unreachable!()
+    }
+
+    fn module_name(&mut self, declaration: NodeId) -> Vec<u16> {
+        if let Some(name) = self.module_names.get(&declaration) {
+            return name.clone();
+        }
+        let specifier = self.specifier_of(declaration);
+        let text = String::from_utf16_lossy(&self.text(specifier));
+        let base = text.trim_end_matches('/').rsplit('/').next().unwrap_or("module");
+        let mut base: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+        if base.starts_with(|c: char| c.is_ascii_digit()) {
+            base.insert(0, '_');
+        }
+        let name = self.unique(&base);
+        self.module_names.insert(declaration, name.clone());
+        name
+    }
+
+    fn specifier_of(&self, declaration: NodeId) -> NodeId {
+        match self.kind(declaration) {
+            k::IMPORT_EQUALS_DECLARATION => self.child(self.child(declaration, F::ModuleReference), F::Expression),
+            _ => self.child(declaration, F::ModuleSpecifier),
+        }
+    }
+
+    fn require(&mut self, declaration: NodeId) -> NodeId {
+        let specifier = self.specifier_of(declaration);
+        let arguments = if specifier != 0 { vec![specifier] } else { Vec::new() };
+        self.helper_call("require", arguments)
+    }
+
+    // ---- the file ----------------------------------------------------------------------------
+
+    fn module(&mut self, external: bool) {
+        let root = self.f.tree.root;
+        let statements = self.elements(root, F::Statements);
+        let mut info = self.collect(&statements);
+
+        let mut out = Vec::new();
+        let prologue = statements
+            .iter()
+            .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
+            .count();
+        out.extend_from_slice(&statements[..prologue]);
+        let strict = units("use strict");
+        if (self.options.always_strict || external)
+            && !out.iter().any(|&s| self.f.tree.text(self.child(s, F::Expression)) == strict.as_slice())
+        {
+            let text = self.f.string(&strict);
+            let statement = self.statement(text);
+            self.f.info(statement).starts_on_new_line = Some(true);
+            out.push(statement);
+        }
+        let prologue_end = out.len();
+        if external && self.export_equals == 0 {
+            let exports = self.identifier("exports");
+            let name = self.f.string(&units("__esModule"));
+            let yes = self.f.token(k::TRUE_KEYWORD);
+            let value = self.property("value", yes);
+            let descriptor = self.object(vec![value], false);
+            let define = self.method("Object", "defineProperty", vec![exports, name, descriptor]);
+            out.push(self.statement(define));
+        }
+        for chunk in info.names.clone().chunks(50) {
+            let mut value = self.void_zero();
+            for &name in chunk {
+                let target = self.exports_member(name);
+                value = self.assign(target, value);
+            }
+            out.push(self.statement(value));
+        }
+        for function in std::mem::take(&mut info.functions) {
+            self.exports_of_hoisted(function, &mut out);
+        }
+        for &statement in &statements[prologue..] {
+            self.top_level(statement, &mut out);
+        }
+        if self.export_equals != 0 {
+            let original = self.export_equals;
+            let expression = self.child(original, F::Expression);
+            let expression = self.one(expression);
+            let module = self.identifier("module");
+            let name = self.identifier("exports");
+            let target = self.access(module, name);
+            let value = self.assign(target, expression);
+            let statement = self.statement(value);
+            self.f.range_of(statement, original);
+            self.f.add_emit_flags(statement, ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS);
+            out.push(statement);
+        }
+        if !self.hoisted.is_empty() {
+            let declarations = std::mem::take(&mut self.hoisted)
+                .into_iter()
+                .map(|name| self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, name)]))
+                .collect();
+            let statement = self.declarations(declarations, false);
+            out.insert(prologue_end, statement);
+        }
+        let list = self.f.tree.list(root, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
+        let slot = self.f.list_at(out, list.0, list.1);
+        self.f.tree.root = self.f.update(root, &[(F::Statements, slot)]);
+    }
+
+    // ---- what is exported --------------------------------------------------------------------
+
+    fn add_name(&mut self, info: &mut Info, declaration: NodeId, name: NodeId) -> bool {
+        if !info.seen.insert(self.text(name)) {
+            return false;
+        }
+        if declaration != 0 {
+            self.bindings.entry(declaration).or_default().push(name);
+        }
+        true
+    }
+
+    fn add_function(&mut self, info: &mut Info, function: NodeId, name: NodeId, default: bool) {
+        if !info.functions.contains(&function) {
+            info.functions.push(function);
+        }
+        let original = self.f.original(function);
+        if default {
+            if !info.default {
+                info.default = true;
+                let name = if name != 0 { name } else { self.identifier("default") };
+                self.bindings.entry(original).or_default().push(name);
+            }
+        } else {
+            let name = if name != 0 { name } else { self.child(function, F::Name) };
+            self.add_name(info, original, name);
+        }
+    }
+
+    /// `collectExternalModuleInfo`
+    fn collect(&mut self, statements: &[NodeId]) -> Info {
+        let mut info = Info::default();
+        for &statement in statements {
+            match self.kind(statement) {
+                k::EXPORT_DECLARATION => {
+                    let clause = self.child(statement, F::ExportClause);
+                    let module = self.child(statement, F::ModuleSpecifier);
+                    if module != 0 && clause != 0 && self.kind(clause) == k::NAMESPACE_EXPORT {
+                        let name = self.child(clause, F::Name);
+                        if self.add_name(&mut info, self.f.original(statement), name) {
+                            info.names.push(name);
+                        }
+                    } else if clause != 0 && self.kind(clause) == k::NAMED_EXPORTS {
+                        self.collect_specifiers(&mut info, statement, clause);
+                    }
+                }
+                k::EXPORT_ASSIGNMENT => {
+                    if self.f.tree.node(statement).bits & ferroedit_ts_syntax::ast::bits::EXPORT_EQUALS != 0 && self.export_equals == 0 {
+                        self.export_equals = statement;
+                    }
+                }
+                k::VARIABLE_STATEMENT if self.has_modifier(statement, k::EXPORT_KEYWORD) => {
+                    let list = self.child(statement, F::DeclarationList);
+                    for declaration in self.elements(list, F::Declarations) {
+                        let name = self.child(declaration, F::Name);
+                        if self.kind(name) != k::IDENTIFIER {
+                            self.unsupported = true;
+                            continue;
+                        }
+                        let original = self.f.original(declaration);
+                        if self.add_name(&mut info, original, name) {
+                            info.names.push(name);
+                        }
+                    }
+                }
+                k::FUNCTION_DECLARATION if self.has_modifier(statement, k::EXPORT_KEYWORD) => {
+                    let default = self.has_modifier(statement, k::DEFAULT_KEYWORD);
+                    self.add_function(&mut info, statement, 0, default);
+                }
+                k::CLASS_DECLARATION if self.has_modifier(statement, k::EXPORT_KEYWORD) => {
+                    let name = self.child(statement, F::Name);
+                    let original = self.f.original(statement);
+                    if self.has_modifier(statement, k::DEFAULT_KEYWORD) {
+                        if !info.default {
+                            info.default = true;
+                            let name = self.identifier("default");
+                            self.bindings.entry(original).or_default().push(name);
+                        }
+                    } else if name != 0 && self.add_name(&mut info, original, name) {
+                        info.names.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        info
+    }
+
+    fn collect_specifiers(&mut self, info: &mut Info, declaration: NodeId, clause: NodeId) {
+        let from = self.child(declaration, F::ModuleSpecifier);
+        for specifier in self.elements(clause, F::Elements) {
+            let name = self.child(specifier, F::Name);
+            if info.seen.contains(&self.text(name)) {
+                continue;
+            }
+            let property = self.child(specifier, F::PropertyName);
+            let local = if property != 0 { property } else { name };
+            if self.kind(local) != k::STRING_LITERAL {
+                if from == 0 {
+                    let text = self.text(local);
+                    self.specifiers.entry(text).or_default().push(specifier);
+                }
+                let found = if self.parsed_node(local) && from == 0 {
+                    let import = self.resolver.referenced_import(local, &self.f.tree.text(local).to_vec());
+                    if import != 0 { import } else { self.resolver.referenced_value_declaration(local) }
+                } else {
+                    0
+                };
+                if found != 0 {
+                    if self.parsed.kind(found) == k::FUNCTION_DECLARATION {
+                        let default = self.text(name) == units("default");
+                        self.add_function(info, found, name, default);
+                        continue;
+                    }
+                    self.bindings.entry(found).or_default().push(name);
+                }
+            }
+            info.seen.insert(self.text(name));
+            info.names.push(name);
+        }
+    }
+
+    // ---- statements --------------------------------------------------------------------------
+
+    /// `exports.name = value;`
+    fn export_statement(&mut self, name: NodeId, value: NodeId, at: NodeId, comments: bool, live: bool) -> NodeId {
+        let expression = self.export_expression(name, value, live);
+        let statement = self.statement(expression);
+        if at != 0 {
+            self.f.range_of(statement, at);
+        }
+        self.f.info(statement).starts_on_new_line = Some(true);
+        if !comments {
+            self.f.add_emit_flags(statement, ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS);
+        }
+        statement
+    }
+
+    fn export_expression(&mut self, name: NodeId, value: NodeId, live: bool) -> NodeId {
+        if !live {
+            let target = self.exports_member(name);
+            return self.assign(target, value);
+        }
+        // `Object.defineProperty(exports, "name", { enumerable: true, get: ... })`
+        let exports = self.identifier("exports");
+        let text = self.text(name);
+        let key = self.f.string(&text);
+        let yes = self.f.token(k::TRUE_KEYWORD);
+        let enumerable = self.property("enumerable", yes);
+        let result = self.f.make(k::RETURN_STATEMENT, &[(F::Expression, value)]);
+        let statements = self.f.list(vec![result]);
+        let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
+        let parameters = self.f.list(Vec::new());
+        let function = self.f.make(k::FUNCTION_EXPRESSION, &[(F::Parameters, parameters), (F::Body, body)]);
+        let get = self.property("get", function);
+        let descriptor = self.object(vec![enumerable, get], false);
+        self.method("Object", "defineProperty", vec![exports, key, descriptor])
+    }
+
+    /// The exports of a local name that `export { ... }` lists, after its declaration.
+    fn exports_of(&mut self, local: &[u16], location: NodeId, seen: &mut HashSet<Vec<u16>>, live: bool, out: &mut Vec<NodeId>) {
+        let Some(specifiers) = self.specifiers.get(local).cloned() else { return };
+        for specifier in specifiers {
+            let name = self.child(specifier, F::Name);
+            if seen.insert(self.text(name)) {
+                let value = self.reference(local, location);
+                let statement = self.export_statement(name, value, name, false, live);
+                out.push(statement);
+            }
+        }
+    }
+
+    /// A name made to read what is declared at `location`, written as other uses of it are.
+    fn reference(&mut self, name: &[u16], location: NodeId) -> NodeId {
+        let value = self.f.identifier(name);
+        if location != 0 {
+            self.f.reference_locations.insert(value, location);
+            if let Some(access) = self.substitution(value) {
+                self.substitutions.insert(value, access);
+            }
+        }
+        value
+    }
+
+    fn exports_of_hoisted(&mut self, declaration: NodeId, out: &mut Vec<NodeId>) {
+        if self.export_equals != 0 {
+            return;
+        }
+        let mut seen = HashSet::default();
+        let name = self.child(declaration, F::Name);
+        let local = if name != 0 { self.text(name) } else { self.default_name(declaration) };
+        if self.has_modifier(declaration, k::EXPORT_KEYWORD) {
+            let exported = if self.has_modifier(declaration, k::DEFAULT_KEYWORD) { self.identifier("default") } else { self.f.identifier(&local) };
+            seen.insert(self.text(exported));
+            let value = self.f.identifier(&local);
+            let statement = self.export_statement(exported, value, declaration, false, false);
+            out.push(statement);
+        }
+        if name != 0 {
+            self.exports_of(&local, 0, &mut seen, false, out);
+        }
+    }
+
+    fn default_name(&mut self, declaration: NodeId) -> Vec<u16> {
+        if let Some(name) = self.module_names.get(&declaration) {
+            return name.clone();
+        }
+        let name = self.unique("default");
+        self.module_names.insert(declaration, name.clone());
+        name
+    }
+
+    fn one(&mut self, n: NodeId) -> NodeId {
+        if n == 0 {
+            return 0;
+        }
+        match self.expression_like(n, false) {
+            Visited::One(e) => e,
+            Visited::Many(e) => e.first().copied().unwrap_or(0),
+            Visited::Removed => 0,
+        }
+    }
+
+    fn top_level(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        match self.kind(n) {
+            k::IMPORT_DECLARATION => self.import_declaration(n, out),
+            k::IMPORT_EQUALS_DECLARATION => self.import_equals(n, out),
+            k::EXPORT_DECLARATION => self.export_declaration(n, out),
+            k::EXPORT_ASSIGNMENT => {
+                if self.f.tree.node(n).bits & ferroedit_ts_syntax::ast::bits::EXPORT_EQUALS == 0 {
+                    let expression = self.child(n, F::Expression);
+                    let value = self.one(expression);
+                    let name = self.identifier("default");
+                    let statement = self.export_statement(name, value, n, true, false);
+                    out.push(statement);
+                }
+            }
+            k::VARIABLE_STATEMENT => self.variable_statement(n, out),
+            k::FUNCTION_DECLARATION => {
+                if self.has_modifier(n, k::EXPORT_KEYWORD) {
+                    let new = visit_each_child(self, n);
+                    let declaration = self.without_export(new, n);
+                    out.push(declaration);
+                } else {
+                    let new = visit_each_child(self, n);
+                    out.push(new);
+                }
+            }
+            k::CLASS_DECLARATION => {
+                let new = visit_each_child(self, n);
+                if self.has_modifier(n, k::EXPORT_KEYWORD) {
+                    let declaration = self.without_export(new, n);
+                    out.push(declaration);
+                } else {
+                    out.push(new);
+                }
+                self.exports_of_hoisted(n, out);
+            }
+            _ => {
+                let new = self.one(n);
+                out.push(new);
+                self.nested_exports(n, out);
+            }
+        }
+    }
+
+    /// Exports of the variables declared inside a top-level statement.
+    fn nested_exports(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        if self.specifiers.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        let mut stack = vec![n];
+        while let Some(node) = stack.pop() {
+            let kind = self.kind(node);
+            if kind == k::VARIABLE_DECLARATION_LIST && self.f.tree.flags(node) & flags::BLOCK_SCOPED == 0 {
+                found.push(node);
+            }
+            if !u::is_function_like_kind(kind) {
+                let mut children = Vec::new();
+                self.f.tree.for_each_child(node, &mut |c| {
+                    children.push(c);
+                    false
+                });
+                children.reverse();
+                stack.extend(children);
+            }
+        }
+        for list in found {
+            for declaration in self.elements(list, F::Declarations) {
+                let name = self.child(declaration, F::Name);
+                if self.kind(name) == k::IDENTIFIER && self.specifiers.contains_key(self.f.tree.text(name)) {
+                    // Written inside the statement by TypeScript, which is not ported.
+                    self.unsupported = true;
+                }
+            }
+        }
+        let _ = out;
+    }
+
+    fn without_export(&mut self, n: NodeId, original: NodeId) -> NodeId {
+        let modifiers: Vec<NodeId> = self
+            .elements(n, F::Modifiers)
+            .into_iter()
+            .filter(|&m| !matches!(self.kind(m), k::EXPORT_KEYWORD | k::DEFAULT_KEYWORD))
+            .collect();
+        let modifiers = if modifiers.is_empty() { 0 } else { self.f.list(modifiers) };
+        let mut changes = vec![(F::Modifiers, modifiers)];
+        if self.child(n, F::Name) == 0 {
+            let name = self.default_name(original);
+            let name = self.f.identifier(&name);
+            changes.push((F::Name, name));
+        }
+        self.f.update(n, &changes)
+    }
+
+    fn variable_statement(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        let list = self.child(n, F::DeclarationList);
+        if self.has_modifier(n, k::EXPORT_KEYWORD) {
+            let mut variables = Vec::new();
+            let mut expressions = Vec::new();
+            let mut remove_comments = false;
+            let mut local = false;
+            for declaration in self.elements(list, F::Declarations) {
+                let (name, initializer) = (self.child(declaration, F::Name), self.child(declaration, F::Initializer));
+                if self.kind(name) != k::IDENTIFIER {
+                    self.unsupported = true;
+                    continue;
+                }
+                if !self.parsed_node(name) {
+                    // The variable of an `enum` or namespace: its assignment is exported.
+                    local = true;
+                    variables.push(declaration);
+                } else if initializer != 0 {
+                    let initializer_kind = self.kind(initializer);
+                    let value = self.one(initializer);
+                    if matches!(initializer_kind, k::ARROW_FUNCTION | k::FUNCTION_EXPRESSION | k::CLASS_EXPRESSION) {
+                        let target = self.exports_member(name);
+                        self.f.range_of(target, name);
+                        let text = self.text(name);
+                        let reference = self.f.identifier(&text);
+                        expressions.push(self.assign(target, reference));
+                        variables.push(self.f.update(declaration, &[(F::Initializer, value)]));
+                        remove_comments = true;
+                    } else {
+                        let target = self.exports_member(name);
+                        self.f.range_of(target, name);
+                        expressions.push(self.assign(target, value));
+                    }
+                }
+            }
+            if !variables.is_empty() {
+                let old = self.f.tree.list(list, F::Declarations).map_or((-1, -1), |l| (l.pos, l.end));
+                let slot = self.f.list_at(variables, old.0, old.1);
+                let new_list = self.f.update(list, &[(F::Declarations, slot)]);
+                let modifiers: Vec<NodeId> =
+                    self.elements(n, F::Modifiers).into_iter().filter(|&m| !matches!(self.kind(m), k::EXPORT_KEYWORD | k::DEFAULT_KEYWORD)).collect();
+                let modifiers = if modifiers.is_empty() { 0 } else { self.f.list(modifiers) };
+                out.push(self.f.update(n, &[(F::Modifiers, modifiers), (F::DeclarationList, new_list)]));
+            }
+            if !expressions.is_empty() {
+                let mut value = expressions[0];
+                for &next in &expressions[1..] {
+                    value = self.binary(value, k::COMMA_TOKEN, next);
+                }
+                let statement = self.statement(value);
+                self.f.range_of(statement, n);
+                self.f.set_original(statement, n);
+                if remove_comments {
+                    self.f.add_emit_flags(statement, ef::NO_COMMENTS);
+                }
+                out.push(statement);
+            }
+            if local {
+                return;
+            }
+        } else {
+            let new = self.one(n);
+            out.push(new);
+        }
+        if self.export_equals != 0 {
+            return;
+        }
+        for declaration in self.elements(list, F::Declarations) {
+            let name = self.child(declaration, F::Name);
+            if self.kind(name) != k::IDENTIFIER {
+                if !self.specifiers.is_empty() {
+                    self.unsupported = true;
+                }
+                continue;
+            }
+            if self.child(declaration, F::Initializer) != 0 {
+                let text = self.text(name);
+                self.exports_of(&text, 0, &mut HashSet::default(), false, out);
+            }
+        }
+    }
+
+    fn import_declaration(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        let clause = self.child(n, F::ImportClause);
+        if clause == 0 {
+            let require = self.require(n);
+            let statement = self.statement(require);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+            return;
+        }
+        let default = self.child(clause, F::Name);
+        let bindings = self.child(clause, F::NamedBindings);
+        let namespace = bindings != 0 && self.kind(bindings) == k::NAMESPACE_IMPORT;
+        let mut require = self.require(n);
+        if self.options.es_module_interop {
+            // Both the default and other names need the whole namespace.
+            let elements = if bindings != 0 && !namespace { self.elements(bindings, F::Elements) } else { Vec::new() };
+            let defaults = elements
+                .iter()
+                .filter(|&&e| {
+                    let property = self.child(e, F::PropertyName);
+                    let name = if property != 0 { property } else { self.child(e, F::Name) };
+                    self.text(name) == units("default")
+                })
+                .count();
+            let others = elements.len() - defaults;
+            if namespace || defaults > 0 && others > 0 || others > 0 && default != 0 {
+                require = self.import_star(require);
+            } else if default != 0 || defaults > 0 {
+                require = self.import_default(require);
+            }
+        }
+        let mut variables = Vec::new();
+        if namespace && default == 0 {
+            let name = self.text(self.child(bindings, F::Name));
+            variables.push(self.declaration(&name, require));
+        } else {
+            let generated = self.module_name(n);
+            variables.push(self.declaration(&generated, require));
+            if namespace && default != 0 {
+                let name = self.text(self.child(bindings, F::Name));
+                let value = self.f.identifier(&generated);
+                variables.push(self.declaration(&name, value));
+            }
+        }
+        let statement = self.declarations(variables, true);
+        self.f.range_of(statement, n);
+        self.f.set_original(statement, n);
+        out.push(statement);
+
+        // The exports of what is imported.
+        if self.export_equals != 0 {
+            return;
+        }
+        let mut seen = HashSet::default();
+        if default != 0 {
+            let text = self.text(default);
+            self.exports_of(&text, default, &mut seen, false, out);
+        }
+        if namespace {
+            let name = self.child(bindings, F::Name);
+            let text = self.text(name);
+            self.exports_of(&text, name, &mut seen, false, out);
+        } else if bindings != 0 {
+            for element in self.elements(bindings, F::Elements) {
+                let name = self.child(element, F::Name);
+                let text = self.text(name);
+                self.exports_of(&text, name, &mut seen, true, out);
+            }
+        }
+    }
+
+    fn import_equals(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        let name = self.child(n, F::Name);
+        let require = self.require(n);
+        if self.has_modifier(n, k::EXPORT_KEYWORD) {
+            let target = self.exports_member(name);
+            let value = self.assign(target, require);
+            let statement = self.statement(value);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+        } else {
+            let text = self.text(name);
+            let declaration = self.declaration(&text, require);
+            let statement = self.declarations(vec![declaration], true);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+        }
+        if self.export_equals == 0 {
+            let text = self.text(name);
+            self.exports_of(&text, 0, &mut HashSet::default(), false, out);
+        }
+    }
+
+    fn export_declaration(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        if self.child(n, F::ModuleSpecifier) == 0 {
+            return;
+        }
+        let clause = self.child(n, F::ExportClause);
+        if clause != 0 && self.kind(clause) == k::NAMED_EXPORTS {
+            let generated = self.module_name(n);
+            let require = self.require(n);
+            let declaration = self.declaration(&generated, require);
+            let statement = self.declarations(vec![declaration], false);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+            for specifier in self.elements(clause, F::Elements) {
+                let property = self.child(specifier, F::PropertyName);
+                let exported = self.child(specifier, F::Name);
+                let name = if property != 0 { property } else { exported };
+                let mut target = self.f.identifier(&generated);
+                if self.options.es_module_interop && self.text(name) == units("default") {
+                    target = self.import_default(target);
+                }
+                let value = self.access(target, name);
+                let expression = self.export_expression(exported, value, true);
+                let statement = self.statement(expression);
+                self.f.range_of(statement, specifier);
+                self.f.set_original(statement, specifier);
+                out.push(statement);
+            }
+        } else if clause != 0 {
+            let name = self.child(clause, F::Name);
+            let mut value = self.require(n);
+            if self.options.es_module_interop {
+                value = self.import_star(value);
+            }
+            let expression = self.export_expression(name, value, false);
+            let statement = self.statement(expression);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+        } else {
+            self.f.helper(h::CREATE_BINDING_PRIORITY, h::CREATE_BINDING);
+            self.f.helper(h::EXPORT_STAR_PRIORITY, h::EXPORT_STAR);
+            let require = self.require(n);
+            let exports = self.identifier("exports");
+            let call = self.helper_call("__exportStar", vec![require, exports]);
+            let statement = self.statement(call);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+        }
+    }
+
+    // ---- expressions -------------------------------------------------------------------------
+
+    /// The names an assignment to `name` must also assign in `exports`.
+    fn exports_assigned(&mut self, name: NodeId) -> Vec<NodeId> {
+        if let Some(names) = self.f.exported_locals.get(&name) {
+            let mut names = names.clone();
+            if let Some(specifiers) = self.specifiers.get(self.f.tree.text(name)) {
+                names.extend(specifiers.iter().map(|&s| self.f.tree.child(s, F::Name)));
+            }
+            return names;
+        }
+        if !self.parsed_node(name) {
+            return Vec::new();
+        }
+        let text = self.text(name);
+        let import = self.resolver.referenced_import(name, &text);
+        let declaration = if import != 0 { import } else { self.resolver.referenced_value_declaration(name) };
+        if declaration == 0 || self.resolver.referenced_export_container(name) == self.parsed.root {
+            return Vec::new();
+        }
+        self.bindings.get(&declaration).cloned().unwrap_or_default()
+    }
+
+    /// What a use of a name is written as, where not as itself.
+    fn substitution(&mut self, n: NodeId) -> Option<NodeId> {
+        if self.kind(n) != k::IDENTIFIER {
+            return None;
+        }
+        if let Some(&specifier) = self.f.generated_imports.get(&n) {
+            return Some(self.imported_member(specifier, n));
+        }
+        let location = if self.parsed_node(n) {
+            if !u::is_expression_node(self.parsed, n)
+                && !(self.parsed.kind(self.parsed.node(n).parent) == k::SHORTHAND_PROPERTY_ASSIGNMENT
+                    && self.parsed.child(self.parsed.node(n).parent, F::Name) == n)
+            {
+                return None;
+            }
+            n
+        } else {
+            *self.f.reference_locations.get(&n)?
+        };
+        let text = self.text(n);
+        if self.parsed_node(n) && self.resolver.referenced_export_container(n) == self.parsed.root {
+            let exports = self.identifier("exports");
+            let access = self.access(exports, n);
+            self.f.range_of(access, n);
+            return Some(access);
+        }
+        let declaration = self.resolver.referenced_import(location, &text);
+        if declaration == 0 {
+            return None;
+        }
+        match self.parsed.kind(declaration) {
+            k::IMPORT_CLAUSE => {
+                let module = self.module_name(self.parsed.node(declaration).parent);
+                let object = self.f.identifier(&module);
+                let name = self.identifier("default");
+                let access = self.access(object, name);
+                self.f.range_of(access, n);
+                Some(access)
+            }
+            k::IMPORT_SPECIFIER => Some(self.imported_member(declaration, n)),
+            _ => None,
+        }
+    }
+
+    fn imported_member(&mut self, specifier: NodeId, at: NodeId) -> NodeId {
+        // The specifier's import declaration: named imports, clause, declaration.
+        let named = self.f.tree.node(specifier).parent;
+        let clause = self.f.tree.node(named).parent;
+        let declaration = self.f.tree.node(clause).parent;
+        let module = self.module_name(declaration);
+        let object = self.f.identifier(&module);
+        let property = self.child(specifier, F::PropertyName);
+        let name = if property != 0 { property } else { self.child(specifier, F::Name) };
+        let access = self.access(object, name);
+        self.f.range_of(access, at);
+        access
+    }
+
+    /// `(0, m_1.f)`, which calls without `m_1` as `this`.
+    fn indirect(&mut self, callee: NodeId) -> NodeId {
+        let zero = self.f.number("0");
+        let comma = self.binary(zero, k::COMMA_TOKEN, callee);
+        self.f.make(k::PARENTHESIZED_EXPRESSION, &[(F::Expression, comma)])
+    }
+
+    fn expression_like(&mut self, n: NodeId, discarded: bool) -> Visited {
+        let kind = self.kind(n);
+        match kind {
+            k::IDENTIFIER => {
+                if let Some(access) = self.substitution(n) {
+                    self.substitutions.insert(n, access);
+                }
+                Visited::One(n)
+            }
+            k::SHORTHAND_PROPERTY_ASSIGNMENT => {
+                let name = self.child(n, F::Name);
+                let initializer = self.child(n, F::ObjectAssignmentInitializer);
+                let initializer = self.one(initializer);
+                let Some(access) = self.substitution(name) else {
+                    return Visited::One(self.f.update(n, &[(F::ObjectAssignmentInitializer, initializer)]));
+                };
+                let value = if initializer != 0 { self.assign(access, initializer) } else { access };
+                let property = self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, name), (F::Initializer, value)]);
+                self.f.range_of(property, n);
+                Visited::One(property)
+            }
+            k::CALL_EXPRESSION | k::TAGGED_TEMPLATE_EXPRESSION => {
+                let field = if kind == k::CALL_EXPRESSION { F::Expression } else { F::Tag };
+                let callee = self.child(n, field);
+                if self.kind(callee) == k::IMPORT_KEYWORD {
+                    return Visited::One(self.import_call(n));
+                }
+                if self.kind(callee) == k::IDENTIFIER {
+                    if let Some(access) = self.substitution(callee) {
+                        let callee = self.indirect(access);
+                        let new = visit_each_child_except(self, n, field);
+                        return Visited::One(self.f.update(new, &[(field, callee)]));
+                    }
+                }
+                Visited::One(visit_each_child(self, n))
+            }
+            k::BINARY_EXPRESSION => {
+                let operator = self.kind(self.child(n, F::OperatorToken));
+                let left = self.child(n, F::Left);
+                if u::is_assignment_operator(operator) {
+                    if matches!(self.kind(left), k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION) && !self.bindings.is_empty() {
+                        self.unsupported = true;
+                    }
+                    if self.kind(left) == k::IDENTIFIER {
+                        let names = self.exports_assigned(left);
+                        let new = visit_each_child(self, n);
+                        let mut value = new;
+                        for name in names {
+                            value = self.export_expression(name, value, false);
+                            self.f.range_of(value, n);
+                        }
+                        return Visited::One(value);
+                    }
+                }
+                Visited::One(visit_each_child(self, n))
+            }
+            k::PREFIX_UNARY_EXPRESSION | k::POSTFIX_UNARY_EXPRESSION => {
+                let operator = self.f.tree.node(n).aux as u16;
+                let operand = self.child(n, F::Operand);
+                if matches!(operator, k::PLUS_PLUS_TOKEN | k::MINUS_MINUS_TOKEN) && self.kind(operand) == k::IDENTIFIER {
+                    let names = self.exports_assigned(operand);
+                    if !names.is_empty() {
+                        let mut expression = visit_each_child(self, n);
+                        let mut temporary = None;
+                        if kind == k::POSTFIX_UNARY_EXPRESSION {
+                            if !discarded {
+                                let name = self.temporary();
+                                let target = self.f.identifier(&name);
+                                expression = self.assign(target, expression);
+                                self.f.range_of(expression, n);
+                                temporary = Some(name);
+                            }
+                            let text = self.text(operand);
+                            let again = self.f.identifier(&text);
+                            expression = self.binary(expression, k::COMMA_TOKEN, again);
+                            self.f.range_of(expression, n);
+                        }
+                        for name in names {
+                            expression = self.export_expression(name, expression, false);
+                            self.f.range_of(expression, n);
+                        }
+                        if let Some(name) = temporary {
+                            let value = self.f.identifier(&name);
+                            expression = self.binary(expression, k::COMMA_TOKEN, value);
+                            self.f.range_of(expression, n);
+                        }
+                        return Visited::One(expression);
+                    }
+                }
+                Visited::One(visit_each_child(self, n))
+            }
+            k::EXPRESSION_STATEMENT => {
+                let expression = self.child(n, F::Expression);
+                let new = match self.expression_like(expression, true) {
+                    Visited::One(e) => e,
+                    _ => expression,
+                };
+                Visited::One(self.f.update(n, &[(F::Expression, new)]))
+            }
+            _ => Visited::One(visit_each_child(self, n)),
+        }
+    }
+
+    fn temporary(&mut self) -> Vec<u16> {
+        loop {
+            let i = self.temporaries;
+            self.temporaries += 1;
+            if i == 8 || i == 13 {
+                continue;
+            }
+            let name = if i < 26 { format!("_{}", char::from(b'a' + i as u8)) } else { format!("_{}", i - 26) };
+            let name = units(&name);
+            if self.f.tree.atoms.find(&name).is_none() {
+                let hoisted = self.f.identifier(&name);
+                self.hoisted.push(hoisted);
+                return name;
+            }
+        }
+    }
+
+    /// `import("m")` as `Promise.resolve().then(() => require("m"))`.
+    fn import_call(&mut self, n: NodeId) -> NodeId {
+        let argument = self.elements(n, F::Arguments).first().copied().unwrap_or(0);
+        let argument = self.one(argument);
+        let inline = argument == 0
+            || matches!(self.kind(argument), k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL);
+        if self.options.target < 2 || !inline {
+            self.unsupported = true;
+        }
+        let promise = self.method("Promise", "resolve", Vec::new());
+        let arguments = if argument == 0 { Vec::new() } else { vec![argument] };
+        let mut require = self.helper_call("require", arguments);
+        if self.options.es_module_interop {
+            require = self.import_star(require);
+        }
+        let parameters = self.f.list(Vec::new());
+        let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
+        let function = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, require)]);
+        let name = self.identifier("then");
+        let then = self.access(promise, name);
+        self.call(then, vec![function])
+    }
+}
+
+/// `visit_each_child`, leaving one property as it is.
+fn visit_each_child_except(v: &mut CommonJs<'_>, n: NodeId, skip: F) -> NodeId {
+    let fields = ferroedit_ts_syntax::schema::slots(v.kind(n));
+    let values = v.f.tree.slot_values(n).to_vec();
+    let mut changes = Vec::new();
+    for (&field, value) in fields.iter().zip(values) {
+        if value == 0 || field == skip {
+            continue;
+        }
+        let new = if value & ferroedit_ts_syntax::ast::LIST_BIT != 0 {
+            crate::factory::visit_list(v, value, |v, n| v.visit(n))
+        } else {
+            v.one(value)
+        };
+        if new != value {
+            changes.push((field, new));
+        }
+    }
+    v.f.update(n, &changes)
+}

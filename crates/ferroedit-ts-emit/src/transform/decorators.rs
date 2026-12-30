@@ -399,6 +399,8 @@ impl Decorators<'_> {
                 value = self.assign(target, value);
             }
             let target = self.f.identifier(&class_name);
+            // The module transform assigns the class's exports with it.
+            self.f.exported_locals.insert(target, Vec::new());
             let assignment = self.assign(target, value);
             self.f.add_emit_flags(assignment, ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS);
             let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]);

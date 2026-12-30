@@ -1,6 +1,7 @@
 //! The node factory of the transforms: made nodes, updated copies, and the parentheses the
 //! compiler's factory puts around them.
 
+use ferroedit_ts_syntax::hash::HashMap;
 use ferroedit_ts_syntax::ast::{NodeId, NodeList, Tree, LIST_BIT};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::{slots, F};
@@ -22,6 +23,12 @@ pub struct Factory {
     pub parsed: NodeId,
     /// The helpers asked for, with the priority each is written by.
     pub helpers: Vec<(u8, &'static str)>,
+    /// Names made by the transforms that refer to something declared, and where they are made.
+    pub reference_locations: HashMap<NodeId, NodeId>,
+    /// The identifiers that stand for an import the JSX transform added, with its specifier.
+    pub generated_imports: HashMap<NodeId, NodeId>,
+    /// The assignments of `enum` and namespace objects that are also exports.
+    pub exported_locals: HashMap<NodeId, Vec<NodeId>>,
 }
 
 /// A transform: its factory and what it does with a node.
@@ -86,7 +93,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {

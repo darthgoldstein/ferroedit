@@ -18,7 +18,7 @@ struct Jsx<'a> {
     resolver: &'a mut dyn Resolver,
     options: &'a Options,
     /// The names imported from each runtime module, with the local name of each.
-    imports: Vec<(Vec<u16>, Vec<(&'static str, Vec<u16>)>)>,
+    imports: Vec<(Vec<u16>, Vec<(&'static str, Vec<u16>, NodeId)>)>,
     /// `_jsxFileName`, once something needs it.
     file_name: Option<Vec<u16>>,
 }
@@ -121,8 +121,11 @@ impl Jsx<'_> {
         self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, name)])
     }
 
-    fn entity(&mut self, names: &[Vec<u16>]) -> NodeId {
+    /// A factory's name, whose first part is looked up where the element is.
+    fn referenced(&mut self, names: &[Vec<u16>], location: NodeId) -> NodeId {
         let mut node = self.f.identifier(&names[0]);
+        let location = self.f.original(location);
+        self.f.reference_locations.insert(node, location);
         for name in &names[1..] {
             node = self.access(node, name);
         }
@@ -160,14 +163,25 @@ impl Jsx<'_> {
                 self.imports.len() - 1
             }
         };
-        if let Some((_, local)) = self.imports[at].1.iter().find(|(n, _)| *n == name) {
-            let local = local.clone();
-            return self.f.identifier(&local);
+        if let Some((_, _, specifier)) = self.imports[at].1.iter().find(|(n, _, _)| *n == name) {
+            let specifier = *specifier;
+            return self.local_of(specifier);
         }
         // `_name`, or the first free `_name_1` where the file has that already.
         let local = self.unique(&format!("_{name}"));
-        self.imports[at].1.push((name, local.clone()));
-        self.f.identifier(&local)
+        let property = self.f.identifier(&units(name));
+        let local_name = self.f.identifier(&local);
+        let specifier = self.f.make(k::IMPORT_SPECIFIER, &[(F::PropertyName, property), (F::Name, local_name)]);
+        self.imports[at].1.push((name, local, specifier));
+        self.local_of(specifier)
+    }
+
+    fn local_of(&mut self, specifier: NodeId) -> NodeId {
+        let name = self.child(specifier, F::Name);
+        let text = self.f.tree.text(name).to_vec();
+        let reference = self.f.identifier(&text);
+        self.f.generated_imports.insert(reference, specifier);
+        reference
     }
 
     fn is_semantic_child(&self, n: NodeId) -> bool {
@@ -358,7 +372,7 @@ impl Jsx<'_> {
             let props = if attributes.is_empty() { self.token(k::NULL_KEYWORD) } else { self.attribute_properties(&attributes, None) };
             let callee = if self.options.jsx_import.is_none() {
                 let entity = self.resolver.jsx_factory(self.f.original(opening));
-                self.entity(&entity)
+                self.referenced(&entity, opening)
             } else {
                 self.imported("createElement")
             };
@@ -388,17 +402,21 @@ impl Jsx<'_> {
             self.automatic_call(tag, props, None, &children, n)
         } else {
             let tag = match self.resolver.jsx_fragment_factory() {
-                Some(entity) => self.entity(&entity),
+                Some(entity) => {
+                    let opening = self.child(n, F::OpeningFragment);
+                    self.referenced(&entity, opening)
+                }
                 None => {
                     let namespace = self.options.react_namespace.clone();
-                    let react = self.f.identifier(&namespace);
-                    self.access(react, &units("Fragment"))
+                    let opening = self.child(n, F::OpeningFragment);
+                    self.referenced(&[namespace, units("Fragment")], opening)
                 }
             };
             let expressions = self.child_expressions(&children);
             let root = self.f.original(self.f.tree.root);
             let factory = self.resolver.jsx_factory(root);
-            let callee = self.entity(&factory);
+            let opening = self.child(n, F::OpeningFragment);
+            let callee = self.referenced(&factory, opening);
             let null = self.token(k::NULL_KEYWORD);
             let mut arguments = vec![tag, null];
             if expressions.len() > 1 {
@@ -486,20 +504,23 @@ impl Jsx<'_> {
         let common_js = self.options.common_js;
         for (source, names) in std::mem::take(&mut self.imports) {
             let statement = if external {
-                let mut specifiers = Vec::new();
-                for (name, local) in names {
-                    let property = self.f.identifier(&units(name));
-                    let local = self.f.identifier(&local);
-                    specifiers.push(self.f.make(k::IMPORT_SPECIFIER, &[(F::PropertyName, property), (F::Name, local)]));
-                }
+                let specifiers: Vec<NodeId> = names.iter().map(|n| n.2).collect();
                 let elements = self.f.list(specifiers);
                 let bindings = self.f.make(k::NAMED_IMPORTS, &[(F::Elements, elements)]);
                 let clause = self.f.make(k::IMPORT_CLAUSE, &[(F::NamedBindings, bindings)]);
                 let module = self.f.string(&source);
-                self.f.make(k::IMPORT_DECLARATION, &[(F::ImportClause, clause), (F::ModuleSpecifier, module)])
+                let declaration = self.f.make(k::IMPORT_DECLARATION, &[(F::ImportClause, clause), (F::ModuleSpecifier, module)]);
+                // The specifiers find their declaration by their parents.
+                for (child, parent) in [(bindings, clause), (clause, declaration)] {
+                    self.f.tree.node_mut(child).parent = parent;
+                }
+                for name in &names {
+                    self.f.tree.node_mut(name.2).parent = bindings;
+                }
+                declaration
             } else if common_js {
                 let mut elements = Vec::new();
-                for (name, local) in names {
+                for (name, local, _) in names {
                     let property = self.f.identifier(&units(name));
                     let local = self.f.identifier(&local);
                     elements.push(self.f.make(k::BINDING_ELEMENT, &[(F::PropertyName, property), (F::Name, local)]));

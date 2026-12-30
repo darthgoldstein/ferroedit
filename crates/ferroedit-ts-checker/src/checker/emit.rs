@@ -348,6 +348,11 @@ impl Resolver for FileResolver<'_, '_> {
         if parent == 0 {
             return 0;
         }
+        // An export of the file itself.
+        let declaration = self.checker.symbol(parent).value_declaration;
+        if declaration.is_some() && self.checker.kind(declaration) == k::SOURCE_FILE {
+            return if declaration.file == self.file { declaration.id } else { 0 };
+        }
         let mut n = self.checker.parent(name);
         while n.is_some() {
             if matches!(self.checker.kind(n), k::MODULE_DECLARATION | k::ENUM_DECLARATION) && self.checker.get_symbol_of_declaration(n) == parent {
@@ -356,6 +361,45 @@ impl Resolver for FileResolver<'_, '_> {
             n = self.checker.parent(n);
         }
         0
+    }
+
+    fn referenced_import(&mut self, location: u32, name: &[u16]) -> u32 {
+        let location = self.at(location);
+        let Some(atom) = self.checker.atoms.find(name) else { return 0 };
+        let identifier = self.checker.kind(location) == k::IDENTIFIER;
+        let symbol = match self.checker.node_links(location).resolved_symbol {
+            Some(s) if identifier && s != 0 => s,
+            _ => self.checker.resolve_name(location, atom, sf::VALUE | sf::EXPORT_VALUE | sf::ALIAS, None, false, false),
+        };
+        if symbol == 0 || symbol == self.checker.unknown_symbol {
+            return 0;
+        }
+        let flags = self.checker.symbol(symbol).flags;
+        let alias = flags & (sf::ALIAS | sf::VALUE) == sf::ALIAS || flags & sf::ALIAS != 0 && flags & sf::ASSIGNMENT != 0;
+        if !alias || self.checker.get_type_only_alias_declaration(symbol, sf::VALUE).is_some() {
+            return 0;
+        }
+        let declaration = self.checker.get_declaration_of_alias_symbol(symbol);
+        if declaration.is_some() && declaration.file == self.file {
+            declaration.id
+        } else {
+            0
+        }
+    }
+
+    fn referenced_value_declaration(&mut self, name: u32) -> u32 {
+        let name = self.at(name);
+        let mut symbol = self.value_symbol(name);
+        if symbol == 0 {
+            return 0;
+        }
+        symbol = self.checker.get_export_symbol_of_value_symbol_if_exported(symbol);
+        let declaration = self.checker.symbol(symbol).value_declaration;
+        if declaration.is_some() && declaration.file == self.file {
+            declaration.id
+        } else {
+            0
+        }
     }
 
     fn class_references(&mut self, class: u32) -> Vec<u32> {
@@ -428,7 +472,7 @@ fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() == TARGET_ESNEXT
         && options.use_define_for_class_fields()
-        && (matches!(module, 5..=7 | 99 | 200))
+        && (matches!(module, 1 | 5..=7 | 99 | 200))
         && !(options.experimental_decorators && options.emit_decorator_metadata)
         && !["declaration", "sourceMap", "inlineSourceMap", "outDir", "outFile", "out", "noEmit", "importHelpers", "emitBOM", "composite"]
             .iter()
@@ -462,12 +506,14 @@ impl Checker<'_> {
             return EmitOutput { skipped: true, files: Vec::new() };
         };
         let output = format!("{}{to}", &name[..stem]);
-        let text = self.emit_javascript(file);
-        EmitOutput { skipped: false, files: vec![(output, text)] }
+        match self.emit_javascript(file) {
+            Some(text) => EmitOutput { skipped: false, files: vec![(output, text)] },
+            None => EmitOutput { skipped: true, files: Vec::new() },
+        }
     }
 
     /// The text of the JavaScript that the file is written as.
-    pub fn emit_javascript(&mut self, file: usize) -> Vec<u16> {
+    pub fn emit_javascript(&mut self, file: usize) -> Option<Vec<u16>> {
         // The whole file is checked first: what is referenced decides what is kept.
         self.check_source_file(file as u32);
         let program = self.program;
@@ -489,6 +535,7 @@ impl Checker<'_> {
             file_name: Vec::new(),
             common_js: source.bound.common_js_module_indicator != 0,
             experimental_decorators: options.experimental_decorators,
+            es_module_interop: options.es_module_interop(),
         };
         let root = Node { file: file as u32, id: source.tree.root };
         let jsx_import = self.jsx_runtime_import(root).map(|runtime| {
@@ -512,6 +559,7 @@ impl Checker<'_> {
         let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printer_options);
         printer.substitutions = Some(&out.substitutions);
         printer.helpers = &out.helpers;
-        printer.print()
+        let text = printer.print();
+        (!out.unsupported).then_some(text)
     }
 }

@@ -61,6 +61,8 @@ pub struct Printer<'a> {
     /// Set by the transforms.
     /// The helper functions written ahead of the statements.
     pub helpers: &'a [&'static str],
+    /// Whether the next list is of expressions, where names are substituted.
+    expression_list: bool,
     pub substitutions: Option<&'a Substitutions>,
 }
 
@@ -114,6 +116,7 @@ impl<'a> Printer<'a> {
             detached: Vec::new(),
             next_list_element_pos: -2,
             substitutions: None,
+            expression_list: false,
             helpers: &[],
         }
     }
@@ -1177,6 +1180,7 @@ impl<'a> Printer<'a> {
             k::ARRAY_LITERAL_EXPRESSION => {
                 let elements = self.list(n, F::Elements);
                 let prefer = if self.tree.node(n).bits & bits::MULTI_LINE != 0 { lf::PREFER_NEW_LINE } else { 0 };
+                self.expression_list = true;
                 self.node_list(n, elements, lf::ARRAY_LITERAL_ELEMENTS | prefer);
             }
             k::OBJECT_LITERAL_EXPRESSION => {
@@ -1207,6 +1211,7 @@ impl<'a> Printer<'a> {
                 self.emit(self.child(n, F::QuestionDotToken));
                 self.type_arguments(n);
                 let arguments = self.list(n, F::Arguments);
+                self.expression_list = true;
                 self.node_list(n, arguments, lf::CALL_ARGUMENTS);
             }
             k::NEW_EXPRESSION => {
@@ -1215,6 +1220,7 @@ impl<'a> Printer<'a> {
                 self.expression(self.child(n, F::Expression));
                 self.type_arguments(n);
                 let arguments = self.list(n, F::Arguments);
+                self.expression_list = true;
                 self.node_list(n, arguments, lf::NEW_ARGUMENTS);
             }
             k::TAGGED_TEMPLATE_EXPRESSION => {
@@ -2158,6 +2164,7 @@ impl<'a> Printer<'a> {
 
     /// `emitNodeListItems`
     fn list_items(&mut self, parent: NodeId, nodes: &[NodeId], format: u32, trailing_comma: bool, range: (i64, i64)) {
+        let expressions = std::mem::take(&mut self.expression_list);
         let may_emit_intervening = format & lf::NO_INTERVENING_COMMENTS == 0;
         let mut intervening = may_emit_intervening;
         let leading = self.leading_line_count(parent, nodes.first().copied(), format);
@@ -2205,7 +2212,11 @@ impl<'a> Printer<'a> {
                 intervening = may_emit_intervening;
             }
             self.next_list_element_pos = self.pos(child);
-            self.emit(child);
+            if expressions {
+                self.expression(child);
+            } else {
+                self.emit(child);
+            }
             if decrease {
                 self.writer.decrease_indent();
             }

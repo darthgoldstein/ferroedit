@@ -32,6 +32,22 @@ module.exports = () => {
       cases.push({ name: `${name}${suffix}`, files, options });
     }
   }
+  const decorated = {
+    'class': 'declare function d(x: any): any;\n@d class A {}\n@d export class B {}\n@d export default class C {}\n',
+    'members': 'declare function d(...x: any[]): any;\nconst k = "k";\nexport class A {\n  @d p?: string;\n  @d static s = 1;\n  @d get g() { return 1; }\n  set g(v) {}\n  @d m(@d a: number, @d b?: string) {}\n  @d [k]() {}\n  @d [1 + 1]: number;\n  @d "lit" = 1;\n  @d 5() {}\n}\n',
+    'self-reference': 'declare function d(x: any): any;\n@d class A {\n  static make() { return new A(); }\n  next?: A;\n}\nnew A();\n',
+    'in-namespace': 'declare function d(x: any): any;\nnamespace N {\n  @d export class A {}\n  export class B { @d m() {} }\n}\n',
+    'parameter-property': 'declare function d(...x: any[]): any;\nclass A { constructor(@d private a: number, @d() b = 1) {} }\n',
+    'comments': 'declare function d(x: any, y?: any): any;\n// on the class\n@d // after\nclass A {\n  // on the member\n  @d\n  m() {} // trailing\n}\n',
+  };
+  for (const [name, source] of Object.entries(decorated)) {
+    cases.push(one(`decorators-${name}`, source, { experimentalDecorators: true }));
+    cases.push(one(`decorators-off-${name}`, source, {}));
+  }
+  const jsx = 'declare const React: any;\ndeclare namespace JSX { interface IntrinsicElements { [n: string]: any } }\nexport const C = (p: any) => (\n  <div className="a" data-x=\'b\' {...p} key="k">\n    text &amp; more &nbsp;&#65;\n    {p.x} {...p.y}\n    <span />\n    <>\n      <C a={<b/>} b />\n    </>\n    {/* comment */}\n  </div>\n);\n';
+  for (const [name, options] of [['classic', { jsx: 2 }], ['automatic', { jsx: 4 }], ['dev', { jsx: 5 }], ['source', { jsx: 4, jsxImportSource: 'preact' }], ['factory', { jsx: 2, jsxFactory: 'h.make', jsxFragmentFactory: 'Frag' }], ['preserve', { jsx: 1 }]]) {
+    cases.push(one(`jsx-${name}`, jsx, options, 'tsx'));
+  }
   cases.push(one('tsx', 'const a: number = 1;\nexport const b = <div id={a as any}>x</div>;\n', { jsx: 1 }, 'tsx'));
   // Programs of the other checks: mostly types, classes and expressions.
   cases.push(...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')());

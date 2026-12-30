@@ -58,6 +58,11 @@
         out.push([`fixes ${d.start} ${d.code}`, fixes.filter((f) => c.ported.includes(f.fixName)).map((f) => [f.description,
           f.changes.map((x) => [x.fileName, x.textChanges.map((t) => [span(t.span), t.newText])])])]);
       }
+      // The JavaScript written for the file, under the options whose output is ported.
+      if (!c.options?.outFile) {
+        const output = await timed('emit', worker.getEmitOutput(file));
+        out.push(['emit', [output.emitSkipped, (output.outputFiles ?? []).map((f) => [f.name, f.text, !!f.writeByteOrderMark])]]);
+      }
       out.push(['outline', tree(await timed('outline', worker.getNavigationTree(file)))]);
       out.push(['format', (await worker.getFormattingEditsForDocument(file, { tabSize: 4, indentSize: 4, convertTabsToSpaces: true, insertSpaceAfterCommaDelimiter: true })).map((e) => [span(e.span), e.newText])]);
       out.push(['inlay', (await timed('inlay', worker.provideInlayHints(file, 0, source.length))).map((h) => [h.text, h.position, h.kind])]);

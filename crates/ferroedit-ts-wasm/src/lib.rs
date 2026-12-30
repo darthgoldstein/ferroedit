@@ -402,6 +402,24 @@ impl Service {
         Some(out)
     }
 
+    /// The JavaScript of a file: `getEmitOutput`.
+    #[wasm_bindgen(js_name = emitOutput)]
+    pub fn emit_output(&mut self, file_name: &str) -> Option<String> {
+        let (checker, file) = self.at(file_name)?;
+        let written = checker.emit_output(file);
+        let mut out = String::from("{\"outputFiles\":");
+        json::array(&written.files, &mut out, |(name, content), out| {
+            out.push_str("{\"name\":");
+            json::string(&name.encode_utf16().collect::<Vec<_>>(), out);
+            out.push_str(",\"writeByteOrderMark\":false,\"text\":");
+            json::string(content, out);
+            out.push('}');
+        });
+        out.push_str(if written.skipped { ",\"emitSkipped\":true" } else { ",\"emitSkipped\":false" });
+        out.push_str(",\"diagnostics\":[]}");
+        Some(out)
+    }
+
     /// The quick fixes of the diagnostics with `codes` from `start` to `end`.
     #[wasm_bindgen(js_name = codeFixes)]
     pub fn code_fixes(&mut self, file_name: &str, start: u32, end: u32, codes: Vec<u32>, settings: Vec<String>) -> Option<String> {

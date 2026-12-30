@@ -10,6 +10,7 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
 use super::data::Node;
+use crate::options::{CompilerOptions, TARGET_ESNEXT};
 use super::{Checker, LiteralValue};
 use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
 
@@ -357,6 +358,31 @@ impl Resolver for FileResolver<'_, '_> {
         0
     }
 
+    fn class_references(&mut self, class: u32) -> Vec<u32> {
+        let class = self.at(class);
+        let symbol = self.checker.get_symbol_of_declaration(class);
+        let name = self.checker.name(class);
+        if symbol == 0 || name.is_none() {
+            return Vec::new();
+        }
+        let text = self.checker.text(name);
+        let mut out = Vec::new();
+        let mut stack = vec![class];
+        while let Some(node) = stack.pop() {
+            if node != name && self.checker.kind(node) == k::IDENTIFIER && self.checker.text(node) == text && u::is_expression_node(self.checker.tree(node), node.id) {
+                let found = self.checker.get_resolved_symbol(node);
+                if self.checker.get_export_symbol_of_value_symbol_if_exported(found) == symbol {
+                    out.push(node.id);
+                }
+            }
+            self.checker.tree(node).for_each_child(node.id, &mut |child| {
+                stack.push(Node { file: node.file, id: child });
+                false
+            });
+        }
+        out
+    }
+
     fn jsx_factory(&mut self, location: u32) -> Vec<Vec<u16>> {
         let location = self.at(location);
         self.checker.jsx_factory_entity(location)
@@ -396,11 +422,27 @@ pub struct EmitOutput {
     pub files: Vec<(String, Vec<u16>)>,
 }
 
+/// Whether the options ask only for what the transforms write: ECMAScript modules of the newest
+/// target, without declarations, source maps or legacy decorators. The rest is not ported yet.
+fn ported(options: &CompilerOptions) -> bool {
+    let module = options.emit_module_kind();
+    options.emit_script_target() == TARGET_ESNEXT
+        && options.use_define_for_class_fields()
+        && (matches!(module, 5..=7 | 99 | 200))
+        && !(options.experimental_decorators && options.emit_decorator_metadata)
+        && !["declaration", "sourceMap", "inlineSourceMap", "outDir", "outFile", "out", "noEmit", "importHelpers", "emitBOM", "composite"]
+            .iter()
+            .any(|name| options.text(name).is_some())
+}
+
 impl Checker<'_> {
     pub fn emit_output(&mut self, file: usize) -> EmitOutput {
         let program = self.program;
         let source = &program.files[file];
         let name = &source.file_name;
+        if !ported(&program.options) {
+            return EmitOutput { skipped: true, files: Vec::new() };
+        }
         if source.tree.is_declaration_file {
             return EmitOutput { skipped: false, files: Vec::new() };
         }
@@ -446,6 +488,7 @@ impl Checker<'_> {
             react_namespace: Vec::new(),
             file_name: Vec::new(),
             common_js: source.bound.common_js_module_indicator != 0,
+            experimental_decorators: options.experimental_decorators,
         };
         let root = Node { file: file as u32, id: source.tree.root };
         let jsx_import = self.jsx_runtime_import(root).map(|runtime| {
@@ -468,6 +511,7 @@ impl Checker<'_> {
         };
         let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printer_options);
         printer.substitutions = Some(&out.substitutions);
+        printer.helpers = &out.helpers;
         printer.print()
     }
 }

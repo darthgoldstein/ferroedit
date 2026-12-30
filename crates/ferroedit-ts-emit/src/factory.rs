@@ -20,6 +20,8 @@ pub struct Factory {
     pub nodes: EmitNodes,
     /// Nodes below this number are the parsed ones.
     pub parsed: NodeId,
+    /// The helpers asked for, with the priority each is written by.
+    pub helpers: Vec<(u8, &'static str)>,
 }
 
 /// A transform: its factory and what it does with a node.
@@ -84,7 +86,13 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new() }
+    }
+
+    pub fn helper(&mut self, priority: u8, text: &'static str) {
+        if !self.helpers.iter().any(|h| h.1 == text) {
+            self.helpers.push((priority, text));
+        }
     }
 
     pub fn info(&mut self, n: NodeId) -> &mut EmitNode {

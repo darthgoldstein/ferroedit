@@ -1,6 +1,7 @@
 //! The transforms of `getScriptTransformers`, in the compiler's order. So far: the type
 //! syntax (`transformTypeScript`) and ECMAScript modules (`transformECMAScriptModule`).
 
+mod decorators;
 mod entities;
 mod esm;
 mod jsx;
@@ -33,6 +34,8 @@ pub trait Resolver {
     /// The factory that makes the element opened here, as the parts of its name.
     fn jsx_factory(&mut self, location: NodeId) -> Vec<Vec<u16>>;
     fn jsx_fragment_factory(&mut self) -> Option<Vec<Vec<u16>>>;
+    /// The names inside a decorated class that refer to the class itself.
+    fn class_references(&mut self, class: NodeId) -> Vec<NodeId>;
     fn is_unique_local_name(&mut self, name: &[u16], container: NodeId) -> bool;
 }
 
@@ -50,6 +53,7 @@ pub struct Options {
     pub file_name: Vec<u16>,
     /// Whether the file is a CommonJS module by what it assigns.
     pub common_js: bool,
+    pub experimental_decorators: bool,
     pub always_strict: bool,
     pub preserve_const_enums: bool,
     pub isolated_modules: bool,
@@ -62,13 +66,18 @@ pub struct Transformed {
     pub tree: Tree,
     pub nodes: EmitNodes,
     pub substitutions: Substitutions,
+    /// The helper functions the file calls, in the order they are written in.
+    pub helpers: Vec<&'static str>,
 }
 
 pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options: &Options) -> Transformed {
     let mut factory = Factory::new(tree.clone());
     let mut substitutions = Substitutions::default();
     typescript::transform(&mut factory, &mut substitutions, text, resolver, options);
+    decorators::transform(&mut factory, &mut substitutions, resolver, options);
     jsx::transform(&mut factory, text, resolver, options);
     esm::transform(&mut factory, tree, options);
-    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions }
+    factory.helpers.sort_by_key(|h| h.0);
+    let helpers = factory.helpers.iter().map(|h| h.1).collect();
+    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers }
 }

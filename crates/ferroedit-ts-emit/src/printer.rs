@@ -59,6 +59,8 @@ pub struct Printer<'a> {
     detached: Vec<(i64, usize)>,
     next_list_element_pos: i64,
     /// Set by the transforms.
+    /// The helper functions written ahead of the statements.
+    pub helpers: &'a [&'static str],
     pub substitutions: Option<&'a Substitutions>,
 }
 
@@ -112,6 +114,7 @@ impl<'a> Printer<'a> {
             detached: Vec::new(),
             next_list_element_pos: -2,
             substitutions: None,
+            helpers: &[],
         }
     }
 
@@ -2052,6 +2055,12 @@ impl<'a> Printer<'a> {
         let index = statements
             .as_ref()
             .map_or(0, |l| l.nodes.iter().position(|&s| !self.is_prologue(s)).unwrap_or(l.nodes.len()));
+        for helper in self.helpers {
+            for line in helper.split('\n').filter(|l| !l.is_empty()) {
+                self.writer.write_line(false);
+                self.writer.write(&units(line));
+            }
+        }
         if self.tree.is_declaration_file {
             self.triple_slash_directives();
         }

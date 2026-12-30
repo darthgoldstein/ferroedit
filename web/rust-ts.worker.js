@@ -267,8 +267,10 @@ class RustTypeScriptWorker {
     return this._ask(fileName, undefined, (service) => parse(service.renameInfo(fileName, position)));
   }
 
-  async getEmitOutput() {
-    return { outputFiles: [], emitSkipped: true };
+  getEmitOutput(fileName) {
+    const skipped = { outputFiles: [], emitSkipped: true };
+    if (fileNameIsLib(fileName)) return Promise.resolve(skipped);
+    return this._ask(fileName, skipped, (service) => parse(service.emitOutput(fileName)) ?? skipped);
   }
 
   getCodeFixesAtPosition(fileName, start, end, errorCodes, formatOptions) {

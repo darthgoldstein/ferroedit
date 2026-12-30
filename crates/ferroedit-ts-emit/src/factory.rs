@@ -1,8 +1,8 @@
 //! The node factory of the transforms: made nodes, updated copies, and the parentheses the
 //! compiler's factory puts around them.
 
-use ferroedit_ts_syntax::hash::HashMap;
-use ferroedit_ts_syntax::ast::{NodeId, NodeList, Tree, LIST_BIT};
+use ferroedit_ts_syntax::hash::{HashMap, HashSet};
+use ferroedit_ts_syntax::ast::{flags, NodeId, NodeList, Tree, LIST_BIT};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::{slots, F};
 
@@ -29,6 +29,12 @@ pub struct Factory {
     pub generated_imports: HashMap<NodeId, NodeId>,
     /// The assignments of `enum` and namespace objects that are also exports.
     pub exported_locals: HashMap<NodeId, Vec<NodeId>>,
+    /// The hoisted `var` statements, which stay with the prologue.
+    pub custom_prologue: HashSet<NodeId>,
+    /// Functions whose temporaries carry on from the ones around them.
+    pub reuse_temporaries: HashSet<NodeId>,
+    temporaries: HashSet<NodeId>,
+    temporary_names: HashSet<Vec<u16>>,
 }
 
 /// A transform: its factory and what it does with a node.
@@ -93,12 +99,67 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
         if !self.helpers.iter().any(|h| h.1 == text) {
             self.helpers.push((priority, text));
+        }
+    }
+
+    /// A temporary whose name is given by [`Factory::name_temporaries`].
+    pub fn temporary(&mut self) -> NodeId {
+        let name = self.identifier(&[]);
+        self.temporaries.insert(name);
+        name
+    }
+
+    /// Names the temporaries `_a`, `_b`, … as they first appear in each function.
+    pub fn name_temporaries(&mut self) {
+        if !self.temporaries.is_empty() {
+            self.name_in_scope(self.tree.root, &mut 0);
+        }
+    }
+
+    fn name(&mut self, temporary: NodeId, count: &mut u32) {
+        loop {
+            let i = *count;
+            *count += 1;
+            // `_i` and `_n` are kept for loops.
+            if i == 8 || i == 13 {
+                continue;
+            }
+            let name = if i < 26 { format!("_{}", char::from(b'a' + i as u8)) } else { format!("_{}", i - 26) };
+            let name: Vec<u16> = name.encode_utf16().collect();
+            if self.tree.atoms.find(&name).is_some() {
+                // Taken in the source; names of temporaries are not interned there.
+                if !self.temporary_names.contains(&name) {
+                    continue;
+                }
+            }
+            self.temporary_names.insert(name.clone());
+            let atom = self.tree.atoms.intern(&name);
+            self.tree.node_mut(temporary).text = atom;
+            return;
+        }
+    }
+
+    fn name_in_scope(&mut self, node: NodeId, count: &mut u32) {
+        if self.temporaries.remove(&node) {
+            self.name(node, count);
+        }
+        let mut children = Vec::new();
+        self.tree.for_each_child(node, &mut |child| {
+            children.push(child);
+            false
+        });
+        for child in children {
+            if ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(child)) && !self.reuse_temporaries.contains(&child) {
+                self.name_in_scope(child, &mut 0);
+            } else {
+                self.name_in_scope(child, count);
+            }
         }
     }
 
@@ -266,6 +327,20 @@ impl Factory {
     fn placed(&mut self, kind: u16, node: NodeId, field: F, value: u32, all: &[(F, u32)]) -> u32 {
         if value == 0 {
             return 0;
+        }
+        // A link of an optional chain may follow another without parentheses.
+        if field == F::Expression
+            && matches!(kind, k::CALL_EXPRESSION | k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION)
+            && self.tree.flags(node) & flags::OPTIONAL_CHAIN != 0
+            && value & LIST_BIT == 0
+        {
+            let mut inner = value;
+            while self.tree.kind(inner) == k::PARTIALLY_EMITTED_EXPRESSION {
+                inner = self.tree.child(inner, F::Expression);
+            }
+            if self.tree.flags(inner) & flags::OPTIONAL_CHAIN != 0 {
+                return value;
+            }
         }
         let other = |wanted: F| all.iter().find(|(f, _)| *f == wanted).map_or(0, |&(_, v)| v);
         let place = match (kind, field) {

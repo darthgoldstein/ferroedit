@@ -10,7 +10,7 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
 use super::data::Node;
-use crate::options::{CompilerOptions, TARGET_ESNEXT};
+use crate::options::{CompilerOptions, TARGET_ES2015};
 use super::{Checker, LiteralValue};
 use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
 
@@ -470,8 +470,7 @@ pub struct EmitOutput {
 /// target, without declarations, source maps or legacy decorators. The rest is not ported yet.
 fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
-    options.emit_script_target() == TARGET_ESNEXT
-        && options.use_define_for_class_fields()
+    options.emit_script_target() >= TARGET_ES2015
         && (matches!(module, 1 | 5..=7 | 99 | 200))
         && !(options.experimental_decorators && options.emit_decorator_metadata)
         && !["declaration", "sourceMap", "inlineSourceMap", "outDir", "outFile", "out", "noEmit", "importHelpers", "emitBOM", "composite"]
@@ -536,6 +535,7 @@ impl Checker<'_> {
             common_js: source.bound.common_js_module_indicator != 0,
             experimental_decorators: options.experimental_decorators,
             es_module_interop: options.es_module_interop(),
+            use_define_for_class_fields: options.use_define_for_class_fields(),
         };
         let root = Node { file: file as u32, id: source.tree.root };
         let jsx_import = self.jsx_runtime_import(root).map(|runtime| {

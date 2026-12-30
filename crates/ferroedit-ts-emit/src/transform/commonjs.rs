@@ -269,6 +269,7 @@ impl CommonJs<'_> {
             .iter()
             .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
             .count();
+        let hoisted = statements[prologue..].iter().take_while(|&&s| self.f.custom_prologue.contains(&s)).count();
         out.extend_from_slice(&statements[..prologue]);
         let strict = units("use strict");
         if (self.options.always_strict || external)
@@ -280,6 +281,7 @@ impl CommonJs<'_> {
             out.push(statement);
         }
         let prologue_end = out.len();
+        out.extend_from_slice(&statements[prologue..prologue + hoisted]);
         if external && self.export_equals == 0 {
             let exports = self.identifier("exports");
             let name = self.f.string(&units("__esModule"));
@@ -300,7 +302,7 @@ impl CommonJs<'_> {
         for function in std::mem::take(&mut info.functions) {
             self.exports_of_hoisted(function, &mut out);
         }
-        for &statement in &statements[prologue..] {
+        for &statement in &statements[prologue + hoisted..] {
             self.top_level(statement, &mut out);
         }
         if self.export_equals != 0 {

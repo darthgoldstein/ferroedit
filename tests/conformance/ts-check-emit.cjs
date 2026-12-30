@@ -88,6 +88,25 @@ module.exports = () => {
     }
   }
   cases.push(one('commonjs-javascript', 'const a = require("./m");\nmodule.exports = a;\n', { module: 1, allowJs: true }, 'js'));
+  const older = {
+    'optional': 'declare const a: any, f: any;\na?.b; a?.b.c; a?.[0]; a?.(); a.b?.(); a?.b?.c?.d; f()?.x; a?.b(1, 2); delete a?.b;\nconst x = a?.b ?? f() ?? 1;\nfunction g(p: any) { return p?.q?.r ?? p.s?.(); }\nconst h = (p: any) => p?.q;\n',
+    'assignment': 'declare let a: any, o: any;\na ||= 1; a &&= 2; a ??= 3; o.p ||= 4; o.p.q ??= 5; o[a] &&= 6; o.p[a + 1] ||= 7;\n',
+    'power': 'declare let a: any, o: any;\nconst b = 2 ** a ** 2;\na **= 3; o.p **= 2; o.p.q[a] **= 2;\nfunction f() { o.p **= a; }\n',
+    'catch': 'try { } catch { }\nfunction f() { try { } catch { try { } catch { } } }\n',
+    'spread': 'declare const a: any, b: any;\nconst c = { ...a }, d = { x: 1, ...a, y: 2, ...b }, e = { ...a, ...b }, f = { g: { ...a } };\n',
+    'async': 'declare const p: Promise<number>;\nasync function f(a: number) { const x = await p; return x + await f(a); }\nconst g = async () => await p;\nconst h = async (v: number) => { await p; };\nclass C { async m() { return this.n(); } n() {} static async s() {} }\nconst o = { async m() { await 1; return (await p) + 1; } };\nasync function outer() { const inner = async () => this; function plain() { return 1; } if (await p) { await p; } }\n',
+    'fields': 'class A { a = 1; b: string; "c" = 2; 3 = 4; static d = 5; e = () => this.a; }\nclass B extends A { f = 1; constructor() { console.log(1); super(); this.f = 2; } }\nclass C extends B { g = 1; }\nclass D { h = 1; constructor(private i: number) { i++; } m() {} }\nexport class E { static j = [1]; k = 2; }\n',
+    'temps': 'declare const a: any, f: any;\nconst g = (p: any) => p.q?.r ?? f()?.s;\nfunction h() { return [a.b?.c, a.d?.e, f() ?? 2]; }\nconst i = async () => await a.b?.c ?? (await f())?.x;\nasync function j() { try { await a; } catch { return a.x?.y; } finally { f()?.(); } }\nconst k = a.b!?.c.d(); const l = (a?.b).c; const m = a?.b!.c;\nclass N { o = a.p?.q; r() { return this.o?.s?.(); } }\nfor (const x of a ?? []) { x?.y; }\n',
+    'async-more': 'declare const a: any;\n// lead\nexport async function f() { // open\n  // inside\n  return await a; // tail\n}\nexport default async function () {}\nexport const g = async function named(x: number): Promise<number> { return x; };\nclass C { static m = async () => 1; async [a]() {} get x() { return async () => { await 1; }; } }\nif (a) { (async () => { for (const x of a) { await x; } })(); }\n',
+    'plain': 'declare const a: any;\nconst { b, c } = a; for (const d of a) {} const e = `t${a}`; class F { m() {} } export default F;\nlet n = 1_000_000;\n',
+  };
+  for (const [name, source] of Object.entries(older)) {
+    for (const target of [2, 4, 7, 8, 9]) {
+      cases.push(one(`older-${name}-${target}`, source, { target }));
+    }
+    cases.push(one(`older-${name}-define`, source, { useDefineForClassFields: false }));
+    cases.push(one(`older-${name}-commonjs`, source, { target: 3, module: 1 }));
+  }
   cases.push({ name: 'commonjs-jsx', files: [['file:///main.tsx', 'import React from "react";\nexport const a = <div />, b = <></>;\n'], ['file:///react.d.ts', 'declare module "react" { const React: any; export default React; }\ndeclare namespace JSX { interface IntrinsicElements { div: any } }\n']], options: { module: 1, jsx: 2 } });
   cases.push(one('commonjs-jsx-automatic', 'export const a = <div><span /></div>;\n', { module: 1, jsx: 4 }, 'tsx'));
   cases.push(one('tsx', 'const a: number = 1;\nexport const b = <div id={a as any}>x</div>;\n', { jsx: 1 }, 'tsx'));

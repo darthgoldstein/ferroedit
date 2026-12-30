@@ -126,7 +126,10 @@ claimed for the pinned corpus in this environment, not for every host.
 
 ## 5. Divergence register
 
-Current entries: **none open**. An open entry is a failing conformance case.
+Current entries: **none open in this register**. An open entry is a failing conformance case.
+That does not mean no divergence is known: the entries of milestones 3 and 5 to 9 (section 7) record
+known gaps and approximations in prose that were never entered here and have no failing case (found
+2026-12-30). Some have since been closed without the note being updated. Milestone 14 goes through them.
 
 | ID | Area | Divergence | Status |
 |---|---|---|---|
@@ -1616,6 +1619,31 @@ divergences.
     - Gates, per feature: its conformance suites against Monaco 0.58.0 still pass, no divergence is added,
       and the benchmarks (`tests/bench`) are run before and after.
     - Its order against milestones 11 and 12 is the owner's decision.
+14. **Recorded gaps.** Make the divergence register true (section 5). Not started.
+    - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
+      notes) and check each item against the current build and Monaco 0.58.0.
+    - Remove what is closed. For each item still open, add a failing conformance case and a register
+      entry, then close it. An item that cannot or should not match goes to the owner as a decision.
+    - Gates: no divergence is recorded only in prose, and the register has no open entry.
+15. **Diff editor view in Rust.** `web/diff.js` (about 3,500 lines, about 90 `createElement` calls)
+    builds the diff editor's DOM in JavaScript, against the milestone 6 ruling that the view is Rust.
+    Not started.
+    - Rust gets the view (side by side and inline, decorations, alignment and deleted-code zones,
+      overview ruler, accessible viewer, multi-file editor) and its state. JavaScript keeps the Monaco
+      API and events.
+    - Gates: the diff editor's conformance cases still pass, no divergence is added, and benchmarks are
+      run before and after.
+16. **Monaco's own JavaScript on the page.** Outside the workers, the page still loads about 26,000
+    lines of Monaco's code from `web/pinned` (87 files by static import, mostly `vs/base`): the
+    markdown renderer (`base/browser/markdownRenderer.js`) with what it imports, and the diff result
+    classes (`linesDiffComputer.js`, `rangeMapping.js`, `lineRange.js`, `range.js`). Milestone 8
+    vendored them, although milestone 0 records the owner's decision that `base` and `platform` are
+    ported to Rust with no runtime dependency on Monaco's JavaScript. Not started.
+    - Port them to Rust. `marked`, `dompurify` and `@vscode/diff` stay pinned (section 3).
+    - Monaco's editor worker (also its own code) is not listed in section 3: whether it stays pinned
+      is the owner's decision.
+    - Gates: the markdown and diff conformance cases are identical, and the main thread loads nothing
+      from `web/pinned` but third-party packages, language definitions and assets.
 
 ## 8. Timeline
 

@@ -334,9 +334,12 @@ impl<'p> Checker<'p> {
         while from > 0 && matches!(fixes.text[from - 1], 9 | 11 | 12 | 32) {
             from -= 1;
         }
+        // The indentation of the position, as `getFormattedTextOfNode` asks for it: not that of
+        // the line, which may be written otherwise.
         let columns = {
             let mut cst = ferroedit_ts_services::cst::Cst::new(&mut fixes.tree, fixes.text);
-            ferroedit_ts_services::formatting::node_indentation(&mut cst, target.id, &fixes.options)
+            let line_start = from == 0 || matches!(fixes.text[from - 1], 10 | 13 | 0x2028 | 0x2029);
+            ferroedit_ts_services::formatting::indentation_at(&mut cst, start, line_start && from == start, &fixes.options)
         };
         let inner = indentation_text(columns, &fixes.options);
         let indentation = fixes.text[from..start].to_vec();

@@ -155,10 +155,16 @@ fn actual_for_list_item(cst: &mut Cst, node: NodeId, options: &Settings, list_in
 pub fn indentation_at(cst: &mut Cst, position: usize, assume_new_line_before_close_brace: bool, options: &Settings) -> i64 {
     let Some(preceding) = cst.preceding_token(position, None, true) else { return base_indentation(options) };
     let parent = cst.parent(preceding);
+    // `getActualIndentationForListItemBeforeComma`: as the item before the comma.
     if cst.kind(preceding) == k::COMMA_TOKEN && cst.kind(parent) != k::BINARY_EXPRESSION {
-        let actual = actual_for_list_item(cst, preceding, options, false);
-        if actual != -1 {
-            return actual;
+        if let Some(list) = containing_list(cst, preceding) {
+            let comma = cst.start(preceding);
+            if let Some(index) = list.nodes.iter().rposition(|&n| cst.start(n) < comma) {
+                let actual = derive_from_list(cst, &list.nodes, index, options);
+                if actual != -1 {
+                    return actual;
+                }
+            }
         }
     }
     // Right before the first item of a list.

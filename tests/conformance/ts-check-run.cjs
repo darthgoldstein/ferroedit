@@ -502,6 +502,7 @@ async function main() {
   for (const [name, source] of Object.entries(LIBS)) fs.writeFileSync(path.join(libDir, name), source);
 
   let failed = 0;
+  const failures = [];
   try {
     for (const [name, feature] of Object.entries(FEATURES)) {
       if (ONLY ? ONLY !== name : feature.onDemand) continue;
@@ -563,10 +564,13 @@ async function main() {
       console.log(`${name}: ${run.length - bad.length}/${run.length} match${skipped ? `, ${skipped} skipped` : ''}`);
       if (name === 'codefixes' && unported.size) console.log(`fixes not ported, and how often offered: ${[...unported].sort((a, b) => b[1] - a[1]).map(([f, n]) => `${f} ${n}`).join(', ')}`);
       failed += bad.length;
+      if (bad.length) failures.push(`${name} ${bad.length}: ${bad.slice(0, 5).map(([c]) => c.name).join(', ')}${bad.length > 5 ? ', ...' : ''}`);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+  // Last, where the end of a long log still shows it.
+  if (failed) console.log(`mismatched: ${failures.join('; ')}`);
   process.exit(failed ? 1 : 0);
 }
 

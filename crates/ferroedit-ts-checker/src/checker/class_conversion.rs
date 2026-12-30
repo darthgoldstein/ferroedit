@@ -357,8 +357,7 @@ impl<'p> Checker<'p> {
                 module_detection: ferroedit_ts_syntax::parser::ModuleDetection::Auto { react_jsx: false },
             },
         );
-        let mut edits = ferroedit_ts_services::formatting::format_document(&mut tree, source, &settings);
-        edits.sort_by_key(|e| e.start);
+        let edits = ferroedit_ts_services::formatting::format_document(&mut tree, source, &settings);
         let mut formatted = source.to_vec();
         for edit in edits.iter().rev() {
             if edit.start + edit.length <= formatted.len() {

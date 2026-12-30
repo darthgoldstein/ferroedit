@@ -69,6 +69,20 @@ fn indentation(line: &[u16]) -> usize {
     line.iter().take_while(|&&c| matches!(c, 9 | 32)).fold(0, |n, &c| if c == 9 { n + 4 - n % 4 } else { n + 1 })
 }
 
+/// A node whose block is a function's body.
+fn is_function(kind: u16) -> bool {
+    matches!(
+        kind,
+        k::FUNCTION_DECLARATION
+            | k::FUNCTION_EXPRESSION
+            | k::ARROW_FUNCTION
+            | k::METHOD_DECLARATION
+            | k::CONSTRUCTOR
+            | k::GET_ACCESSOR
+            | k::SET_ACCESSOR
+    )
+}
+
 /// Statements and members that the printer ends with `;`.
 fn takes_semicolon(kind: u16, parent: u16) -> bool {
     match kind {
@@ -432,6 +446,9 @@ impl<'a> Printer<'a> {
 
         let multi_line = matches!(kind, k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION)
             && self.tree.node(id).bits & crate::ast::bits::MULTI_LINE != 0;
+        // `preserveSourceNewlines` puts no space inside a block's braces or between its
+        // statements on one line, except in a function's body that is all on one line.
+        let against = matches!(kind, k::BLOCK | k::MODULE_BLOCK) && !children.is_empty() && !(is_function(parent) && self.lines(start, end) == 0);
         let mut cursor = start;
         let mut previous: Option<(NodeId, Option<(F, u32)>)> = None;
         for &(child, list) in &children {
@@ -494,6 +511,7 @@ impl<'a> Printer<'a> {
             if written >= child_start || !same_list {
                 self.breaks = self.breaks.max(before_child);
             }
+            self.tight |= against && list.is_some_and(|(field, _)| field == F::Statements);
             self.node(child);
             cursor = tree.node(child).end as usize;
             previous = Some((child, list));
@@ -525,6 +543,7 @@ impl<'a> Printer<'a> {
             }
         }
         self.closing = !self.replacements.is_empty();
+        self.tight |= against;
         self.gap(cursor, end, kind, drop_commas, hint);
         self.closing = false;
         if takes_semicolon(kind, self.tree.kind(self.tree.node(id).parent)) {

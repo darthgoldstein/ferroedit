@@ -38,7 +38,8 @@ function runSuite({ name, args, part }) {
       console.log(`${code ? 'FAIL' : 'ok'} ${name}${part === '0/1' ? '' : ` ${part}`} (${seconds} s): ${summary}`);
       if (code) {
         failed++;
-        console.log(lines.slice(0, 40).join('\n'));
+        // Both ends of a long log: some suites report as they go, some at the end.
+        console.log((lines.length > 80 ? [...lines.slice(0, 40), '...', ...lines.slice(-40)] : lines).join('\n'));
       }
       resolve();
     });

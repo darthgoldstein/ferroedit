@@ -974,8 +974,10 @@ impl<'p> Checker<'p> {
         );
         let (from, to) = (pos as usize, pos as usize + text.len());
         let mut out = text.to_vec();
-        let mut edits = format_selection(&mut tree, &new, from, to, options);
-        edits.sort_by_key(|e| e.start);
+        // `applyChanges`: last reported first, each on the text as the ones before left it. The
+        // formatter does not report in the order of positions (a removed semicolon comes after
+        // the space that follows it), and TypeScript's result shows that.
+        let edits = format_selection(&mut tree, &new, from, to, options);
         for edit in edits.iter().rev() {
             // What is added at either end lies outside the node.
             let outside = edit.length == 0 && (edit.start == from || edit.start == to);

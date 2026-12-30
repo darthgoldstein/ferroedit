@@ -1600,6 +1600,22 @@ divergences.
     - Gates: the packed tarball installs into an empty project, and an editor renders there. Publishing
       itself waits for the owner's go-ahead. Whether this milestone waits for milestone 11 is the owner's
       decision.
+13. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
+    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). Not started.
+    - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
+      of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
+      imported WebAssembly functions), but JavaScript holds the features' state, orders their
+      asynchronous work, does position arithmetic and builds some widgets itself (menus, the banner,
+      peek and zone widgets). No ruling keeps that logic in JavaScript.
+    - Rust gets: each feature's state, its ordering, cancellation and stale-result rules, its range and
+      position arithmetic, and the widgets JavaScript builds now (into the Rust view).
+    - JavaScript keeps only: the Monaco API, calls to provider callbacks, and firing events.
+    - Order: one feature at a time (suggest, inline completions, hover, code actions, go to and peek,
+      parameter and inlay hints, rename and linked editing, find, folding, formatting, code lens, links
+      and colors, then input and rendering).
+    - Gates, per feature: its conformance suites against Monaco 0.58.0 still pass, no divergence is added,
+      and the benchmarks (`tests/bench`) are run before and after.
+    - Its order against milestones 11 and 12 is the owner's decision.
 
 ## 8. Timeline
 

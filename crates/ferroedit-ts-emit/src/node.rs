@@ -114,6 +114,8 @@ pub struct EmitNode {
     pub single_quote: bool,
     /// Block comments written after the node (`addSyntheticTrailingComment`).
     pub trailing_comments: Vec<Vec<u16>>,
+    /// The range of the type annotation that stood after the node (`setTypeNode`).
+    pub type_range: Option<(u32, u32)>,
 }
 
 pub type EmitNodes = HashMap<NodeId, EmitNode>;

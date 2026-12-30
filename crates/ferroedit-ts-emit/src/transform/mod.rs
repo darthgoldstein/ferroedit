@@ -1,7 +1,9 @@
 //! The transforms of `getScriptTransformers`, in the compiler's order. So far: the type
 //! syntax (`transformTypeScript`) and ECMAScript modules (`transformECMAScriptModule`).
 
+mod entities;
 mod esm;
+mod jsx;
 mod typescript;
 
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
@@ -28,6 +30,9 @@ pub trait Resolver {
     /// The namespace or enum whose export a name refers to from within it, or 0.
     fn referenced_export_container(&mut self, name: NodeId) -> NodeId;
     /// Whether nothing within `container` declares `name` again.
+    /// The factory that makes the element opened here, as the parts of its name.
+    fn jsx_factory(&mut self, location: NodeId) -> Vec<Vec<u16>>;
+    fn jsx_fragment_factory(&mut self) -> Option<Vec<Vec<u16>>>;
     fn is_unique_local_name(&mut self, name: &[u16], container: NodeId) -> bool;
 }
 
@@ -35,6 +40,16 @@ pub trait Resolver {
 pub struct Options {
     pub target: u32,
     pub module: u32,
+    /// Whether `module` was set, rather than computed from the target.
+    pub module_set: bool,
+    pub jsx: u32,
+    /// The module of the automatic runtime, where the file is made with it.
+    pub jsx_import: Option<Vec<u16>>,
+    /// The name `React` is reached by.
+    pub react_namespace: Vec<u16>,
+    pub file_name: Vec<u16>,
+    /// Whether the file is a CommonJS module by what it assigns.
+    pub common_js: bool,
     pub always_strict: bool,
     pub preserve_const_enums: bool,
     pub isolated_modules: bool,
@@ -53,6 +68,7 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     let mut factory = Factory::new(tree.clone());
     let mut substitutions = Substitutions::default();
     typescript::transform(&mut factory, &mut substitutions, text, resolver, options);
+    jsx::transform(&mut factory, text, resolver, options);
     esm::transform(&mut factory, tree, options);
     Transformed { tree: factory.tree, nodes: factory.nodes, substitutions }
 }

@@ -22,6 +22,8 @@ struct TypeScript<'a> {
     /// The nearest file or block, and the first `enum` or namespace of each name in it.
     scope: NodeId,
     declared: HashMap<Vec<u16>, NodeId>,
+    /// The names given so far to the objects of enums and namespaces.
+    names: HashMap<NodeId, Vec<u16>>,
     /// Whether a name may refer to a member of an enclosing enum or namespace.
     inside: u32,
 }
@@ -41,6 +43,7 @@ pub fn transform(f: &mut Factory, substitutions: &mut Substitutions, text: &[u16
         container_name: Vec::new(),
         scope: root,
         declared: HashMap::default(),
+        names: HashMap::default(),
         inside: 0,
     };
     let new = visit_each_child(&mut t, root);
@@ -171,7 +174,7 @@ impl TypeScript<'_> {
             k::TYPE_ALIAS_DECLARATION | k::INTERFACE_DECLARATION => Visited::One(self.not_emitted(n)),
             k::NAMESPACE_EXPORT_DECLARATION => Visited::Removed,
             k::CLASS_DECLARATION => self.class_declaration(n),
-            k::CLASS_EXPRESSION => Visited::One(self.without(n, &[F::TypeParameters])),
+            k::CLASS_EXPRESSION => Visited::One(self.class_like(n)),
             k::HERITAGE_CLAUSE => {
                 if self.f.tree.node(n).aux as u16 == k::IMPLEMENTS_KEYWORD {
                     Visited::Removed
@@ -208,11 +211,12 @@ impl TypeScript<'_> {
                 }
             }
             k::FUNCTION_DECLARATION => {
+                self.record_declared(n);
                 if self.child(n, F::Body) == 0 {
                     return Visited::One(self.not_emitted(n));
                 }
                 let new = self.without(n, &[F::TypeParameters, F::Type]);
-                if self.namespace != 0 && self.has_modifier(n, k::EXPORT_KEYWORD) {
+                if self.is_namespace_export(n) {
                     let assignment = self.export_member_assignment(n);
                     return Visited::Many(vec![new, assignment]);
                 }
@@ -238,7 +242,16 @@ impl TypeScript<'_> {
             }
             k::ENUM_DECLARATION => self.enum_declaration(n),
             k::VARIABLE_STATEMENT => self.variable_statement(n),
-            k::VARIABLE_DECLARATION => Visited::One(self.without(n, &[F::ExclamationToken, F::Type])),
+            k::VARIABLE_DECLARATION => {
+                let type_node = self.child(n, F::Type);
+                let new = self.without(n, &[F::ExclamationToken, F::Type]);
+                if type_node != 0 {
+                    let range = (self.f.tree.node(type_node).pos, self.f.tree.node(type_node).end);
+                    let name = self.child(new, F::Name);
+                    self.f.info(name).type_range = Some(range);
+                }
+                Visited::One(new)
+            }
             k::MODULE_DECLARATION => self.module_declaration(n),
             k::IMPORT_EQUALS_DECLARATION => self.import_equals(n),
             k::IMPORT_DECLARATION => {
@@ -320,7 +333,7 @@ impl TypeScript<'_> {
             return Visited::Removed;
         }
         // Only decorators stay of the modifiers.
-        let new = self.without(n, &[F::Modifiers, F::QuestionToken, F::Type]);
+        let new = self.without(n, &[F::QuestionToken, F::Type]);
         if new != n {
             // The range begins past the modifiers.
             let last = self.elements(n, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
@@ -342,36 +355,52 @@ impl TypeScript<'_> {
         self.elements(constructor, F::Parameters).into_iter().filter(|&p| self.is_parameter_property(p)).collect()
     }
 
-    fn class_declaration(&mut self, n: NodeId) -> Visited {
+    fn record_declared(&mut self, n: NodeId) {
         let name = self.child(n, F::Name);
-        if self.scope != 0 && name != 0 {
+        if name != 0 {
             let text = self.text_of(name);
             self.declared.entry(text).or_insert(n);
         }
-        let exported = self.namespace != 0 && self.has_modifier(n, k::EXPORT_KEYWORD);
-        let mut new = self.without(n, &[F::TypeParameters]);
-        // Parameter properties are declared as properties before the members.
-        let constructor = self.elements(n, F::Members).into_iter().find(|&m| self.kind(m) == k::CONSTRUCTOR && self.child(m, F::Body) != 0);
-        if let Some(constructor) = constructor {
-            let mut declarations = Vec::new();
-            for parameter in self.parameter_properties(constructor) {
-                let name = self.child(parameter, F::Name);
-                let property = self.f.make(k::PROPERTY_DECLARATION, &[(F::Name, name)]);
-                self.f.set_original(property, parameter);
-                declarations.push(property);
-            }
-            if !declarations.is_empty() {
-                let list = self.f.tree.list(n, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
-                declarations.extend(self.elements(new, F::Members));
-                let members = self.f.list_at(declarations, list.0, list.1);
-                new = self.f.update(new, &[(F::Members, members)]);
-            }
-        }
-        if exported {
+    }
+
+    /// Whether a declaration is a member of the namespace being written. The inner names of
+    /// `namespace A.B` are.
+    fn is_namespace_export(&self, n: NodeId) -> bool {
+        self.namespace != 0
+            && (self.has_modifier(n, k::EXPORT_KEYWORD)
+                || self.kind(n) == k::MODULE_DECLARATION && self.kind(self.f.tree.node(n).parent) == k::MODULE_DECLARATION)
+    }
+
+    fn class_declaration(&mut self, n: NodeId) -> Visited {
+        self.record_declared(n);
+        let new = self.class_like(n);
+        if self.is_namespace_export(n) {
             let assignment = self.export_member_assignment(n);
             return Visited::Many(vec![new, assignment]);
         }
         Visited::One(new)
+    }
+
+    /// A class without its type parameters, with its parameter properties declared before the
+    /// members.
+    fn class_like(&mut self, n: NodeId) -> NodeId {
+        let new = self.without(n, &[F::TypeParameters]);
+        let constructor = self.elements(n, F::Members).into_iter().find(|&m| self.kind(m) == k::CONSTRUCTOR && self.child(m, F::Body) != 0);
+        let Some(constructor) = constructor else { return new };
+        let mut declarations = Vec::new();
+        for parameter in self.parameter_properties(constructor) {
+            let name = self.child(parameter, F::Name);
+            let property = self.f.make(k::PROPERTY_DECLARATION, &[(F::Name, name)]);
+            self.f.set_original(property, parameter);
+            declarations.push(property);
+        }
+        if declarations.is_empty() {
+            return new;
+        }
+        let list = self.f.tree.list(n, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
+        declarations.extend(self.elements(new, F::Members));
+        let members = self.f.list_at(declarations, list.0, list.1);
+        self.f.update(new, &[(F::Members, members)])
     }
 
     /// `N.x = x;` after an exported declaration of a namespace.
@@ -532,6 +561,15 @@ impl TypeScript<'_> {
 
     /// The name the function of an `enum` or namespace gives its object.
     fn generated_name(&mut self, declaration: NodeId) -> Vec<u16> {
+        if let Some(name) = self.names.get(&declaration) {
+            return name.clone();
+        }
+        let name = self.new_name(declaration);
+        self.names.insert(declaration, name.clone());
+        name
+    }
+
+    fn new_name(&mut self, declaration: NodeId) -> Vec<u16> {
         let name = self.child(declaration, F::Name);
         let text = self.text_of(name);
         if self.resolver.is_unique_local_name(&text, declaration) {
@@ -581,7 +619,7 @@ impl TypeScript<'_> {
     fn immediately_invoked(&mut self, n: NodeId, parameter: &[u16], body: NodeId, added: bool, statements: &mut Vec<NodeId>) {
         let name = self.child(n, F::Name);
         let text = self.text_of(name);
-        let exported = self.namespace != 0 && self.has_modifier(n, k::EXPORT_KEYWORD);
+        let exported = self.is_namespace_export(n);
         let export_name = |t: &mut Self| {
             if exported {
                 let container = t.container_name.clone();

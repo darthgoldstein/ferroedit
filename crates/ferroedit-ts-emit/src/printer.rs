@@ -381,6 +381,14 @@ impl<'a> Printer<'a> {
             }
         }
         self.trailing_comments_of_node(n, flags, range, saved);
+        if let Some(type_range) = self.type_range(n) {
+            self.trailing_comments_of_node(n, flags, type_range, saved);
+        }
+    }
+
+    fn type_range(&self, n: NodeId) -> Option<(i64, i64)> {
+        let (pos, end) = self.info(n)?.type_range?;
+        Some((i64::from(pos), i64::from(end)))
     }
 
     fn node(&mut self, hint: Hint, n: NodeId) {
@@ -812,7 +820,7 @@ impl<'a> Printer<'a> {
                 self.emit(name);
                 self.emit(self.child(n, F::ExclamationToken));
                 self.type_annotation(t);
-                let after = if t != 0 { self.end(t) } else { self.end(name) };
+                let after = if t != 0 { self.end(t) } else { self.type_range(name).map_or_else(|| self.end(name), |r| r.1) };
                 self.initializer(self.child(n, F::Initializer), after, n);
             }
             k::VARIABLE_DECLARATION_LIST => {

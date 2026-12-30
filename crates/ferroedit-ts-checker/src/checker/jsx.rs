@@ -68,7 +68,7 @@ impl<'p> Checker<'p> {
         vec![namespace, utf16("createElement")]
     }
 
-    fn jsx_fragment_factory(&self, location: Node) -> Option<Entity> {
+    pub(crate) fn jsx_fragment_factory(&self, location: Node) -> Option<Entity> {
         if let Some(factory) = self.jsx_pragma(location, "jsxfrag") {
             return parse_entity(&factory);
         }
@@ -76,7 +76,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `getJsxFactoryEntity`.
-    fn jsx_factory_entity(&self, location: Node) -> Entity {
+    pub(crate) fn jsx_factory_entity(&self, location: Node) -> Entity {
         if !self.is_jsx_opening_fragment(location) {
             if let Some(entity) = self.jsx_pragma(location, "jsx").and_then(|p| parse_entity(&p)) {
                 return entity;
@@ -106,7 +106,7 @@ impl<'p> Checker<'p> {
     }
 
     /// The module of the automatic runtime that a file's JSX is made with.
-    fn jsx_runtime_import(&self, location: Node) -> Option<Vec<u16>> {
+    pub(crate) fn jsx_runtime_import(&self, location: Node) -> Option<Vec<u16>> {
         let options = &self.program.options;
         let source = self.jsx_pragma(location, "jsximportsource");
         let runtime = self.jsx_pragma(location, "jsxruntime");

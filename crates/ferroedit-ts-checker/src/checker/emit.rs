@@ -3,7 +3,11 @@
 
 use ferroedit_ts_emit::transform::{transform, Constant, Options, Resolver};
 use ferroedit_ts_emit::{Printer, PrinterOptions};
+use ferroedit_ts_syntax::ast::flags as node_flags;
+use ferroedit_ts_syntax::hash::HashSet;
+use ferroedit_ts_syntax::utilities as u;
 use ferroedit_ts_syntax::kind as k;
+use ferroedit_ts_syntax::schema::F;
 
 use super::data::Node;
 use super::{Checker, LiteralValue};
@@ -12,11 +16,198 @@ use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
 struct FileResolver<'c, 'p> {
     checker: &'c mut Checker<'p>,
     file: u32,
+    /// The aliases that something in the file uses as a value.
+    referenced: HashSet<u32>,
 }
 
 impl FileResolver<'_, '_> {
     fn at(&self, id: u32) -> Node {
         Node { file: self.file, id }
+    }
+
+    /// `markLinkedReferences` over a node and what is in it.
+    fn mark_references(&mut self, node: Node) {
+        let c = &mut *self.checker;
+        let kind = c.kind(node);
+        match kind {
+            k::IMPORT_DECLARATION | k::INTERFACE_DECLARATION | k::TYPE_ALIAS_DECLARATION => return,
+            k::IMPORT_EQUALS_DECLARATION if c.modifier_flags(node) & mf::EXPORT == 0 => return,
+            k::HERITAGE_CLAUSE if c.tree(node).node(node.id).aux as u16 == k::IMPLEMENTS_KEYWORD => return,
+            _ => {}
+        }
+        if (k::TYPE_PREDICATE..=k::IMPORT_TYPE).contains(&kind) && kind != k::EXPRESSION_WITH_TYPE_ARGUMENTS && kind != k::TYPE_QUERY {
+            return;
+        }
+        if c.node_flags(node) & node_flags::AMBIENT == 0 {
+            match kind {
+                k::IDENTIFIER => self.mark_identifier(node),
+                k::PROPERTY_ACCESS_EXPRESSION | k::QUALIFIED_NAME => self.mark_property(node),
+                k::EXPORT_ASSIGNMENT => self.mark_export_assignment(node),
+                k::JSX_OPENING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT | k::JSX_OPENING_FRAGMENT => self.mark_jsx(node),
+                k::EXPORT_SPECIFIER => self.mark_export_specifier(node),
+                k::IMPORT_EQUALS_DECLARATION => self.mark_export(node),
+                _ => {}
+            }
+        }
+        let mut children = Vec::new();
+        self.checker.tree(node).for_each_child(node.id, &mut |child| {
+            children.push(Node { file: node.file, id: child });
+            false
+        });
+        for child in children {
+            self.mark_references(child);
+        }
+    }
+
+    /// The classic runtime uses the name its factory is reached by.
+    fn mark_jsx(&mut self, node: Node) {
+        if self.checker.jsx_runtime_import(node).is_some() {
+            return;
+        }
+        let namespace = self.checker.jsx_namespace_name(node);
+        let Some(name) = self.checker.atoms.find(&namespace) else { return };
+        let symbol = self.checker.resolve_name(node, name, sf::VALUE, None, true, false);
+        if symbol != 0 && self.checker.symbol(symbol).flags & sf::ALIAS != 0 && self.checker.get_type_only_alias_declaration(symbol, !0).is_none() {
+            self.mark_alias_symbol(symbol);
+        }
+    }
+
+    fn mark_identifier(&mut self, node: Node) {
+        let c = &mut *self.checker;
+        let parent = c.parent(node);
+        let value = u::is_expression_node(c.tree(node), node.id)
+            || c.kind(parent) == k::SHORTHAND_PROPERTY_ASSIGNMENT && c.name(parent) == node;
+        if !value || c.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION && c.expression(parent) == node {
+            return;
+        }
+        let symbol = c.get_resolved_symbol(node);
+        if symbol != c.unknown_symbol {
+            self.mark_alias(symbol, node);
+        }
+    }
+
+    fn mark_property(&mut self, node: Node) {
+        let c = &mut *self.checker;
+        let mut top = node;
+        while matches!(c.kind(top), k::PROPERTY_ACCESS_EXPRESSION | k::QUALIFIED_NAME) {
+            if c.is_in_type_query(top) {
+                return;
+            }
+            top = c.parent(top);
+        }
+        let left = Node { file: node.file, id: c.tree(node).child(node.id, if c.kind(node) == k::QUALIFIED_NAME { F::Left } else { F::Expression }) };
+        if c.kind(left) != k::IDENTIFIER {
+            return;
+        }
+        let parent = c.get_resolved_symbol(left);
+        if parent == c.unknown_symbol {
+            return;
+        }
+        // A member of a `const` enum is written as its value, and needs no import.
+        let property = c.get_symbol_at_location(node);
+        if !self.preserves_const_enums() && property != 0 && self.is_const_enum_only(property) {
+            return;
+        }
+        if !self.preserves_const_enums() && property != 0 && self.checker.symbol(property).flags & sf::ENUM_MEMBER != 0 {
+            let member = self.checker.symbol(property).value_declaration;
+            if member.is_some() && self.checker.has_modifier(self.checker.parent(member), mf::CONST) {
+                return;
+            }
+        }
+        self.mark_alias(parent, left);
+    }
+
+    fn mark_export_assignment(&mut self, node: Node) {
+        let c = &mut *self.checker;
+        let expression = c.expression(node);
+        if c.kind(expression) != k::IDENTIFIER {
+            return;
+        }
+        let symbol = c.resolve_entity_name(expression, !0, true, true, node);
+        let symbol = c.get_export_symbol_of_value_symbol_if_exported(symbol);
+        if symbol != 0 {
+            self.mark_alias(symbol, expression);
+        }
+    }
+
+    fn mark_export_specifier(&mut self, node: Node) {
+        let c = &mut *self.checker;
+        let declaration = c.parent(c.parent(node));
+        if c.tree(declaration).child(declaration.id, F::ModuleSpecifier) != 0 || c.is_type_only_import_or_export_declaration(node) {
+            return;
+        }
+        let property = c.tree(node).child(node.id, F::PropertyName);
+        let exported = if property != 0 { Node { file: node.file, id: property } } else { c.name(node) };
+        if c.kind(exported) == k::STRING_LITERAL {
+            return;
+        }
+        let name = c.text(exported);
+        let symbol = c.resolve_name(exported, name, sf::VALUE | sf::TYPE | sf::NAMESPACE | sf::ALIAS, None, true, false);
+        let target = if symbol != 0 && c.symbol(symbol).flags & sf::ALIAS != 0 { c.resolve_alias(symbol) } else { symbol };
+        if target == 0 || c.get_symbol_flags(target) & sf::VALUE != 0 {
+            self.mark_export(node);
+            self.mark_identifier(exported);
+            if symbol != 0 {
+                self.mark_alias(symbol, exported);
+            }
+        }
+    }
+
+    /// `markExportAsReferenced`
+    fn mark_export(&mut self, node: Node) {
+        let symbol = self.checker.get_symbol_of_declaration(node);
+        if symbol == 0 || self.checker.symbol(symbol).flags & sf::ALIAS == 0 {
+            return;
+        }
+        let target = self.checker.resolve_alias(symbol);
+        if target == self.checker.unknown_symbol
+            || self.checker.get_symbol_flags_excluding(symbol, true, false) & sf::VALUE != 0
+                && (self.preserves_const_enums() || !self.is_const_enum_only(target))
+        {
+            self.mark_alias_symbol(symbol);
+        }
+    }
+
+    /// `markAliasReferenced`
+    fn mark_alias(&mut self, symbol: u32, location: Node) {
+        let c = &mut *self.checker;
+        let flags = c.symbol(symbol).flags;
+        let alias = flags & (sf::ALIAS | sf::VALUE) == sf::ALIAS || flags & sf::ALIAS != 0 && flags & sf::ASSIGNMENT != 0;
+        if !alias || c.is_in_type_query(location) {
+            return;
+        }
+        let target = c.resolve_alias(symbol);
+        if c.get_symbol_flags_excluding(symbol, true, false) & (sf::VALUE | sf::EXPORT_VALUE) != 0 {
+            let exported = c.get_export_symbol_of_value_symbol_if_exported(target);
+            if self.preserves_const_enums() || !self.is_const_enum_only(exported) {
+                self.mark_alias_symbol(symbol);
+            }
+        }
+    }
+
+    fn mark_alias_symbol(&mut self, symbol: u32) {
+        if !self.referenced.insert(symbol) {
+            return;
+        }
+        let c = &mut *self.checker;
+        let node = c.get_declaration_of_alias_symbol(symbol);
+        if node.is_none() || c.kind(node) != k::IMPORT_EQUALS_DECLARATION {
+            return;
+        }
+        let mut name = Node { file: node.file, id: c.tree(node).child(node.id, F::ModuleReference) };
+        if c.kind(name) == k::EXTERNAL_MODULE_REFERENCE {
+            return;
+        }
+        let target = c.resolve_alias(symbol);
+        if c.get_symbol_flags(target) & sf::VALUE != 0 {
+            while c.kind(name) == k::QUALIFIED_NAME {
+                name = Node { file: name.file, id: c.tree(name).child(name.id, F::Left) };
+            }
+            let first = c.get_resolved_symbol(name);
+            if first != c.unknown_symbol {
+                self.mark_alias(first, name);
+            }
+        }
     }
 
     /// Whether an alias stands for something that is there when the program runs.
@@ -62,11 +253,14 @@ impl Resolver for FileResolver<'_, '_> {
         if symbol == 0 {
             return false;
         }
-        let links = self.checker.links(symbol);
-        let referenced = links.is_referenced || links.referenced & sf::VALUE != 0;
-        // A name used only where a type is meant was not referenced as a value.
-        let exported = self.checker.modifier_flags(node) & mf::EXPORT != 0;
-        (referenced || exported) && self.alias_is_value(symbol, true)
+        if self.referenced.contains(&symbol) {
+            return true;
+        }
+        let target = self.checker.links(symbol).alias_target;
+        target != 0
+            && self.checker.modifier_flags(node) & mf::EXPORT != 0
+            && self.checker.get_symbol_flags(target) & sf::VALUE != 0
+            && (self.preserves_const_enums() || !self.is_const_enum_only(target))
     }
 
     fn is_value_alias_declaration(&mut self, node: u32) -> bool {
@@ -114,7 +308,8 @@ impl Resolver for FileResolver<'_, '_> {
 
     fn constant_value(&mut self, access: u32) -> Option<Constant> {
         let node = self.at(access);
-        let symbol = self.checker.get_symbol_at_location(node);
+        let resolved = self.checker.node_links(node).resolved_symbol;
+        let symbol = resolved.filter(|&s| s != 0).unwrap_or_else(|| self.checker.get_symbol_at_location(node));
         if symbol == 0 || self.checker.symbol(symbol).flags & sf::ENUM_MEMBER == 0 {
             return None;
         }
@@ -160,6 +355,16 @@ impl Resolver for FileResolver<'_, '_> {
             n = self.checker.parent(n);
         }
         0
+    }
+
+    fn jsx_factory(&mut self, location: u32) -> Vec<Vec<u16>> {
+        let location = self.at(location);
+        self.checker.jsx_factory_entity(location)
+    }
+
+    fn jsx_fragment_factory(&mut self) -> Option<Vec<Vec<u16>>> {
+        let root = self.at(self.checker.program.files[self.file as usize].tree.root);
+        self.checker.jsx_fragment_factory(root)
     }
 
     fn is_unique_local_name(&mut self, name: &[u16], container: u32) -> bool {
@@ -230,13 +435,30 @@ impl Checker<'_> {
         let transform_options = Options {
             target,
             module: options.emit_module_kind(),
+            module_set: options.module.is_some(),
             always_strict: options.always_strict(),
             preserve_const_enums: options.preserve_const_enums(),
             isolated_modules: options.isolated_modules(),
             verbatim_module_syntax: options.verbatim_module_syntax,
             remove_comments: options.written.get("removeComments").is_some_and(|v| v == "true"),
+            jsx: options.jsx.unwrap_or(0),
+            jsx_import: None,
+            react_namespace: Vec::new(),
+            file_name: Vec::new(),
+            common_js: source.bound.common_js_module_indicator != 0,
         };
-        let mut resolver = FileResolver { checker: self, file: file as u32 };
+        let root = Node { file: file as u32, id: source.tree.root };
+        let jsx_import = self.jsx_runtime_import(root).map(|runtime| {
+            let at = runtime.iter().rposition(|&c| c == u16::from(b'/')).unwrap_or(runtime.len());
+            runtime[..at].to_vec()
+        });
+        let react_namespace = options.react_namespace.as_deref().unwrap_or("React").encode_utf16().collect();
+        let file_name = source.file_name.encode_utf16().collect();
+        let mut resolver = FileResolver { checker: self, file: file as u32, referenced: HashSet::default() };
+        if !matches!(source.tree.script_kind, 1 | 2) {
+            resolver.mark_references(Node { file: file as u32, id: source.tree.root });
+        }
+        let transform_options = Options { jsx_import, react_namespace, file_name, ..transform_options };
         let out = transform(&source.tree, &source.text, &mut resolver, &transform_options);
         let printer_options = PrinterOptions {
             crlf: options.written.get("newLine").is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("crlf")),

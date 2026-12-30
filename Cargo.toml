@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ferroedit-core", "crates/ferroedit-ts-syntax", "crates/ferroedit-ts-binder", "crates/ferroedit-ts-services", "crates/ferroedit-ts-checker", "crates/ferroedit-wasm", "crates/ferroedit-ts-wasm", "crates/ferroedit-ts-wasm-syntax"]
+members = ["crates/ferroedit-core", "crates/ferroedit-ts-syntax", "crates/ferroedit-ts-binder", "crates/ferroedit-ts-services", "crates/ferroedit-ts-checker", "crates/ferroedit-ts-emit", "crates/ferroedit-wasm", "crates/ferroedit-ts-wasm", "crates/ferroedit-ts-wasm-syntax"]
 
 [workspace.package]
 version = "0.1.0"

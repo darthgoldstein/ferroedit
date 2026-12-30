@@ -408,6 +408,20 @@ const FEATURES = {
       }));
     },
   },
+  // The JavaScript of each file, as `getEmitOutput` writes it.
+  emit: {
+    onDemand: true,
+    cases: () => require('./ts-check-emit.cjs')(),
+    expected: (ts, c) => {
+      const s = service(ts, c);
+      const program = s.getProgram();
+      return JSON.stringify(c.files.map(([name]) => {
+        if (!program.getSourceFile(name)) return [1, []];
+        const output = s.getEmitOutput(name);
+        return [output.emitSkipped ? 1 : 0, output.outputFiles.map((f) => [f.name, f.text, f.writeByteOrderMark ? 1 : 0])];
+      }));
+    },
+  },
   files: {
     expected: (ts, c) => service(ts, c).getProgram().getSourceFiles().map((f) => f.fileName).join(' '),
   },

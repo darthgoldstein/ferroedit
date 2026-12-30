@@ -1,6 +1,4 @@
-//! TypeScript's `addMissingResolutionModeImportAttribute` quick fix. The attribute is always
-//! `"import"`: TypeScript writes `"require"` when the two modes resolve the name to different
-//! files, which is not told apart here.
+//! TypeScript's `addMissingResolutionModeImportAttribute` quick fix.
 
 use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
@@ -19,7 +17,18 @@ impl<'p> Checker<'p> {
         }
         let quote = self.file_quote(fixes.file);
         let quoted = |text: &str| [vec![quote], units(text), vec![quote]].concat();
-        let attribute = [quoted("resolution-mode"), units(": "), quoted("import")].concat();
+        // "import", unless that would change the file the module's name stands for.
+        let specifier = if self.kind(node) == k::IMPORT_DECLARATION {
+            self.child(node, F::ModuleSpecifier)
+        } else {
+            self.child(self.child(node, F::Argument), F::Literal)
+        };
+        let mode = if specifier.is_some() && self.program.files[node.file as usize].require_only.contains(&String::from_utf16_lossy(&self.atoms.get(self.text(specifier)))) {
+            "require"
+        } else {
+            "import"
+        };
+        let attribute = [quoted("resolution-mode"), units(": "), quoted(mode)].concat();
         let file = node.file;
         let text = fixes.text;
         let from = self.fix_start(node) as usize;

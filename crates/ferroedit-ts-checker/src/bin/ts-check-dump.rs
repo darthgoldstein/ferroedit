@@ -647,6 +647,35 @@ fn inlay_hints(program: &Program, roots: &[String]) -> String {
     out
 }
 
+fn emit_output(program: &Program, roots: &[String]) -> String {
+    let mut out = String::from("[");
+    let mut checker = Checker::new(program);
+    for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let Some(file) = program.file_index(root) else {
+            out.push_str("[1,[]]");
+            continue;
+        };
+        let written = checker.emit_output(file);
+        out.push_str(if written.skipped { "[1,[" } else { "[0,[" });
+        for (j, (name, text)) in written.files.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            json_string(&name.encode_utf16().collect::<Vec<_>>(), &mut out);
+            out.push(',');
+            json_string(text, &mut out);
+            out.push_str(",0]");
+        }
+        out.push_str("]]");
+    }
+    out.push(']');
+    out
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
@@ -681,6 +710,7 @@ fn main() {
                 out
             }
             "codefixes" => code_fixes(&program, &root_names),
+            "emit" => emit_output(&program, &root_names),
             "locations" => locations(&program, &root_names),
             "quickinfo" => quick_info(&program, &root_names),
             "definition" => definition(&program, &root_names),

@@ -12,6 +12,7 @@ mod install_fix;
 mod small_fixes;
 mod async_function;
 mod jsdoc;
+pub mod emit;
 mod class_conversion;
 mod es_module;
 mod jsdoc_fixes;

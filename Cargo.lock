@@ -39,10 +39,18 @@ name = "ferroedit-ts-checker"
 version = "0.1.0"
 dependencies = [
  "ferroedit-ts-binder",
+ "ferroedit-ts-emit",
  "ferroedit-ts-services",
  "ferroedit-ts-syntax",
  "indexmap",
  "serde_json",
+]
+
+[[package]]
+name = "ferroedit-ts-emit"
+version = "0.1.0"
+dependencies = [
+ "ferroedit-ts-syntax",
 ]
 
 [[package]]

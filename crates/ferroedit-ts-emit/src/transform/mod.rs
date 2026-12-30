@@ -1,0 +1,58 @@
+//! The transforms of `getScriptTransformers`, in the compiler's order. So far: the type
+//! syntax (`transformTypeScript`) and ECMAScript modules (`transformECMAScriptModule`).
+
+mod esm;
+mod typescript;
+
+use ferroedit_ts_syntax::ast::{NodeId, Tree};
+
+use crate::factory::Factory;
+use crate::node::{EmitNodes, Substitutions};
+
+/// An enum member's or `const` enum access's value.
+#[derive(Clone, Debug)]
+pub enum Constant {
+    Number(f64),
+    String(Vec<u16>),
+}
+
+/// What the transforms ask the checker (`EmitResolver`). Nodes are those of the parsed tree.
+pub trait Resolver {
+    fn is_referenced_alias_declaration(&mut self, node: NodeId) -> bool;
+    fn is_value_alias_declaration(&mut self, node: NodeId) -> bool;
+    fn is_top_level_value_import_equals(&mut self, node: NodeId) -> bool;
+    /// The value, and whether the initializer is a string by its syntax.
+    fn enum_member_value(&mut self, member: NodeId) -> (Option<Constant>, bool);
+    /// The value of an access to a `const` enum member.
+    fn constant_value(&mut self, access: NodeId) -> Option<Constant>;
+    /// The namespace or enum whose export a name refers to from within it, or 0.
+    fn referenced_export_container(&mut self, name: NodeId) -> NodeId;
+    /// Whether nothing within `container` declares `name` again.
+    fn is_unique_local_name(&mut self, name: &[u16], container: NodeId) -> bool;
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub target: u32,
+    pub module: u32,
+    pub always_strict: bool,
+    pub preserve_const_enums: bool,
+    pub isolated_modules: bool,
+    pub verbatim_module_syntax: bool,
+    pub remove_comments: bool,
+}
+
+/// A transformed file: its tree, what the emitter keeps beside it, and the names to replace.
+pub struct Transformed {
+    pub tree: Tree,
+    pub nodes: EmitNodes,
+    pub substitutions: Substitutions,
+}
+
+pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options: &Options) -> Transformed {
+    let mut factory = Factory::new(tree.clone());
+    let mut substitutions = Substitutions::default();
+    typescript::transform(&mut factory, &mut substitutions, text, resolver, options);
+    esm::transform(&mut factory, tree, options);
+    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions }
+}

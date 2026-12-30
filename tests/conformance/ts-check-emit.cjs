@@ -1,0 +1,39 @@
+// Cases of the JavaScript a file is written as: the constructs that are more than removed types,
+// and the programs of the other checks under the options that change what is written.
+const one = (name, source, options, ext = 'ts') => ({ name, files: [[`file:///main.${ext}`, source]], options });
+
+const written = {
+  'types': 'interface I { a: string }\ntype T = I | null;\nlet v: T = null;\nfunction f<U>(this: I, a?: U, b: number = 1, ...c: any[]): asserts a is U {}\nconst x = <any>v as unknown satisfies object;\nconst y = v!!.a!;\nconst z = (v as any).a, w = (<I>v).a;\nabstract class A<T> extends Array<T> implements I { private a!: string; protected b?: number; public readonly c = 1; declare d: string; abstract e(): void; static override f(): void; }\nexport type { T };\ndeclare const q: number;\ndeclare function g(): void;\ndeclare class H {}\ndeclare enum K { a }\ndeclare namespace L { const m: number }\ndeclare module "n" {}\nexport as namespace Lib;\n',
+  'overloads': 'function f(a: string): void;\nfunction f(a: any) {}\nclass C {\n  constructor(a: string);\n  constructor(a: any) {}\n  m(a: string): void;\n  m(a: any) {}\n  get g(): string { return ""; }\n}\n',
+  'comments': '// leading\n/** doc */\ninterface I {} // trailing\n\n// before let\nlet a: number /* inner */ = 1; // after\n\n/* before type */\ntype T = string;\n\nfunction f(/* p */ a: string /* q */) {\n  // only a comment\n}\n',
+  'enum': 'enum E { a, b = 5, c, "d e" = -1, f = "x", g = f, h = a << 2, i = "a" + "b", j = Math.random(), k }\nexport enum F { x }\nenum E { more = 100 }\nfunction f() { enum G { y = `z` } return G.y; }\nconst enum H { a = 1, b }\nlet v = [H.a, H.b, H["b"], E.b];\ndeclare let q: any;\n',
+  'const-enum-comments': 'const enum C { a = -1, b = "s" }\nconst x = C.a + C["b"];\nC.a.toString();\n',
+  'enum-references': 'enum E { a, b = a + 1, c = E.b * 2, d = c }\n',
+  'namespace': 'namespace N {\n  export const a = 1, b = a;\n  export let c: number;\n  export function f() { return a + b; }\n  export class C { m() { return f(); } }\n  const hidden = 2;\n  export const o = { a, hidden };\n  export namespace M { export const d = a; }\n  export enum E { x }\n  interface I {}\n}\nnamespace N { export const e = a; }\nnamespace Outer.Inner.Deep { export var v = 1; }\nnamespace Types { interface I {} export type T = I; }\nexport namespace X { export import Y = N.M; import Z = N.E; export const y = [Y.d, Z.x]; }\n',
+  'namespace-merge': 'class C {}\nnamespace C { export const a = 1; }\nfunction f() {}\nnamespace f { export const b = 2; }\nnamespace A { export const A = 1; export const x = A; }\n',
+  'parameter-properties': 'class B {}\nclass C extends B {\n  p = 1;\n  constructor(private a: string, public b = 2, readonly c?: boolean) {\n    "use strict";\n    super();\n    this.p = b;\n  }\n}\nclass D { constructor(protected a: number) {} }\nclass E { constructor(private a: number) { console.log(a); } }\nclass F extends B { constructor(private a: number) { try { super(); } catch {} } }\nconst G = class { constructor(override x: number) {} };\n',
+  'imports': 'import def, { T, v, type U } from "./m";\nimport * as ns from "./m";\nimport type X from "./m";\nimport "./m";\nimport { T as T2 } from "./m";\nimport unused from "./m";\nlet a: T = v;\nlet b: ns.T;\nlet c: typeof def;\nexport { v, T2 };\nexport type { U };\nexport * from "./m";\nexport * as all from "./m";\nexport { x, type y } from "./m";\n',
+  'import-equals': 'namespace N { export namespace M { export const a = 1; } export interface I {} }\nimport A = N.M;\nimport B = N.M;\nimport I = N.I;\nexport import C = N.M;\nlet v: I = A.a;\n',
+  'export-equals': 'const a = 1;\nexport = a;\n',
+  'export-default': 'interface I {}\nexport default I;\n',
+  'export-default-value': 'const a = 1;\nexport default a;\nexport {};\n',
+  'only-types': 'import { T } from "./m";\nexport interface I { t: T }\n',
+  'strict': 'var a = 1;\n',
+  'strict-prologue': '"use strict";\nvar a = 1;\n',
+};
+
+module.exports = () => {
+  const dependency = ['file:///m.ts', 'export default function def() {}\nexport interface T {}\nexport interface U {}\nexport const v: T = {};\nexport const x = 1;\nexport type y = string;\n'];
+  const cases = [];
+  for (const [name, source] of Object.entries(written)) {
+    const files = source.includes('"./m"') ? [[`file:///main.ts`, source], dependency] : [[`file:///main.ts`, source]];
+    for (const [suffix, options] of [['', {}], ['-strict', { alwaysStrict: true }], ['-preserve', { preserveConstEnums: true }], ['-isolated', { isolatedModules: true }],
+      ['-verbatim', { verbatimModuleSyntax: true }], ['-nocomments', { removeComments: true }], ['-crlf', { newLine: 0 }]]) {
+      cases.push({ name: `${name}${suffix}`, files, options });
+    }
+  }
+  cases.push(one('tsx', 'const a: number = 1;\nexport const b = <div id={a as any}>x</div>;\n', { jsx: 1 }, 'tsx'));
+  // Programs of the other checks: mostly types, classes and expressions.
+  cases.push(...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')());
+  return cases;
+};

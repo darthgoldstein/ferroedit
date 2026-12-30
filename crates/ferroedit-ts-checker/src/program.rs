@@ -71,6 +71,9 @@ pub struct SourceFile {
     pub resolved_imports: HashMap<String, usize>,
     /// Where each specifier was found, whether or not the file is part of the program.
     pub resolutions: HashMap<String, Resolved>,
+    /// Module names that an `import` of this file would resolve to another file than a
+    /// `require` does, where the file is read with `require`.
+    pub require_only: Vec<String>,
     /// 99 for an ECMAScript module by Node's rules, 1 for CommonJS, 0 where they say nothing.
     pub implied_format: u32,
     /// The directory of the nearest `package.json`, and whether it says a `type`.
@@ -502,8 +505,19 @@ impl Builder<'_> {
         }
         let mut resolved_imports = HashMap::default();
         let mut resolutions = HashMap::default();
+        let mut require_only = Vec::new();
+        // Only Node's own resolution reads an `import` and a `require` apart.
+        let by_require = matches!(self.options.emit_module_resolution_kind(), 3 | 99)
+            && !is_esm_file(file_name, &|t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text)));
         for (i, name) in module_names.iter().enumerate() {
-            let Some(resolved) = self.resolve_module(name, file_name) else { continue };
+            let resolved = self.resolve_module(name, file_name, None);
+            if by_require {
+                let imported = self.resolve_module(name, file_name, Some(true));
+                if imported.map(|r| r.file_name) != resolved.as_ref().map(|r| r.file_name.clone()) {
+                    require_only.push(String::from_utf16_lossy(name));
+                }
+            }
+            let Some(resolved) = resolved else { continue };
             let is_js_target = matches!(resolved.extension.as_str(), ".js" | ".jsx" | ".mjs" | ".cjs");
             let needs_jsx = matches!(resolved.extension.as_str(), ".tsx" | ".jsx") && self.options.jsx.is_none();
             // A script from a package is not read, nor one the options do not take.
@@ -528,6 +542,7 @@ impl Builder<'_> {
         file.is_default_lib = is_default_lib;
         file.resolved_imports = resolved_imports;
         file.resolutions = resolutions;
+        file.require_only = require_only;
         file.implied_format = {
             let read = |t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text));
             implied_format(file_name, matches!(self.options.emit_module_kind(), 100..=199), &read)
@@ -548,7 +563,7 @@ impl Builder<'_> {
     }
 
     /// Resolves an import as the language service does for a host that resolves nothing itself.
-    fn resolve_module(&self, name: &[u16], containing_file: &str) -> Option<Resolved> {
+    fn resolve_module(&self, name: &[u16], containing_file: &str, as_import: Option<bool>) -> Option<Resolved> {
         let name = String::from_utf16_lossy(name);
         let exists = |t: &str| self.by_name.get(t).map_or_else(|| self.host.read(t).is_some(), |f| f.is_some());
         let read = |t: &str| self.host.read(t).map(|text| String::from_utf16_lossy(&text));
@@ -560,6 +575,7 @@ impl Builder<'_> {
         };
         // The format of the importing file decides how Node reads its imports.
         let esm = match kind {
+            _ if as_import.is_some() => as_import == Some(true),
             Kind::Bundler => true,
             Kind::Node16 => is_esm_file(containing_file, &read),
             _ => false,
@@ -596,6 +612,7 @@ impl Builder<'_> {
             ambient_module_names,
             resolved_imports: HashMap::default(),
             resolutions: HashMap::default(),
+            require_only: Vec::new(),
             implied_format: 0,
             package_scope: None,
             checker_reference_files: Vec::new(),

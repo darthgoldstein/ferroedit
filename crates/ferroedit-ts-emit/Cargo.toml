@@ -1,0 +1,10 @@
+[package]
+name = "ferroedit-ts-emit"
+description = "Exact port of the TypeScript 5.9.3 printer and transforms that Monaco 0.58.0 pins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ferroedit-ts-syntax = { path = "../ferroedit-ts-syntax" }

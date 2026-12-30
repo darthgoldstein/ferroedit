@@ -9,4 +9,5 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ferroedit-ts-syntax = { path = "../ferroedit-ts-syntax" }
 ferroedit-ts-binder = { path = "../ferroedit-ts-binder" }
 ferroedit-ts-services = { path = "../ferroedit-ts-services" }
+ferroedit-ts-emit = { path = "../ferroedit-ts-emit" }
 indexmap = "2"

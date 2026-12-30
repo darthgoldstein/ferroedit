@@ -1,0 +1,366 @@
+//! The node factory of the transforms: made nodes, updated copies, and the parentheses the
+//! compiler's factory puts around them.
+
+use ferroedit_ts_syntax::ast::{NodeId, NodeList, Tree, LIST_BIT};
+use ferroedit_ts_syntax::kind as k;
+use ferroedit_ts_syntax::schema::{slots, F};
+
+use crate::node::{EmitNode, EmitNodes, SYNTHESIZED};
+use crate::paren::{needs_parentheses, takes_range, Paren};
+
+/// What a visitor makes of a node.
+pub enum Visited {
+    Removed,
+    One(NodeId),
+    Many(Vec<NodeId>),
+}
+
+pub struct Factory {
+    pub tree: Tree,
+    pub nodes: EmitNodes,
+    /// Nodes below this number are the parsed ones.
+    pub parsed: NodeId,
+}
+
+/// A transform: its factory and what it does with a node.
+pub trait Visitor {
+    fn factory(&mut self) -> &mut Factory;
+    fn visit(&mut self, node: NodeId) -> Visited;
+}
+
+/// `visitNodes`: the list with each node visited, the same slot where nothing changed.
+pub fn visit_list<V: Visitor + ?Sized>(v: &mut V, slot: u32, mut visit: impl FnMut(&mut V, NodeId) -> Visited) -> u32 {
+    if slot & LIST_BIT == 0 {
+        return slot;
+    }
+    let list = v.factory().tree.list_of(slot).clone();
+    let mut nodes = Vec::with_capacity(list.nodes.len());
+    let mut changed = false;
+    for &node in &list.nodes {
+        match visit(v, node) {
+            Visited::Removed => changed = true,
+            Visited::One(new) => {
+                changed |= new != node;
+                nodes.push(new);
+            }
+            Visited::Many(new) => {
+                changed = true;
+                nodes.extend(new);
+            }
+        }
+    }
+    if !changed {
+        return slot;
+    }
+    v.factory().tree.add_list(NodeList { nodes, ..list })
+}
+
+/// `visitEachChild`
+pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId {
+    let factory = v.factory();
+    let fields = slots(factory.tree.kind(node));
+    let values = factory.tree.slot_values(node).to_vec();
+    let mut changes = Vec::new();
+    for (&field, value) in fields.iter().zip(values) {
+        if value == 0 {
+            continue;
+        }
+        let new = if value & LIST_BIT != 0 {
+            visit_list(v, value, |v, n| v.visit(n))
+        } else {
+            match v.visit(value) {
+                Visited::Removed => 0,
+                Visited::One(new) => new,
+                Visited::Many(new) => new.first().copied().unwrap_or(0),
+            }
+        };
+        if new != value {
+            changes.push((field, new));
+        }
+    }
+    v.factory().update(node, &changes)
+}
+
+impl Factory {
+    pub fn new(tree: Tree) -> Factory {
+        let parsed = tree.nodes.len() as NodeId;
+        Factory { tree, nodes: EmitNodes::default(), parsed }
+    }
+
+    pub fn info(&mut self, n: NodeId) -> &mut EmitNode {
+        self.nodes.entry(n).or_default()
+    }
+
+    pub fn add_emit_flags(&mut self, n: NodeId, flags: u32) {
+        self.info(n).flags |= flags;
+    }
+
+    pub fn emit_flags(&self, n: NodeId) -> u32 {
+        self.nodes.get(&n).map_or(0, |e| e.flags)
+    }
+
+    /// The parsed node that `n` is or was made from.
+    pub fn original(&self, mut n: NodeId) -> NodeId {
+        while let Some(o) = self.nodes.get(&n).map(|e| e.original).filter(|&o| o != 0) {
+            n = o;
+        }
+        n
+    }
+
+    fn alloc(&mut self, kind: u16) -> NodeId {
+        let id = self.tree.alloc(kind);
+        let node = self.tree.node_mut(id);
+        node.pos = SYNTHESIZED;
+        node.end = SYNTHESIZED;
+        id
+    }
+
+    pub fn make(&mut self, kind: u16, children: &[(F, u32)]) -> NodeId {
+        let id = self.alloc(kind);
+        for &(field, value) in children {
+            let value = self.placed(kind, id, field, value, children);
+            self.tree.set(id, field, value);
+        }
+        id
+    }
+
+    pub fn list(&mut self, nodes: Vec<NodeId>) -> u32 {
+        self.tree.add_list(NodeList { pos: -1, end: -1, has_trailing_comma: false, is_missing: false, nodes })
+    }
+
+    /// A list with the range of another, or of a node.
+    pub fn list_at(&mut self, nodes: Vec<NodeId>, pos: i32, end: i32) -> u32 {
+        self.tree.add_list(NodeList { pos, end, has_trailing_comma: false, is_missing: false, nodes })
+    }
+
+    pub fn identifier(&mut self, text: &[u16]) -> NodeId {
+        let atom = self.tree.atoms.intern(text);
+        let id = self.alloc(k::IDENTIFIER);
+        self.tree.node_mut(id).text = atom;
+        id
+    }
+
+    pub fn string(&mut self, text: &[u16]) -> NodeId {
+        let atom = self.tree.atoms.intern(text);
+        let id = self.alloc(k::STRING_LITERAL);
+        self.tree.node_mut(id).text = atom;
+        id
+    }
+
+    pub fn number(&mut self, text: &str) -> NodeId {
+        let atom = self.tree.atoms.intern(&text.encode_utf16().collect::<Vec<_>>());
+        let id = self.alloc(k::NUMERIC_LITERAL);
+        self.tree.node_mut(id).text = atom;
+        id
+    }
+
+    pub fn token(&mut self, kind: u16) -> NodeId {
+        self.alloc(kind)
+    }
+
+    /// A made node with the kind, text and children of another.
+    pub fn clone_node(&mut self, n: NodeId) -> NodeId {
+        let source = self.tree.node(n).clone();
+        let values = self.tree.slot_values(n).to_vec();
+        let id = self.alloc(source.kind);
+        let slots_at = self.tree.node(id).slots as usize;
+        self.tree.slots[slots_at..slots_at + values.len()].copy_from_slice(&values);
+        let node = self.tree.node_mut(id);
+        node.text = source.text;
+        node.raw = source.raw;
+        node.bits = source.bits;
+        node.aux = source.aux;
+        node.flags = source.flags;
+        self.set_original(id, n);
+        id
+    }
+
+    pub fn set_range(&mut self, n: NodeId, pos: u32, end: u32) {
+        let node = self.tree.node_mut(n);
+        node.pos = pos;
+        node.end = end;
+    }
+
+    pub fn range_of(&mut self, n: NodeId, from: NodeId) {
+        let (pos, end) = (self.tree.node(from).pos, self.tree.node(from).end);
+        self.set_range(n, pos, end);
+    }
+
+    /// `setOriginalNode`, which also takes over what the emitter kept for the original.
+    pub fn set_original(&mut self, n: NodeId, original: NodeId) {
+        let inherited = self.nodes.get(&original).cloned();
+        let info = self.info(n);
+        info.original = original;
+        if let Some(from) = inherited {
+            info.flags |= from.flags;
+            info.comment_range = info.comment_range.or(from.comment_range);
+            info.source_map_range = info.source_map_range.or(from.source_map_range);
+            info.starts_on_new_line = info.starts_on_new_line.or(from.starts_on_new_line);
+        }
+    }
+
+    /// The node with some properties changed: the same node where none is.
+    pub fn update(&mut self, n: NodeId, changes: &[(F, u32)]) -> NodeId {
+        if changes.iter().all(|&(field, value)| self.tree.slot(n, field) == value) {
+            return n;
+        }
+        let source = self.tree.node(n).clone();
+        let fields = slots(source.kind);
+        let values = self.tree.slot_values(n).to_vec();
+        let id = self.tree.alloc(source.kind);
+        {
+            let node = self.tree.node_mut(id);
+            node.pos = source.pos;
+            node.end = source.end;
+            node.text = source.text;
+            node.raw = source.raw;
+            node.bits = source.bits;
+            node.aux = source.aux;
+            node.flags = source.flags;
+        }
+        for (&field, value) in fields.iter().zip(values) {
+            self.tree.set(id, field, value);
+        }
+        for &(field, value) in changes {
+            self.tree.set(id, field, value);
+        }
+        // The rules run on the properties that changed, with the others in place.
+        let all: Vec<(F, u32)> = fields.iter().map(|&f| (f, self.tree.slot(id, f))).collect();
+        for &(field, value) in changes {
+            let placed = self.placed(source.kind, id, field, value, &all);
+            self.tree.set(id, field, placed);
+        }
+        self.set_original(id, n);
+        id
+    }
+
+    /// `n` as written in `place`: in parentheses where the rules ask for them.
+    pub fn parenthesize(&mut self, n: NodeId, place: Paren) -> NodeId {
+        if n == 0 || !needs_parentheses(&self.tree, n, place) {
+            return n;
+        }
+        let wrapped = self.alloc(k::PARENTHESIZED_EXPRESSION);
+        self.tree.set(wrapped, F::Expression, n);
+        if takes_range(place) {
+            self.range_of(wrapped, n);
+        }
+        wrapped
+    }
+
+    /// The value of a property as the factory stores it.
+    fn placed(&mut self, kind: u16, node: NodeId, field: F, value: u32, all: &[(F, u32)]) -> u32 {
+        if value == 0 {
+            return 0;
+        }
+        let other = |wanted: F| all.iter().find(|(f, _)| *f == wanted).map_or(0, |&(_, v)| v);
+        let place = match (kind, field) {
+            (k::CALL_EXPRESSION | k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION, F::Expression) => Paren::LeftSideOfAccess,
+            (k::EXPRESSION_WITH_TYPE_ARGUMENTS | k::NON_NULL_EXPRESSION, F::Expression) => Paren::LeftSideOfAccess,
+            (k::TAGGED_TEMPLATE_EXPRESSION, F::Tag) | (k::DECORATOR, F::Expression) => Paren::LeftSideOfAccess,
+            (k::NEW_EXPRESSION, F::Expression) => Paren::ExpressionOfNew,
+            (k::DELETE_EXPRESSION | k::TYPE_OF_EXPRESSION | k::VOID_EXPRESSION | k::AWAIT_EXPRESSION, F::Expression) => Paren::PrefixOperand,
+            (k::TYPE_ASSERTION_EXPRESSION, F::Expression) => Paren::PrefixOperand,
+            (k::PREFIX_UNARY_EXPRESSION, F::Operand) => Paren::PrefixOperand,
+            (k::POSTFIX_UNARY_EXPRESSION, F::Operand) => Paren::PostfixOperand,
+            (k::BINARY_EXPRESSION, F::Left | F::Right) => {
+                let operator = other(F::OperatorToken);
+                if operator == 0 {
+                    Paren::None
+                } else if field == F::Left {
+                    Paren::LeftOfBinary(self.tree.kind(operator))
+                } else {
+                    Paren::RightOfBinary(self.tree.kind(operator), other(F::Left))
+                }
+            }
+            (k::CONDITIONAL_EXPRESSION, F::Condition) => Paren::ConditionOfConditional,
+            (k::CONDITIONAL_EXPRESSION, F::WhenTrue | F::WhenFalse) => Paren::BranchOfConditional,
+            (k::YIELD_EXPRESSION | k::SPREAD_ELEMENT | k::SPREAD_ASSIGNMENT | k::CASE_CLAUSE, F::Expression) => Paren::DisallowedComma,
+            (k::ARROW_FUNCTION, F::Body) => Paren::ConciseBody,
+            (k::PROPERTY_ASSIGNMENT | k::VARIABLE_DECLARATION | k::PARAMETER | k::BINDING_ELEMENT | k::PROPERTY_DECLARATION | k::ENUM_MEMBER, F::Initializer) => {
+                Paren::DisallowedComma
+            }
+            (k::SHORTHAND_PROPERTY_ASSIGNMENT, F::ObjectAssignmentInitializer) => Paren::DisallowedComma,
+            (k::COMPUTED_PROPERTY_NAME, F::Expression) => Paren::ComputedPropertyName,
+            (k::EXPORT_ASSIGNMENT, F::Expression) => {
+                if self.tree.node(node).bits & ferroedit_ts_syntax::ast::bits::EXPORT_EQUALS != 0 {
+                    Paren::RightOfBinary(k::EQUALS_TOKEN, 0)
+                } else {
+                    Paren::ExportDefault
+                }
+            }
+            (k::EXPRESSION_STATEMENT, F::Expression) => return self.statement_expression(value),
+            (k::CALL_EXPRESSION | k::NEW_EXPRESSION, F::Arguments) | (k::ARRAY_LITERAL_EXPRESSION, F::Elements) => {
+                return self.parenthesize_list(value, Paren::DisallowedComma);
+            }
+            _ => Paren::None,
+        };
+        if value & LIST_BIT != 0 {
+            value
+        } else {
+            self.parenthesize(value, place)
+        }
+    }
+
+    fn parenthesize_list(&mut self, slot: u32, place: Paren) -> u32 {
+        if slot & LIST_BIT == 0 {
+            return slot;
+        }
+        let list = self.tree.list_of(slot).clone();
+        let nodes: Vec<NodeId> = list.nodes.iter().map(|&n| self.parenthesize(n, place)).collect();
+        if nodes == list.nodes {
+            slot
+        } else {
+            self.tree.add_list(NodeList { nodes, ..list })
+        }
+    }
+
+    /// `parenthesizeExpressionOfExpressionStatement`: a function called where it is written is
+    /// what goes in parentheses, not the call.
+    fn statement_expression(&mut self, n: NodeId) -> NodeId {
+        let mut call = n;
+        while self.tree.kind(call) == k::PARTIALLY_EMITTED_EXPRESSION {
+            call = self.tree.child(call, F::Expression);
+        }
+        if self.tree.kind(call) == k::CALL_EXPRESSION {
+            let callee = self.tree.child(call, F::Expression);
+            let mut inner = callee;
+            while self.tree.kind(inner) == k::PARTIALLY_EMITTED_EXPRESSION {
+                inner = self.tree.child(inner, F::Expression);
+            }
+            if matches!(self.tree.kind(inner), k::FUNCTION_EXPRESSION | k::ARROW_FUNCTION) {
+                let wrapped = self.alloc(k::PARENTHESIZED_EXPRESSION);
+                self.tree.set(wrapped, F::Expression, callee);
+                self.range_of(wrapped, callee);
+                // The callee is set directly: the rule for a left side would leave it bare.
+                let updated = self.copy_with(call, F::Expression, wrapped);
+                return if call == n { updated } else { self.restore_partial(n, updated) };
+            }
+        }
+        self.parenthesize(n, Paren::ExpressionStatement)
+    }
+
+    fn copy_with(&mut self, n: NodeId, field: F, value: u32) -> NodeId {
+        let source = self.tree.node(n).clone();
+        let values = self.tree.slot_values(n).to_vec();
+        let id = self.tree.alloc(source.kind);
+        let start = self.tree.node(id).slots as usize;
+        self.tree.slots[start..start + values.len()].copy_from_slice(&values);
+        let node = self.tree.node_mut(id);
+        node.pos = source.pos;
+        node.end = source.end;
+        node.bits = source.bits;
+        node.flags = source.flags;
+        self.tree.set(id, field, value);
+        self.set_original(id, n);
+        id
+    }
+
+    fn restore_partial(&mut self, outer: NodeId, inner: NodeId) -> NodeId {
+        if self.tree.kind(outer) != k::PARTIALLY_EMITTED_EXPRESSION {
+            return inner;
+        }
+        let child = self.tree.child(outer, F::Expression);
+        let restored = self.restore_partial(child, inner);
+        self.copy_with(outer, F::Expression, restored)
+    }
+}

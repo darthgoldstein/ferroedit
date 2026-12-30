@@ -70,7 +70,7 @@ pub struct CompilerOptions {
 
 /// Options nothing but their own verification reads.
 const VERIFIED_ONLY: &[&str] = &[
-    "baseUrl", "charset", "composite", "customConditions", "declaration", "declarationDir", "declarationMap",
+    "baseUrl", "charset", "composite", "customConditions", "declaration", "declarationDir", "declarationMap", "emitBOM",
     "emitDeclarationOnly", "ignoreDeprecations", "importsNotUsedAsValues", "incremental", "inlineSourceMap",
     "inlineSources", "isolatedDeclarations", "keyofStringsOnly", "mapRoot", "noImplicitUseStrict", "out", "outDir",
     "outFile", "paths", "preserveValueImports", "resolvePackageJsonExports", "resolvePackageJsonImports", "rootDir", "rootDirs",

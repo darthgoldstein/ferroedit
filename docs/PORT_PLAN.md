@@ -1587,20 +1587,20 @@ divergences.
     `pdf-lib` at 1 (a method on a union of classes prints two return
     types for TypeScript's one) and `ajv` at 1 (a signature is cut short
     with `... 1 more ...`). Emit: `getEmitOutput` writes JavaScript for
-    ECMAScript and CommonJS modules of targets ES2015 to ESNext, with
+    ECMAScript, CommonJS, AMD and UMD modules of targets ES2015 to ESNext, with
     types removed; `enum`, `namespace`, parameter properties, JSX and
     `experimentalDecorators` transformed; and class fields, optional
     chains, `??`, logical assignment, `**`, object spread, `catch`
     without a binding and `async` functions lowered for older targets
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (403 of 403 cases). Not ported, and answered with nothing
+    output (476 of 476 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them), the
-    AMD, UMD, System and Node module formats; for older targets `using`,
+    System and Node module formats; for older targets `using`,
     standard decorators, private names, `accessor`, static blocks,
     object rest, async generators, `async` functions that use
     `arguments` or `super`, and some static initializers;
-    in CommonJS destructured exports and computed `import()` specifiers;
+    in CommonJS, AMD and UMD destructured exports and computed `import()`;
     `emitDecoratorMetadata`,
     `importHelpers`, declaration files and source maps. Where
     TypeScript overflows its stack (`typeof` an unexported generic

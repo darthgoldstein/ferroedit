@@ -464,6 +464,8 @@ impl Resolver for FileResolver<'_, '_> {
 pub struct EmitOutput {
     pub skipped: bool,
     pub files: Vec<(String, Vec<u16>)>,
+    /// `emitBOM`: the files are to be written with a byte order mark.
+    pub byte_order_mark: bool,
 }
 
 /// Whether the options ask only for what the transforms write: ECMAScript modules of the newest
@@ -471,9 +473,9 @@ pub struct EmitOutput {
 fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
-        && (matches!(module, 1 | 5..=7 | 99 | 200))
+        && (matches!(module, 1..=3 | 5..=7 | 99 | 200))
         && !(options.experimental_decorators && options.emit_decorator_metadata)
-        && !["declaration", "sourceMap", "inlineSourceMap", "outDir", "outFile", "out", "noEmit", "importHelpers", "emitBOM", "composite"]
+        && !["declaration", "sourceMap", "inlineSourceMap", "outDir", "outFile", "out", "importHelpers", "composite"]
             .iter()
             .any(|name| options.text(name).is_some())
 }
@@ -483,11 +485,14 @@ impl Checker<'_> {
         let program = self.program;
         let source = &program.files[file];
         let name = &source.file_name;
+        if program.options.text("noEmit") == Some("true") {
+            return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
+        }
         if !ported(&program.options) {
-            return EmitOutput { skipped: true, files: Vec::new() };
+            return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
         }
         if source.tree.is_declaration_file {
-            return EmitOutput { skipped: false, files: Vec::new() };
+            return EmitOutput { skipped: false, files: Vec::new(), byte_order_mark: false };
         }
         let lower = name.to_ascii_lowercase();
         let extension = |e: &str| lower.strip_suffix(e).map(|stem| stem.len());
@@ -502,12 +507,12 @@ impl Checker<'_> {
         } else if let Some(at) = extension(".cts") {
             (at, ".cjs")
         } else {
-            return EmitOutput { skipped: true, files: Vec::new() };
+            return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
         };
         let output = format!("{}{to}", &name[..stem]);
         match self.emit_javascript(file) {
-            Some(text) => EmitOutput { skipped: false, files: vec![(output, text)] },
-            None => EmitOutput { skipped: true, files: Vec::new() },
+            Some(text) => EmitOutput { skipped: false, files: vec![(output, text)], byte_order_mark: program.options.text("emitBOM") == Some("true") },
+            None => EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false },
         }
     }
 

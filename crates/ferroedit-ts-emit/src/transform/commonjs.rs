@@ -1,7 +1,7 @@
 //! `transformModule` for CommonJS. What it cannot write yet (destructured exports) it reports, and
 //! the file is then written as nothing rather than wrongly.
 
-use ferroedit_ts_syntax::ast::{flags, NodeId, Tree};
+use ferroedit_ts_syntax::ast::{bits, flags, NodeId, Tree};
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
@@ -11,8 +11,11 @@ use super::helpers as h;
 use super::{Options, Resolver};
 use crate::factory::{visit_each_child, Factory, Visited, Visitor};
 use crate::node::{emit as ef, Substitutions};
+use crate::paren::Paren;
 
 const COMMONJS: u32 = 1;
+const AMD: u32 = 2;
+const UMD: u32 = 3;
 
 struct CommonJs<'a> {
     f: &'a mut Factory,
@@ -30,6 +33,12 @@ struct CommonJs<'a> {
     export_equals: NodeId,
     hoisted: Vec<NodeId>,
     temporaries: u32,
+    /// The modules an AMD or UMD module needs, with the parameter each is bound to.
+    dependencies: Vec<(NodeId, Option<NodeId>)>,
+    /// What AMD does to its parameters before the body.
+    assignments: Vec<NodeId>,
+    /// Whether an `import()` of a UMD module reads `__syncRequire`.
+    sync_require: bool,
     unsupported: bool,
 }
 
@@ -53,7 +62,7 @@ pub fn transform(
     resolver: &mut dyn Resolver,
     options: &Options,
 ) -> bool {
-    if options.module != COMMONJS || f.tree.is_declaration_file {
+    if !matches!(options.module, COMMONJS | AMD | UMD) || f.tree.is_declaration_file {
         return true;
     }
     let external = parsed.external_module_indicator != 0;
@@ -75,6 +84,9 @@ pub fn transform(
         hoisted: Vec::new(),
         temporaries: 0,
         unsupported: false,
+        dependencies: Vec::new(),
+        assignments: Vec::new(),
+        sync_require: false,
     };
     t.module(external);
     !t.unsupported
@@ -251,6 +263,160 @@ impl CommonJs<'_> {
         self.helper_call("require", arguments)
     }
 
+    // ---- AMD and UMD -------------------------------------------------------------------------
+
+    /// A module this one needs, and the parameter it is bound to.
+    fn depend(&mut self, declaration: NodeId, parameter: Option<NodeId>) {
+        let specifier = self.specifier_of(declaration);
+        if specifier != 0 {
+            self.dependencies.push((specifier, parameter));
+        }
+    }
+
+    fn string(&mut self, text: &str) -> NodeId {
+        self.f.string(&units(text))
+    }
+
+    fn parameter(&mut self, name: NodeId) -> NodeId {
+        self.f.make(k::PARAMETER, &[(F::Name, name)])
+    }
+
+    fn block(&mut self, statements: Vec<NodeId>, multi_line: bool) -> NodeId {
+        let statements = self.f.list(statements);
+        let block = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
+        if multi_line {
+            self.f.tree.node_mut(block).bits |= bits::MULTI_LINE;
+        }
+        block
+    }
+
+    fn function_of(&mut self, parameters: Vec<NodeId>, body: NodeId) -> NodeId {
+        let parameters = self.f.list(parameters);
+        self.f.make(k::FUNCTION_EXPRESSION, &[(F::Parameters, parameters), (F::Body, body)])
+    }
+
+    /// `typeof name === "kind"`
+    fn type_check(&mut self, value: NodeId, kind: &str) -> NodeId {
+        let of = self.f.make(k::TYPE_OF_EXPRESSION, &[(F::Expression, value)]);
+        let kind = self.string(kind);
+        self.binary(of, k::EQUALS_EQUALS_EQUALS_TOKEN, kind)
+    }
+
+    /// `define(["require", "exports", ...], function (require, exports, ...) { ... });`, or the
+    /// UMD header around the same.
+    fn wrap(&mut self, mut body: Vec<NodeId>) -> Vec<NodeId> {
+        let amd = self.options.module == AMD;
+        if self.sync_require {
+            // After "use strict" and the other directives.
+            let at = body
+                .iter()
+                .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
+                .count();
+            let module = self.identifier("module");
+            let first = self.type_check(module, "object");
+            let module = self.identifier("module");
+            let name = self.identifier("exports");
+            let exports = self.access(module, name);
+            let second = self.type_check(exports, "object");
+            let value = self.binary(first, k::AMPERSAND_AMPERSAND_TOKEN, second);
+            let declaration = self.declaration(&units("__syncRequire"), value);
+            let statement = self.declarations(vec![declaration], false);
+            body.insert(at, statement);
+        }
+        let mut aliased = Vec::new();
+        let mut unaliased = Vec::new();
+        let mut names = Vec::new();
+        for dependency in self.parsed.amd_dependencies.clone() {
+            let Some(path) = &dependency.path else { continue };
+            let path = self.f.string(path);
+            match &dependency.name {
+                Some(name) => {
+                    aliased.push(path);
+                    let name = self.f.identifier(name);
+                    names.push(name);
+                }
+                None => unaliased.push(path),
+            }
+        }
+        for (specifier, parameter) in std::mem::take(&mut self.dependencies) {
+            match parameter {
+                Some(parameter) if amd => {
+                    aliased.push(specifier);
+                    names.push(parameter);
+                }
+                _ => unaliased.push(specifier),
+            }
+        }
+        let module_name = self.parsed.module_name.clone().map(|name| self.f.string(&name));
+        let mut dependencies = vec![self.string("require"), self.string("exports")];
+        dependencies.extend(aliased);
+        dependencies.extend(unaliased);
+        let dependencies = self.f.list(dependencies);
+        let dependencies = self.f.make(k::ARRAY_LITERAL_EXPRESSION, &[(F::Elements, dependencies)]);
+        let require = self.identifier("require");
+        let exports = self.identifier("exports");
+        let mut parameters = vec![self.parameter(require), self.parameter(exports)];
+        for name in names {
+            let parameter = self.parameter(name);
+            parameters.push(parameter);
+        }
+        let body = self.block(body, true);
+        let function = self.function_of(parameters, body);
+        let mut arguments: Vec<NodeId> = module_name.into_iter().collect();
+        arguments.push(dependencies);
+        let call = if amd {
+            arguments.push(function);
+            self.helper_call("define", arguments)
+        } else {
+            // if (typeof module === "object" && typeof module.exports === "object")
+            let module = self.identifier("module");
+            let first = self.type_check(module, "object");
+            let module = self.identifier("module");
+            let name = self.identifier("exports");
+            let target = self.access(module, name);
+            let second = self.type_check(target, "object");
+            let condition = self.binary(first, k::AMPERSAND_AMPERSAND_TOKEN, second);
+            let require = self.identifier("require");
+            let exports = self.identifier("exports");
+            let value = self.helper_call("factory", vec![require, exports]);
+            let declaration = self.declaration(&units("v"), value);
+            let declare = self.declarations(vec![declaration], false);
+            let v = self.identifier("v");
+            let undefined = self.identifier("undefined");
+            let defined = self.binary(v, k::EXCLAMATION_EQUALS_EQUALS_TOKEN, undefined);
+            let module = self.identifier("module");
+            let name = self.identifier("exports");
+            let target = self.access(module, name);
+            let v = self.identifier("v");
+            let assignment = self.assign(target, v);
+            let assignment = self.statement(assignment);
+            let replace = self.f.make(k::IF_STATEMENT, &[(F::Expression, defined), (F::ThenStatement, assignment)]);
+            self.f.add_emit_flags(replace, ef::SINGLE_LINE);
+            let node_branch = self.block(vec![declare, replace], false);
+            // else if (typeof define === "function" && define.amd)
+            let define = self.identifier("define");
+            let is_function = self.type_check(define, "function");
+            let define = self.identifier("define");
+            let name = self.identifier("amd");
+            let amd_member = self.access(define, name);
+            let condition_amd = self.binary(is_function, k::AMPERSAND_AMPERSAND_TOKEN, amd_member);
+            let factory = self.identifier("factory");
+            arguments.push(factory);
+            let call = self.helper_call("define", arguments);
+            let statement = self.statement(call);
+            let amd_branch = self.block(vec![statement], false);
+            let otherwise = self.f.make(k::IF_STATEMENT, &[(F::Expression, condition_amd), (F::ThenStatement, amd_branch)]);
+            let choice = self.f.make(k::IF_STATEMENT, &[(F::Expression, condition), (F::ThenStatement, node_branch), (F::ElseStatement, otherwise)]);
+            let header = self.block(vec![choice], true);
+            let factory = self.identifier("factory");
+            let factory = self.parameter(factory);
+            let header = self.function_of(vec![factory], header);
+            let header = self.f.parenthesize(header, Paren::LeftSideOfAccess);
+            self.call(header, vec![function])
+        };
+        vec![self.statement(call)]
+    }
+
     // ---- the file ----------------------------------------------------------------------------
 
     fn module(&mut self, external: bool) {
@@ -266,7 +432,8 @@ impl CommonJs<'_> {
         let hoisted = statements[prologue..].iter().take_while(|&&s| self.f.custom_prologue.contains(&s)).count();
         out.extend_from_slice(&statements[..prologue]);
         let strict = units("use strict");
-        if (self.options.always_strict || external)
+        let wrapped = self.options.module != COMMONJS;
+        if (self.options.always_strict || external || wrapped)
             && !out.iter().any(|&s| self.f.tree.text(self.child(s, F::Expression)) == strict.as_slice())
         {
             let text = self.f.string(&strict);
@@ -296,20 +463,29 @@ impl CommonJs<'_> {
         for function in std::mem::take(&mut info.functions) {
             self.exports_of_hoisted(function, &mut out);
         }
+        let body_start = out.len();
         for &statement in &statements[prologue + hoisted..] {
             self.top_level(statement, &mut out);
         }
+        // AMD binds its imports as parameters, and reworks them before the body.
+        let assignments = std::mem::take(&mut self.assignments);
+        out.splice(body_start..body_start, assignments);
         if self.export_equals != 0 {
             let original = self.export_equals;
             let expression = self.child(original, F::Expression);
             let expression = self.one(expression);
-            let module = self.identifier("module");
-            let name = self.identifier("exports");
-            let target = self.access(module, name);
-            let value = self.assign(target, expression);
-            let statement = self.statement(value);
+            let (statement, flags) = if wrapped {
+                let statement = self.f.make(k::RETURN_STATEMENT, &[(F::Expression, expression)]);
+                (statement, ef::NO_COMMENTS)
+            } else {
+                let module = self.identifier("module");
+                let name = self.identifier("exports");
+                let target = self.access(module, name);
+                let value = self.assign(target, expression);
+                (self.statement(value), ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS)
+            };
             self.f.range_of(statement, original);
-            self.f.add_emit_flags(statement, ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS);
+            self.f.add_emit_flags(statement, flags);
             out.push(statement);
         }
         if !self.hoisted.is_empty() {
@@ -319,6 +495,9 @@ impl CommonJs<'_> {
                 .collect();
             let statement = self.declarations(declarations, false);
             out.insert(prologue_end, statement);
+        }
+        if wrapped {
+            out = self.wrap(out);
         }
         let list = self.f.tree.list(root, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
         let slot = self.f.list_at(out, list.0, list.1);
@@ -726,6 +905,12 @@ impl CommonJs<'_> {
     fn import_declaration(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
         let clause = self.child(n, F::ImportClause);
         if clause == 0 {
+            if self.options.module != COMMONJS {
+                self.depend(n, None);
+            }
+            if self.options.module == AMD {
+                return;
+            }
             let require = self.require(n);
             let statement = self.statement(require);
             self.f.range_of(statement, n);
@@ -736,7 +921,10 @@ impl CommonJs<'_> {
         let default = self.child(clause, F::Name);
         let bindings = self.child(clause, F::NamedBindings);
         let namespace = bindings != 0 && self.kind(bindings) == k::NAMESPACE_IMPORT;
-        let mut require = self.require(n);
+        // AMD is given the module, by the name it would have been declared with.
+        let amd = self.options.module == AMD;
+        let mut require = if amd { 0 } else { self.require(n) };
+        let mut helper = 0;
         if self.options.es_module_interop {
             // Both the default and other names need the whole namespace.
             let elements = if bindings != 0 && !namespace { self.elements(bindings, F::Elements) } else { Vec::new() };
@@ -750,28 +938,46 @@ impl CommonJs<'_> {
                 .count();
             let others = elements.len() - defaults;
             if namespace || defaults > 0 && others > 0 || others > 0 && default != 0 {
-                require = self.import_star(require);
+                helper = 1;
             } else if default != 0 || defaults > 0 {
-                require = self.import_default(require);
+                helper = 2;
             }
         }
+        let parameter = if namespace && default == 0 { self.text(self.child(bindings, F::Name)) } else { self.module_name(n) };
+        if self.options.module != COMMONJS {
+            let name = self.f.identifier(&parameter);
+            self.depend(n, Some(name));
+        }
+        if amd {
+            require = self.f.identifier(&parameter);
+        }
+        require = match helper {
+            1 => self.import_star(require),
+            2 => self.import_default(require),
+            _ => require,
+        };
         let mut variables = Vec::new();
-        if namespace && default == 0 {
-            let name = self.text(self.child(bindings, F::Name));
-            variables.push(self.declaration(&name, require));
-        } else {
-            let generated = self.module_name(n);
-            variables.push(self.declaration(&generated, require));
-            if namespace && default != 0 {
-                let name = self.text(self.child(bindings, F::Name));
-                let value = self.f.identifier(&generated);
-                variables.push(self.declaration(&name, value));
+        if amd {
+            if helper != 0 {
+                let target = self.f.identifier(&parameter);
+                let assignment = self.assign(target, require);
+                let statement = self.statement(assignment);
+                self.assignments.push(statement);
             }
+        } else {
+            variables.push(self.declaration(&parameter, require));
         }
-        let statement = self.declarations(variables, true);
-        self.f.range_of(statement, n);
-        self.f.set_original(statement, n);
-        out.push(statement);
+        if namespace && default != 0 {
+            let name = self.text(self.child(bindings, F::Name));
+            let value = self.f.identifier(&parameter);
+            variables.push(self.declaration(&name, value));
+        }
+        if !variables.is_empty() {
+            let statement = self.declarations(variables, true);
+            self.f.range_of(statement, n);
+            self.f.set_original(statement, n);
+            out.push(statement);
+        }
 
         // The exports of what is imported.
         if self.export_equals != 0 {
@@ -797,7 +1003,18 @@ impl CommonJs<'_> {
 
     fn import_equals(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
         let name = self.child(n, F::Name);
-        let require = self.require(n);
+        if self.options.module != COMMONJS {
+            let text = self.text(name);
+            let parameter = self.f.identifier(&text);
+            self.depend(n, Some(parameter));
+        }
+        let amd = self.options.module == AMD;
+        let require = if amd {
+            let text = self.text(name);
+            self.f.identifier(&text)
+        } else {
+            self.require(n)
+        };
         if self.has_modifier(n, k::EXPORT_KEYWORD) {
             let target = self.exports_member(name);
             let value = self.assign(target, require);
@@ -805,7 +1022,7 @@ impl CommonJs<'_> {
             self.f.range_of(statement, n);
             self.f.set_original(statement, n);
             out.push(statement);
-        } else {
+        } else if !amd {
             let text = self.text(name);
             let declaration = self.declaration(&text, require);
             let statement = self.declarations(vec![declaration], true);
@@ -824,14 +1041,32 @@ impl CommonJs<'_> {
             return;
         }
         let clause = self.child(n, F::ExportClause);
+        let amd = self.options.module == AMD;
+        // UMD names no parameters, so makes no names for them.
+        if self.options.module == UMD {
+            self.depend(n, None);
+        }
+        if amd {
+            let parameter = if clause != 0 && self.kind(clause) == k::NAMESPACE_EXPORT {
+                let name = self.child(clause, F::Name);
+                let text = self.text(name);
+                if text == units("default") || self.kind(name) == k::STRING_LITERAL { self.module_name(n) } else { text }
+            } else {
+                self.module_name(n)
+            };
+            let parameter = self.f.identifier(&parameter);
+            self.depend(n, Some(parameter));
+        }
         if clause != 0 && self.kind(clause) == k::NAMED_EXPORTS {
             let generated = self.module_name(n);
-            let require = self.require(n);
-            let declaration = self.declaration(&generated, require);
-            let statement = self.declarations(vec![declaration], false);
-            self.f.range_of(statement, n);
-            self.f.set_original(statement, n);
-            out.push(statement);
+            if !amd {
+                let require = self.require(n);
+                let declaration = self.declaration(&generated, require);
+                let statement = self.declarations(vec![declaration], false);
+                self.f.range_of(statement, n);
+                self.f.set_original(statement, n);
+                out.push(statement);
+            }
             for specifier in self.elements(clause, F::Elements) {
                 let property = self.child(specifier, F::PropertyName);
                 let exported = self.child(specifier, F::Name);
@@ -849,7 +1084,13 @@ impl CommonJs<'_> {
             }
         } else if clause != 0 {
             let name = self.child(clause, F::Name);
-            let mut value = self.require(n);
+            let mut value = if amd {
+                let text = self.text(name);
+                let parameter = if text == units("default") || self.kind(name) == k::STRING_LITERAL { self.module_name(n) } else { text };
+                self.f.identifier(&parameter)
+            } else {
+                self.require(n)
+            };
             if self.options.es_module_interop {
                 value = self.import_star(value);
             }
@@ -861,7 +1102,12 @@ impl CommonJs<'_> {
         } else {
             self.f.helper(h::CREATE_BINDING_PRIORITY, h::CREATE_BINDING);
             self.f.helper(h::EXPORT_STAR_PRIORITY, h::EXPORT_STAR);
-            let require = self.require(n);
+            let require = if amd {
+                let generated = self.module_name(n);
+                self.f.identifier(&generated)
+            } else {
+                self.require(n)
+            };
             let exports = self.identifier("exports");
             let call = self.helper_call("__exportStar", vec![require, exports]);
             let statement = self.statement(call);
@@ -1088,6 +1334,59 @@ impl CommonJs<'_> {
         if self.options.target < 2 || !inline {
             self.unsupported = true;
         }
+        match self.options.module {
+            AMD => return self.asynchronous_require(argument),
+            UMD => {
+                // Both forms read the argument.
+                self.sync_require = true;
+                let condition = self.identifier("__syncRequire");
+                let when_true = self.resolved_require(argument);
+                let again = if argument != 0 { self.f.clone_node(argument) } else { 0 };
+                let when_false = self.asynchronous_require(again);
+                let question = self.f.token(k::QUESTION_TOKEN);
+                let colon = self.f.token(k::COLON_TOKEN);
+                return self.f.make(k::CONDITIONAL_EXPRESSION, &[(F::Condition, condition), (F::QuestionToken, question), (F::WhenTrue, when_true), (F::ColonToken, colon), (F::WhenFalse, when_false)]);
+            }
+            _ => {}
+        }
+        self.resolved_require(argument)
+    }
+
+    /// `new Promise((resolve_1, reject_1) => { require([m], resolve_1, reject_1); })`
+    fn asynchronous_require(&mut self, argument: NodeId) -> NodeId {
+        let resolve = self.unique("resolve");
+        let reject = self.unique("reject");
+        let names = [self.f.identifier(&resolve), self.f.identifier(&reject)];
+        let parameters: Vec<NodeId> = names.iter().map(|&name| self.f.make(k::PARAMETER, &[(F::Name, name)])).collect();
+        let parameters = self.f.list(parameters);
+        let elements = if argument == 0 { Vec::new() } else { vec![argument] };
+        let elements = self.f.list(elements);
+        let array = self.f.make(k::ARRAY_LITERAL_EXPRESSION, &[(F::Elements, elements)]);
+        let resolve = self.f.identifier(&resolve);
+        let reject = self.f.identifier(&reject);
+        let call = self.helper_call("require", vec![array, resolve, reject]);
+        let statement = self.statement(call);
+        let statements = self.f.list(vec![statement]);
+        let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
+        let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
+        let function = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, body)]);
+        let class = self.identifier("Promise");
+        let arguments = self.f.list(vec![function]);
+        let promise = self.f.make(k::NEW_EXPRESSION, &[(F::Expression, class), (F::Arguments, arguments)]);
+        if !self.options.es_module_interop {
+            return promise;
+        }
+        self.f.helper(h::CREATE_BINDING_PRIORITY, h::CREATE_BINDING);
+        self.f.helper(h::SET_MODULE_DEFAULT_PRIORITY, h::SET_MODULE_DEFAULT);
+        self.f.helper(h::IMPORT_STAR_PRIORITY, h::IMPORT_STAR);
+        let name = self.identifier("then");
+        let then = self.access(promise, name);
+        let star = self.identifier("__importStar");
+        self.call(then, vec![star])
+    }
+
+    /// `Promise.resolve().then(() => require(m))`
+    fn resolved_require(&mut self, argument: NodeId) -> NodeId {
         let promise = self.method("Promise", "resolve", Vec::new());
         let arguments = if argument == 0 { Vec::new() } else { vec![argument] };
         let mut require = self.helper_call("require", arguments);

@@ -3,7 +3,6 @@
 //! nothing rather than wrongly.
 
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, LIST_BIT};
-use ferroedit_ts_syntax::hash::HashMap;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;

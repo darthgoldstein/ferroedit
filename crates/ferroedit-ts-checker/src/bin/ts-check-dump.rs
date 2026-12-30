@@ -668,7 +668,7 @@ fn emit_output(program: &Program, roots: &[String]) -> String {
             json_string(&name.encode_utf16().collect::<Vec<_>>(), &mut out);
             out.push(',');
             json_string(text, &mut out);
-            out.push_str(",0]");
+            out.push_str(if written.byte_order_mark { ",1]" } else { ",0]" });
         }
         out.push_str("]]");
     }

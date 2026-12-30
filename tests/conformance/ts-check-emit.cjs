@@ -72,7 +72,13 @@ module.exports = () => {
     for (const [suffix, options] of [['', { module: 1 }], ['-interop', { module: 1, esModuleInterop: true }]]) {
       cases.push({ name: `commonjs-${name}${suffix}`, files, options });
     }
+    for (const [kind, module] of [['amd', 2], ['umd', 3]]) {
+      cases.push({ name: `${kind}-${name}`, files, options: { module } });
+      cases.push({ name: `${kind}-${name}-interop`, files, options: { module, esModuleInterop: true } });
+    }
   }
+  cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
+  cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {
     'collisions': 'import { a } from "./m";\nimport { x } from "./side/m";\nconst m_1 = 1;\na; x; m_1;\n',
     'heritage': 'import { B } from "./m";\nimport d from "./m";\nexport class C extends B { m(x: typeof d) { return new d(); } }\nexport class D extends C {}\n',
@@ -113,5 +119,8 @@ module.exports = () => {
   cases.push(one('tsx', 'const a: number = 1;\nexport const b = <div id={a as any}>x</div>;\n', { jsx: 1 }, 'tsx'));
   // Programs of the other checks: mostly types, classes and expressions.
   cases.push(...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')());
+  for (const options of [{ noEmit: true }, { noEmit: false }, { emitBOM: true }]) {
+    cases.push(one(`more-${Object.keys(options)}-${Object.values(options)}`, 'export const a: number = 1;\n', options));
+  }
   return cases;
 };

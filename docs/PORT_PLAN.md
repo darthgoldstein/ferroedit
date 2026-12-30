@@ -1580,13 +1580,9 @@ divergences.
     Gaps: of the 65 quick-fix names a text scan of the pinned
     file finds, `fixEnableJsxFlag`, `fixModuleOption` and
     `fixTargetOption` are not ported: all three return nothing without
-    a config file, which the worker has none of. On real packages
-    given as extra cases (2026-12-28) hover still differs at some
-    positions: `zod` at 62 (57 are the order of literal types in a
-    union, 3 to 5 add default type arguments inside a qualified name),
-    `pdf-lib` at 1 (a method on a union of classes prints two return
-    types for TypeScript's one) and `ajv` at 1 (a signature is cut short
-    with `... 1 more ...`). Emit: `getEmitOutput` writes JavaScript for
+    a config file, which the worker has none of. Hover also matches
+    at every name of the 15 real packages given as extra cases
+    (`MORE_CASES`, 2026-12-30). Emit: `getEmitOutput` writes JavaScript for
     ECMAScript, CommonJS, AMD and UMD modules of targets ES2015 to ESNext, with
     types removed; `enum`, `namespace`, parameter properties, JSX and
     `experimentalDecorators` transformed; and class fields, optional

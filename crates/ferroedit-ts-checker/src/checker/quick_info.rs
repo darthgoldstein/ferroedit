@@ -300,7 +300,7 @@ impl<'p> Checker<'p> {
         let filtered = matches!(self.kind(literal), k::OBJECT_LITERAL_EXPRESSION | k::JSX_ATTRIBUTES);
         let mut kept = Vec::new();
         for &t in &types {
-            if !filtered || !self.is_invalid_due_to_discriminant(t, literal) {
+            if !filtered || !self.is_type_invalid_due_to_union_discriminant(t, literal) {
                 kept.push(t);
             }
         }
@@ -328,25 +328,6 @@ impl<'p> Checker<'p> {
     }
 
     /// `isTypeInvalidDueToUnionDiscriminant`
-    fn is_invalid_due_to_discriminant(&mut self, contextual: TypeId, literal: Node) -> bool {
-        for property in self.elements(literal, F::Properties) {
-            let name = self.name(property);
-            if name.is_none() {
-                continue;
-            }
-            let Some(name) = self.get_property_name_for_property_name_node(name) else { continue };
-            let Some(expected) = self.get_type_of_property_of_type(contextual, name) else { continue };
-            if !self.is_literal_type(expected) {
-                continue;
-            }
-            let actual = self.get_type_of_node(property);
-            if !self.is_type_assignable_to(actual, expected) {
-                return true;
-            }
-        }
-        false
-    }
-
     /// `getMeaningFromLocation`
     pub(crate) fn meaning_from_location(&mut self, node: Node) -> u32 {
         let parent = self.parent(node);

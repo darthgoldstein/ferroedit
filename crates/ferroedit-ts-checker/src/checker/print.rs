@@ -507,6 +507,11 @@ impl<'p> Checker<'p> {
             }
             return (concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")]), builder.length);
         }
+        // `typeParametersToTypeParameterDeclarations` reads the symbol itself: an import of a
+        // generic declaration writes none.
+        if self.symbol(container).flags & (sf::CLASS | sf::INTERFACE | sf::TYPE_ALIAS) == 0 {
+            return (Vec::new(), length);
+        }
         (self.type_parameters_to_display(&parameters, enclosing), length)
     }
 
@@ -1710,10 +1715,7 @@ impl<'p> Checker<'p> {
                 let written = self.written_return_type(declaration);
                 let reused = match written {
                     Some(written) => self.reuse_annotation(declaration, written, returned, false, builder),
-                    None => match self.asserted_return_type(declaration) {
-                        Some(node) if self.get_type_from_type_node(node) == returned => self.try_reuse_type_node(node, builder),
-                        _ => None,
-                    },
+                    None => self.single_return_type(declaration, returned, builder),
                 };
                 match reused {
                     Some(reused) => reused.text,
@@ -2004,9 +2006,10 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// The type a function without a written return type asserts in its one `return`, which is
-    /// written back as it stands.
-    fn asserted_return_type(&mut self, declaration: Node) -> Option<Node> {
+    /// The return type of a function without a written one, read off its one `return`
+    /// (`typeFromSingleReturnExpression`). TypeScript writes this for the declaration of a
+    /// signature even where the signature, one of a union, returns more.
+    fn single_return_type(&mut self, declaration: Node, returned: TypeId, builder: &mut Builder) -> Option<Printed> {
         if declaration.is_none()
             || !matches!(
                 self.kind(declaration),
@@ -2020,7 +2023,8 @@ impl<'p> Checker<'p> {
         if body.is_none() {
             return None;
         }
-        let mut expression = if self.kind(body) == k::BLOCK {
+        let block = self.kind(body) == k::BLOCK;
+        let mut expression = if block {
             match self.return_statements(body)[..] {
                 [one] if self.parent(one) == body => self.expression(one),
                 _ => return None,
@@ -2028,24 +2032,117 @@ impl<'p> Checker<'p> {
         } else {
             body
         };
-        while expression.is_some() {
-            match self.kind(expression) {
-                k::PARENTHESIZED_EXPRESSION => expression = self.expression(expression),
-                k::AS_EXPRESSION | k::TYPE_ASSERTION_EXPRESSION => {
-                    let node = self.type_node(expression);
-                    return (node.is_some() && !self.is_const_type_reference(node)).then_some(node);
+        if expression.is_none() {
+            return None;
+        }
+        let contextual = self.is_contextually_typed_return(expression);
+        while self.kind(expression) == k::PARENTHESIZED_EXPRESSION {
+            expression = self.expression(expression);
+        }
+        let kind = self.kind(expression);
+        if matches!(kind, k::AS_EXPRESSION | k::TYPE_ASSERTION_EXPRESSION) {
+            let node = self.type_node(expression);
+            if node.is_some() && !self.is_const_type_reference(node) {
+                return (self.get_type_from_type_node(node) == returned).then(|| self.try_reuse_type_node(node, builder)).flatten();
+            }
+            return None;
+        }
+        if contextual {
+            return None;
+        }
+        let keyword = match kind {
+            k::NUMERIC_LITERAL => "number",
+            k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TEMPLATE_EXPRESSION => "string",
+            k::BIG_INT_LITERAL => "bigint",
+            k::TRUE_KEYWORD | k::FALSE_KEYWORD => "boolean",
+            k::NULL_KEYWORD if self.strict_null_checks() => "null",
+            k::NULL_KEYWORD => "any",
+            k::IDENTIFIER if self.get_resolved_symbol(expression) == self.undefined_symbol => "undefined",
+            k::PREFIX_UNARY_EXPRESSION => self.prefixed_literal(expression)?,
+            // A literal of an arrow's own body is left to the signature, and so is an object
+            // literal that can be written from its syntax (which TypeScript does not do yet).
+            k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION | k::CLASS_EXPRESSION | k::ARROW_FUNCTION | k::FUNCTION_EXPRESSION
+                if (block || matches!(kind, k::ARROW_FUNCTION | k::FUNCTION_EXPRESSION | k::CLASS_EXPRESSION))
+                    && (kind != k::OBJECT_LITERAL_EXPRESSION || self.needs_inferred_object_type(expression)) =>
+            {
+                let t = self.get_type_of_expression(expression);
+                let t = self.get_regular_type_of_literal_type(t);
+                let mut t = self.get_widened_type(t);
+                if t == returned {
+                    return None;
                 }
-                _ => break,
+                if builder.mapper != 0 {
+                    t = self.instantiate_type(t, builder.mapper);
+                }
+                return Some(self.print_type(t, builder));
+            }
+            _ => return None,
+        };
+        builder.length += keyword.len() + 1;
+        Some(Printed::atom(utf16(keyword)))
+    }
+
+    /// The opposite of `canGetTypeFromObjectLiteral`.
+    fn needs_inferred_object_type(&mut self, literal: Node) -> bool {
+        for property in self.elements(literal, F::Properties) {
+            if matches!(self.kind(property), k::SHORTHAND_PROPERTY_ASSIGNMENT | k::SPREAD_ASSIGNMENT) {
+                return true;
+            }
+            let name = self.name(property);
+            if name.is_none() {
+                continue;
+            }
+            match self.kind(name) {
+                k::PRIVATE_IDENTIFIER => return true,
+                k::COMPUTED_PROPERTY_NAME => {
+                    let expression = self.expression(name);
+                    let primitive = matches!(self.kind(expression), k::NUMERIC_LITERAL | k::STRING_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL)
+                        || self.kind(expression) == k::PREFIX_UNARY_EXPRESSION && self.prefixed_literal(expression).is_some();
+                    if !primitive {
+                        return true;
+                    }
+                }
+                _ => {}
             }
         }
-        None
+        false
+    }
+
+    fn prefixed_literal(&mut self, node: Node) -> Option<&'static str> {
+        if self.operator(node) != k::MINUS_TOKEN && self.operator(node) != k::PLUS_TOKEN {
+            return None;
+        }
+        let operand = self.child(node, F::Operand);
+        match self.kind(operand) {
+            k::NUMERIC_LITERAL => Some("number"),
+            k::BIG_INT_LITERAL if self.operator(node) == k::MINUS_TOKEN => Some("bigint"),
+            _ => None,
+        }
+    }
+
+    /// `isContextuallyTyped` of the one return expression.
+    fn is_contextually_typed_return(&mut self, expression: Node) -> bool {
+        let mut node = self.parent(expression);
+        while node.is_some() {
+            match self.kind(node) {
+                k::CALL_EXPRESSION | k::JSX_ELEMENT | k::JSX_EXPRESSION => return true,
+                _ => {
+                    if !self.is_function_like_declaration(node) && self.get_effective_type_annotation_node(node).is_some() {
+                        return true;
+                    }
+                }
+            }
+            node = self.parent(node);
+        }
+        false
     }
 
     fn print_parameter(&mut self, parameter: Parameter, builder: &mut Builder) -> Vec<u16> {
         let symbol = match parameter {
             Parameter::Element { name, t, rest, optional } => {
-                builder.length += name.len() + 3;
+                // The type is written first, then the name is counted.
                 let type_text = self.print_type(t, builder).text;
+                builder.length += name.len() + 3;
                 let dots = if rest { "..." } else { "" };
                 let question = if optional { "?" } else { "" };
                 return concat(&[&utf16(dots), &name, &utf16(question), &utf16(": "), &type_text]);

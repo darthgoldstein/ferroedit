@@ -90,7 +90,7 @@ pub fn transform(f: &mut Factory, options: &Options) -> bool {
         let hoisted = t.hoisted.pop().unwrap_or_default();
         if !hoisted.is_empty() {
             let statements = t.elements(new, F::Statements);
-            let statements = t.with_variables(statements, hoisted);
+            let statements = t.f.declare_variables(statements, hoisted);
             let list = t.f.tree.list(new, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
             let slot = t.f.list_at(statements, list.0, list.1);
             t.f.tree.root = t.f.update(new, &[(F::Statements, slot)]);
@@ -259,29 +259,6 @@ impl Down<'_> {
             || (k::BREAK_KEYWORD..=k::OF_KEYWORD).contains(&kind)
     }
 
-    fn with_variables(&mut self, mut statements: Vec<NodeId>, names: Vec<NodeId>) -> Vec<NodeId> {
-        let declarations = names.into_iter().map(|name| self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, name)])).collect();
-        let declarations = self.f.list(declarations);
-        let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
-        let statement = self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]);
-        self.f.custom_prologue.insert(statement);
-        let prologue = statements
-            .iter()
-            .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
-            .count();
-        statements.insert(prologue, statement);
-        statements
-    }
-
-    fn return_block(&mut self, expression: NodeId) -> NodeId {
-        let statement = self.f.make(k::RETURN_STATEMENT, &[(F::Expression, expression)]);
-        self.f.range_of(statement, expression);
-        let statements = self.f.list(vec![statement]);
-        let block = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
-        self.f.range_of(block, expression);
-        block
-    }
-
     // ---- functions ---------------------------------------------------------------------------
 
     /// A function, whose temporaries are its own.
@@ -298,9 +275,9 @@ impl Down<'_> {
         let hoisted = self.hoisted.pop().unwrap_or_default();
         if !hoisted.is_empty() {
             let body = self.child(new, F::Body);
-            let body = if self.kind(body) == k::BLOCK { body } else { self.return_block(body) };
+            let body = if self.kind(body) == k::BLOCK { body } else { self.f.return_block(body) };
             let statements = self.elements(body, F::Statements);
-            let statements = self.with_variables(statements, hoisted);
+            let statements = self.f.declare_variables(statements, hoisted);
             let list = self.f.tree.list(body, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
             let slot = self.f.list_at(statements, list.0, list.1);
             let body = self.f.update(body, &[(F::Statements, slot)]);
@@ -326,7 +303,7 @@ impl Down<'_> {
         self.f.helper(AWAITER_PRIORITY, AWAITER);
         let arrow = self.kind(n) == k::ARROW_FUNCTION;
         let body = self.child(n, F::Body);
-        let inner = if self.kind(body) == k::BLOCK { body } else { self.return_block(body) };
+        let inner = if self.kind(body) == k::BLOCK { body } else { self.f.return_block(body) };
         let star = self.f.token(k::ASTERISK_TOKEN);
         let parameters = self.f.list(Vec::new());
         let arrow_arguments;

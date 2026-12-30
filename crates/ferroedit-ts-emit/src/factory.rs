@@ -122,6 +122,36 @@ impl Factory {
         name
     }
 
+    /// `var _a, _b;` after the directives of `statements`.
+    pub fn declare_variables(&mut self, mut statements: Vec<NodeId>, names: Vec<NodeId>) -> Vec<NodeId> {
+        let declarations = names.into_iter().map(|name| self.make(k::VARIABLE_DECLARATION, &[(F::Name, name)])).collect();
+        let declarations = self.list(declarations);
+        let list = self.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+        let statement = self.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]);
+        self.custom_prologue.insert(statement);
+        let prologue = statements
+            .iter()
+            .take_while(|&&s| self.tree.kind(s) == k::EXPRESSION_STATEMENT && self.tree.kind(self.tree.child(s, F::Expression)) == k::STRING_LITERAL)
+            .count();
+        statements.insert(prologue, statement);
+        statements
+    }
+
+    pub fn return_block(&mut self, expression: NodeId) -> NodeId {
+        // The parentheses a concise body needed are not needed after `return`.
+        let expression = if expression >= self.parsed && self.tree.kind(expression) == k::PARENTHESIZED_EXPRESSION {
+            self.tree.child(expression, F::Expression)
+        } else {
+            expression
+        };
+        let statement = self.make(k::RETURN_STATEMENT, &[(F::Expression, expression)]);
+        self.range_of(statement, expression);
+        let statements = self.list(vec![statement]);
+        let block = self.make(k::BLOCK, &[(F::Statements, statements)]);
+        self.range_of(block, expression);
+        block
+    }
+
     /// An identifier named `base_1`, `base_2`, … when it is printed.
     pub fn unique_identifier(&mut self, base: &[u16]) -> NodeId {
         let name = self.identifier(&[]);

@@ -32,7 +32,6 @@ struct CommonJs<'a> {
     bindings: HashMap<NodeId, Vec<NodeId>>,
     export_equals: NodeId,
     hoisted: Vec<NodeId>,
-    temporaries: u32,
     /// The modules an AMD or UMD module needs, with the parameter each is bound to.
     dependencies: Vec<(NodeId, Option<NodeId>)>,
     /// What AMD does to its parameters before the body.
@@ -82,7 +81,6 @@ pub fn transform(
         bindings: HashMap::default(),
         export_equals: 0,
         hoisted: Vec::new(),
-        temporaries: 0,
         unsupported: false,
         dependencies: Vec::new(),
         assignments: Vec::new(),
@@ -558,15 +556,7 @@ impl CommonJs<'_> {
                 k::VARIABLE_STATEMENT if self.has_modifier(statement, k::EXPORT_KEYWORD) => {
                     let list = self.child(statement, F::DeclarationList);
                     for declaration in self.elements(list, F::Declarations) {
-                        let name = self.child(declaration, F::Name);
-                        if self.kind(name) != k::IDENTIFIER {
-                            self.unsupported = true;
-                            continue;
-                        }
-                        let original = self.f.original(declaration);
-                        if self.add_name(&mut info, original, name) {
-                            info.names.push(name);
-                        }
+                        self.collect_variable(&mut info, declaration);
                     }
                 }
                 k::FUNCTION_DECLARATION if self.has_modifier(statement, k::EXPORT_KEYWORD) => {
@@ -590,6 +580,23 @@ impl CommonJs<'_> {
             }
         }
         info
+    }
+
+    /// The names a declaration binds, through its patterns.
+    fn collect_variable(&mut self, info: &mut Info, declaration: NodeId) {
+        let name = self.child(declaration, F::Name);
+        if matches!(self.kind(name), k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
+            for element in self.elements(name, F::Elements) {
+                if self.kind(element) == k::BINDING_ELEMENT {
+                    self.collect_variable(info, element);
+                }
+            }
+            return;
+        }
+        let original = self.f.original(declaration);
+        if self.add_name(info, original, name) {
+            info.names.push(name);
+        }
     }
 
     fn collect_specifiers(&mut self, info: &mut Info, declaration: NodeId, clause: NodeId) {
@@ -830,10 +837,9 @@ impl CommonJs<'_> {
             for declaration in self.elements(list, F::Declarations) {
                 let (name, initializer) = (self.child(declaration, F::Name), self.child(declaration, F::Initializer));
                 if self.kind(name) != k::IDENTIFIER {
-                    self.unsupported = true;
-                    continue;
-                }
-                if !self.parsed_node(name) {
+                    let value = if initializer != 0 { Some(self.one(initializer)) } else { None };
+                    self.destructure(name, value, &mut expressions);
+                } else if !self.parsed_node(name) {
                     // The variable of an `enum` or namespace: its assignment is exported.
                     local = true;
                     variables.push(declaration);
@@ -890,14 +896,132 @@ impl CommonJs<'_> {
         for declaration in self.elements(list, F::Declarations) {
             let name = self.child(declaration, F::Name);
             if self.kind(name) != k::IDENTIFIER {
-                if !self.specifiers.is_empty() {
-                    self.unsupported = true;
-                }
+                self.exports_of_pattern(name, out);
                 continue;
             }
             if self.child(declaration, F::Initializer) != 0 {
                 let text = self.text(name);
-                self.exports_of(&text, 0, &mut HashSet::default(), false, out);
+                let location = if self.parsed_node(name) { name } else { 0 };
+                self.exports_of(&text, location, &mut HashSet::default(), false, out);
+            }
+        }
+    }
+
+    fn exports_of_pattern(&mut self, pattern: NodeId, out: &mut Vec<NodeId>) {
+        for element in self.elements(pattern, F::Elements) {
+            if self.kind(element) != k::BINDING_ELEMENT {
+                continue;
+            }
+            let name = self.child(element, F::Name);
+            if self.kind(name) == k::IDENTIFIER {
+                let text = self.text(name);
+                self.exports_of(&text, name, &mut HashSet::default(), false, out);
+            } else {
+                self.exports_of_pattern(name, out);
+            }
+        }
+    }
+
+    // ---- destructured exports ----------------------------------------------------------------
+
+    /// A hoisted `_a`.
+    fn variable(&mut self) -> NodeId {
+        let name = self.f.temporary();
+        self.hoisted.push(name);
+        name
+    }
+
+    /// `value` as something that can be read more than once.
+    fn readable(&mut self, value: NodeId, reuse: bool, out: &mut Vec<NodeId>) -> NodeId {
+        if reuse && self.kind(value) == k::IDENTIFIER {
+            return value;
+        }
+        let name = self.variable();
+        out.push(self.assign(name, value));
+        name
+    }
+
+    /// `export const { a, b: [c] } = value` as the assignments to `exports`.
+    fn destructure(&mut self, pattern: NodeId, value: Option<NodeId>, out: &mut Vec<NodeId>) {
+        let Some(mut value) = value else {
+            self.unsupported = true;
+            return;
+        };
+        let elements = self.elements(pattern, F::Elements);
+        let object = self.kind(pattern) == k::OBJECT_BINDING_PATTERN;
+        let all_omitted = !object && elements.iter().all(|&e| self.kind(e) != k::BINDING_ELEMENT);
+        if elements.len() != 1 || all_omitted {
+            value = self.readable(value, !elements.is_empty(), out);
+        }
+        for (i, element) in elements.into_iter().enumerate() {
+            if self.kind(element) != k::BINDING_ELEMENT {
+                continue;
+            }
+            let rest = self.child(element, F::DotDotDotToken) != 0;
+            let name = self.child(element, F::Name);
+            let part = if object {
+                let property = self.child(element, F::PropertyName);
+                let property = if property != 0 { property } else { name };
+                if rest {
+                    self.unsupported = true;
+                    continue;
+                }
+                match self.kind(property) {
+                    k::IDENTIFIER => {
+                        let text = self.text(property);
+                        let member = self.f.identifier(&text);
+                        self.access(value, member)
+                    }
+                    k::STRING_LITERAL | k::NUMERIC_LITERAL => {
+                        self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, value), (F::ArgumentExpression, property)])
+                    }
+                    _ => {
+                        self.unsupported = true;
+                        continue;
+                    }
+                }
+            } else if rest {
+                let member = self.identifier("slice");
+                let callee = self.access(value, member);
+                let from = self.f.number(&i.to_string());
+                self.call(callee, vec![from])
+            } else {
+                let index = self.f.number(&i.to_string());
+                self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, value), (F::ArgumentExpression, index)])
+            };
+            let mut part = part;
+            let initializer = self.child(element, F::Initializer);
+            if initializer != 0 {
+                let initializer_kind = self.kind(initializer);
+                let initializer = self.one(initializer);
+                let read = self.readable(part, true, out);
+                let void = self.void_zero();
+                let missing = self.binary(read, k::EQUALS_EQUALS_EQUALS_TOKEN, void);
+                let question = self.f.token(k::QUESTION_TOKEN);
+                let colon = self.f.token(k::COLON_TOKEN);
+                part = self.f.make(
+                    k::CONDITIONAL_EXPRESSION,
+                    &[(F::Condition, missing), (F::QuestionToken, question), (F::WhenTrue, initializer), (F::ColonToken, colon), (F::WhenFalse, read)],
+                );
+                let inline = matches!(initializer_kind, k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TRUE_KEYWORD | k::FALSE_KEYWORD | k::NULL_KEYWORD);
+                if !inline && self.kind(name) != k::IDENTIFIER {
+                    part = self.readable(part, true, out);
+                }
+            }
+            if self.kind(name) == k::IDENTIFIER {
+                let target = self.exports_member(name);
+                self.f.range_of(target, name);
+                let mut assignment = self.assign(target, part);
+                // `export { name as other }` assigns along with the declaration.
+                let text = self.text(name);
+                for specifier in self.specifiers.get(&text).cloned().unwrap_or_default() {
+                    let exported = self.child(specifier, F::Name);
+                    let target = self.exports_member(exported);
+                    assignment = self.assign(target, assignment);
+                }
+                out.push(assignment);
+            } else {
+                self.destructure(name, Some(part), out);
             }
         }
     }
@@ -1160,7 +1284,7 @@ impl CommonJs<'_> {
             *self.f.reference_locations.get(&n)?
         };
         let text = self.text(n);
-        if self.parsed_node(n) && self.resolver.referenced_export_container(n) == self.parsed.root {
+        if self.resolver.referenced_export_container(location) == self.parsed.root {
             let exports = self.identifier("exports");
             let access = self.access(exports, n);
             self.f.range_of(access, n);
@@ -1271,9 +1395,8 @@ impl CommonJs<'_> {
                         let mut temporary = None;
                         if kind == k::POSTFIX_UNARY_EXPRESSION {
                             if !discarded {
-                                let name = self.temporary();
-                                let target = self.f.identifier(&name);
-                                expression = self.assign(target, expression);
+                                let name = self.variable();
+                                expression = self.assign(name, expression);
                                 self.f.range_of(expression, n);
                                 temporary = Some(name);
                             }
@@ -1287,8 +1410,7 @@ impl CommonJs<'_> {
                             self.f.range_of(expression, n);
                         }
                         if let Some(name) = temporary {
-                            let value = self.f.identifier(&name);
-                            expression = self.binary(expression, k::COMMA_TOKEN, value);
+                            expression = self.binary(expression, k::COMMA_TOKEN, name);
                             self.f.range_of(expression, n);
                         }
                         return Visited::One(expression);
@@ -1304,34 +1426,36 @@ impl CommonJs<'_> {
                 };
                 Visited::One(self.f.update(n, &[(F::Expression, new)]))
             }
+            _ if u::is_function_like_kind(kind) && self.child(n, F::Body) != 0 => Visited::One(self.function_scope(n)),
             _ => Visited::One(visit_each_child(self, n)),
         }
     }
 
-    fn temporary(&mut self) -> Vec<u16> {
-        loop {
-            let i = self.temporaries;
-            self.temporaries += 1;
-            if i == 8 || i == 13 {
-                continue;
+    /// A function, whose temporaries are its own.
+    fn function_scope(&mut self, n: NodeId) -> NodeId {
+        let outer = std::mem::take(&mut self.hoisted);
+        let mut new = visit_each_child(self, n);
+        let hoisted = std::mem::replace(&mut self.hoisted, outer);
+        if !hoisted.is_empty() {
+            let mut body = self.child(new, F::Body);
+            if self.kind(body) != k::BLOCK {
+                body = self.f.return_block(body);
             }
-            let name = if i < 26 { format!("_{}", char::from(b'a' + i as u8)) } else { format!("_{}", i - 26) };
-            let name = units(&name);
-            if self.f.tree.atoms.find(&name).is_none() {
-                let hoisted = self.f.identifier(&name);
-                self.hoisted.push(hoisted);
-                return name;
-            }
+            let statements = self.elements(body, F::Statements);
+            let statements = self.f.declare_variables(statements, hoisted);
+            let list = self.f.tree.list(body, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
+            let slot = self.f.list_at(statements, list.0, list.1);
+            let body = self.f.update(body, &[(F::Statements, slot)]);
+            new = self.f.update(new, &[(F::Body, body)]);
         }
+        new
     }
 
     /// `import("m")` as `Promise.resolve().then(() => require("m"))`.
     fn import_call(&mut self, n: NodeId) -> NodeId {
         let argument = self.elements(n, F::Arguments).first().copied().unwrap_or(0);
         let argument = self.one(argument);
-        let inline = argument == 0
-            || matches!(self.kind(argument), k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL);
-        if self.options.target < 2 || !inline {
+        if self.options.target < 2 {
             self.unsupported = true;
         }
         match self.options.module {
@@ -1339,17 +1463,29 @@ impl CommonJs<'_> {
             UMD => {
                 // Both forms read the argument.
                 self.sync_require = true;
+                let copiable = argument == 0
+                    || matches!(self.kind(argument), k::IDENTIFIER | k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL);
+                let (argument, assignment) = if copiable {
+                    (argument, None)
+                } else {
+                    let name = self.variable();
+                    (name, Some(self.assign(name, argument)))
+                };
                 let condition = self.identifier("__syncRequire");
-                let when_true = self.resolved_require(argument);
-                let again = if argument != 0 { self.f.clone_node(argument) } else { 0 };
+                let when_true = self.resolved_require(argument, assignment.is_some());
+                let again = if argument != 0 && assignment.is_none() { self.f.clone_node(argument) } else { argument };
                 let when_false = self.asynchronous_require(again);
                 let question = self.f.token(k::QUESTION_TOKEN);
                 let colon = self.f.token(k::COLON_TOKEN);
-                return self.f.make(k::CONDITIONAL_EXPRESSION, &[(F::Condition, condition), (F::QuestionToken, question), (F::WhenTrue, when_true), (F::ColonToken, colon), (F::WhenFalse, when_false)]);
+                let choice = self.f.make(k::CONDITIONAL_EXPRESSION, &[(F::Condition, condition), (F::QuestionToken, question), (F::WhenTrue, when_true), (F::ColonToken, colon), (F::WhenFalse, when_false)]);
+                return match assignment {
+                    Some(assignment) => self.binary(assignment, k::COMMA_TOKEN, choice),
+                    None => choice,
+                };
             }
             _ => {}
         }
-        self.resolved_require(argument)
+        self.resolved_require(argument, false)
     }
 
     /// `new Promise((resolve_1, reject_1) => { require([m], resolve_1, reject_1); })`
@@ -1385,15 +1521,37 @@ impl CommonJs<'_> {
         self.call(then, vec![star])
     }
 
-    /// `Promise.resolve().then(() => require(m))`
-    fn resolved_require(&mut self, argument: NodeId) -> NodeId {
-        let promise = self.method("Promise", "resolve", Vec::new());
-        let arguments = if argument == 0 { Vec::new() } else { vec![argument] };
+    /// `Promise.resolve().then(() => require(m))`. An argument that has to be read at once goes
+    /// through a template: ``Promise.resolve(`${m}`).then(s => require(s))``.
+    fn resolved_require(&mut self, argument: NodeId, inlineable: bool) -> NodeId {
+        let now = argument != 0
+            && !inlineable
+            && !matches!(
+                self.kind(argument),
+                k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TRUE_KEYWORD | k::FALSE_KEYWORD | k::NULL_KEYWORD | k::THIS_KEYWORD
+            );
+        let read = if now {
+            let head = self.f.token(k::TEMPLATE_HEAD);
+            let tail = self.f.token(k::TEMPLATE_TAIL);
+            let span = self.f.make(k::TEMPLATE_SPAN, &[(F::Expression, argument), (F::Literal, tail)]);
+            let spans = self.f.list(vec![span]);
+            vec![self.f.make(k::TEMPLATE_EXPRESSION, &[(F::Head, head), (F::TemplateSpans, spans)])]
+        } else {
+            Vec::new()
+        };
+        let promise = self.method("Promise", "resolve", read);
+        let arguments = if argument == 0 { Vec::new() } else if now { vec![self.identifier("s")] } else { vec![argument] };
+        let parameters = if now {
+            let name = self.identifier("s");
+            vec![self.parameter(name)]
+        } else {
+            Vec::new()
+        };
         let mut require = self.helper_call("require", arguments);
         if self.options.es_module_interop {
             require = self.import_star(require);
         }
-        let parameters = self.f.list(Vec::new());
+        let parameters = self.f.list(parameters);
         let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
         let function = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, require)]);
         let name = self.identifier("then");

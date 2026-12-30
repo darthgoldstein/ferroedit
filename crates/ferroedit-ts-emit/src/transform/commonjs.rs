@@ -149,6 +149,10 @@ impl CommonJs<'_> {
 
     fn exports_member(&mut self, name: NodeId) -> NodeId {
         let exports = self.identifier("exports");
+        // A name of the source names the member itself, so it is mapped.
+        if self.kind(name) == k::IDENTIFIER && self.parsed_node(name) {
+            return self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, exports), (F::Name, name)]);
+        }
         self.access(exports, name)
     }
 
@@ -255,9 +259,14 @@ impl CommonJs<'_> {
         }
     }
 
+    /// The specifier as a module is asked for by: a clone, which is not mapped.
+    fn module_specifier(&mut self, specifier: NodeId) -> NodeId {
+        if self.kind(specifier) == k::STRING_LITERAL { self.f.clone_node(specifier) } else { specifier }
+    }
+
     fn require(&mut self, declaration: NodeId) -> NodeId {
         let specifier = self.specifier_of(declaration);
-        let arguments = if specifier != 0 { vec![specifier] } else { Vec::new() };
+        let arguments = if specifier != 0 { vec![self.module_specifier(specifier)] } else { Vec::new() };
         self.helper_call("require", arguments)
     }
 
@@ -267,6 +276,7 @@ impl CommonJs<'_> {
     fn depend(&mut self, declaration: NodeId, parameter: Option<NodeId>) {
         let specifier = self.specifier_of(declaration);
         if specifier != 0 {
+            let specifier = self.module_specifier(specifier);
             self.dependencies.push((specifier, parameter));
         }
     }
@@ -453,7 +463,8 @@ impl CommonJs<'_> {
         for chunk in info.names.clone().chunks(50) {
             let mut value = self.void_zero();
             for &name in chunk {
-                let target = self.exports_member(name);
+                let exports = self.identifier("exports");
+                let target = self.access(exports, name);
                 value = self.assign(target, value);
             }
             out.push(self.statement(value));
@@ -651,7 +662,9 @@ impl CommonJs<'_> {
 
     fn export_expression(&mut self, name: NodeId, value: NodeId, live: bool) -> NodeId {
         if !live {
-            let target = self.exports_member(name);
+            // TypeScript names the member with a clone, which is not mapped.
+            let exports = self.identifier("exports");
+            let target = self.access(exports, name);
             return self.assign(target, value);
         }
         // `Object.defineProperty(exports, "name", { enumerable: true, get: ... })`
@@ -687,6 +700,11 @@ impl CommonJs<'_> {
     fn reference(&mut self, name: &[u16], location: NodeId) -> NodeId {
         let value = self.f.identifier(name);
         if location != 0 {
+            // What is substituted for it is mapped here; the name itself is not.
+            if self.parsed_node(location) {
+                self.f.range_of(value, location);
+                self.f.add_emit_flags(value, ef::NO_COMMENTS | ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
+            }
             self.f.reference_locations.insert(value, location);
             if let Some(access) = self.substitution(value) {
                 self.substitutions.insert(value, access);
@@ -838,7 +856,7 @@ impl CommonJs<'_> {
                 let (name, initializer) = (self.child(declaration, F::Name), self.child(declaration, F::Initializer));
                 if self.kind(name) != k::IDENTIFIER {
                     let value = if initializer != 0 { Some(self.one(initializer)) } else { None };
-                    self.destructure(name, value, &mut expressions);
+                    self.destructure(name, declaration, value, &mut expressions);
                 } else if !self.parsed_node(name) {
                     // The variable of an `enum` or namespace: its assignment is exported.
                     local = true;
@@ -855,7 +873,9 @@ impl CommonJs<'_> {
                         variables.push(self.f.update(declaration, &[(F::Initializer, value)]));
                         remove_comments = true;
                     } else {
-                        let target = self.exports_member(name);
+                        // The declared name itself names the member, so it is mapped.
+                        let exports = self.identifier("exports");
+                        let target = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, exports), (F::Name, name)]);
                         self.f.range_of(target, name);
                         expressions.push(self.assign(target, value));
                     }
@@ -932,17 +952,19 @@ impl CommonJs<'_> {
     }
 
     /// `value` as something that can be read more than once.
-    fn readable(&mut self, value: NodeId, reuse: bool, out: &mut Vec<NodeId>) -> NodeId {
+    fn readable(&mut self, value: NodeId, reuse: bool, at: NodeId, out: &mut Vec<NodeId>) -> NodeId {
         if reuse && self.kind(value) == k::IDENTIFIER {
             return value;
         }
         let name = self.variable();
-        out.push(self.assign(name, value));
+        let assignment = self.assign(name, value);
+        self.f.range_of(assignment, at);
+        out.push(assignment);
         name
     }
 
     /// `export const { a, b: [c] } = value` as the assignments to `exports`.
-    fn destructure(&mut self, pattern: NodeId, value: Option<NodeId>, out: &mut Vec<NodeId>) {
+    fn destructure(&mut self, pattern: NodeId, at: NodeId, value: Option<NodeId>, out: &mut Vec<NodeId>) {
         let Some(mut value) = value else {
             self.unsupported = true;
             return;
@@ -951,7 +973,7 @@ impl CommonJs<'_> {
         let object = self.kind(pattern) == k::OBJECT_BINDING_PATTERN;
         let all_omitted = !object && elements.iter().all(|&e| self.kind(e) != k::BINDING_ELEMENT);
         if elements.len() != 1 || all_omitted {
-            value = self.readable(value, !elements.is_empty(), out);
+            value = self.readable(value, !elements.is_empty(), at, out);
         }
         for (i, element) in elements.into_iter().enumerate() {
             if self.kind(element) != k::BINDING_ELEMENT {
@@ -973,6 +995,7 @@ impl CommonJs<'_> {
                         self.access(value, member)
                     }
                     k::STRING_LITERAL | k::NUMERIC_LITERAL => {
+                        let property = self.f.clone_node(property);
                         self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, value), (F::ArgumentExpression, property)])
                     }
                     _ => {
@@ -994,7 +1017,7 @@ impl CommonJs<'_> {
             if initializer != 0 {
                 let initializer_kind = self.kind(initializer);
                 let initializer = self.one(initializer);
-                let read = self.readable(part, true, out);
+                let read = self.readable(part, true, element, out);
                 let void = self.void_zero();
                 let missing = self.binary(read, k::EQUALS_EQUALS_EQUALS_TOKEN, void);
                 let question = self.f.token(k::QUESTION_TOKEN);
@@ -1005,23 +1028,26 @@ impl CommonJs<'_> {
                 );
                 let inline = matches!(initializer_kind, k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TRUE_KEYWORD | k::FALSE_KEYWORD | k::NULL_KEYWORD);
                 if !inline && self.kind(name) != k::IDENTIFIER {
-                    part = self.readable(part, true, out);
+                    part = self.readable(part, true, element, out);
                 }
             }
             if self.kind(name) == k::IDENTIFIER {
-                let target = self.exports_member(name);
+                let exports = self.identifier("exports");
+                let target = self.access(exports, name);
                 self.f.range_of(target, name);
                 let mut assignment = self.assign(target, part);
                 // `export { name as other }` assigns along with the declaration.
                 let text = self.text(name);
                 for specifier in self.specifiers.get(&text).cloned().unwrap_or_default() {
                     let exported = self.child(specifier, F::Name);
-                    let target = self.exports_member(exported);
+                    let exports = self.identifier("exports");
+                    let target = self.access(exports, exported);
                     assignment = self.assign(target, assignment);
+                    self.f.range_of(assignment, element);
                 }
                 out.push(assignment);
             } else {
-                self.destructure(name, Some(part), out);
+                self.destructure(name, element, Some(part), out);
             }
         }
     }
@@ -1199,7 +1225,12 @@ impl CommonJs<'_> {
                 if self.options.es_module_interop && self.text(name) == units("default") {
                     target = self.import_default(target);
                 }
-                let value = self.access(target, name);
+                // The name read is the one of the source, and is mapped to it.
+                let value = if self.kind(name) == k::IDENTIFIER {
+                    self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, target), (F::Name, name)])
+                } else {
+                    self.access(target, name)
+                };
                 let expression = self.export_expression(exported, value, true);
                 let statement = self.statement(expression);
                 self.f.range_of(statement, specifier);
@@ -1473,7 +1504,21 @@ impl CommonJs<'_> {
                 };
                 let condition = self.identifier("__syncRequire");
                 let when_true = self.resolved_require(argument, assignment.is_some());
-                let again = if argument != 0 && assignment.is_none() { self.f.clone_node(argument) } else { argument };
+                let again = if argument != 0 && assignment.is_none() {
+                    let again = self.f.clone_node(argument);
+                    // A string is written as the source has it, and neither copy is mapped there.
+                    if self.kind(argument) == k::STRING_LITERAL {
+                        self.f.range_of(again, argument);
+                        self.f.tree.node_mut(again).parent = self.f.tree.node(argument).parent;
+                        self.f.add_emit_flags(again, ef::NO_COMMENTS | ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
+                    } else {
+                        self.f.range_of(again, argument);
+                        self.f.add_emit_flags(again, ef::NO_COMMENTS);
+                    }
+                    again
+                } else {
+                    argument
+                };
                 let when_false = self.asynchronous_require(again);
                 let question = self.f.token(k::QUESTION_TOKEN);
                 let colon = self.f.token(k::COLON_TOKEN);

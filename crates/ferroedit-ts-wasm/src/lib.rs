@@ -408,11 +408,11 @@ impl Service {
         let (checker, file) = self.at(file_name)?;
         let written = checker.emit_output(file);
         let mut out = String::from("{\"outputFiles\":");
-        let mark = if written.byte_order_mark { ",\"writeByteOrderMark\":true,\"text\":" } else { ",\"writeByteOrderMark\":false,\"text\":" };
         json::array(&written.files, &mut out, |(name, content), out| {
             out.push_str("{\"name\":");
             json::string(&name.encode_utf16().collect::<Vec<_>>(), out);
-            out.push_str(mark);
+            let mark = written.byte_order_mark && !name.ends_with(".map");
+            out.push_str(if mark { ",\"writeByteOrderMark\":true,\"text\":" } else { ",\"writeByteOrderMark\":false,\"text\":" });
             json::string(content, out);
             out.push('}');
         });

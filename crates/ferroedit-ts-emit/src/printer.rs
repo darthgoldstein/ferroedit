@@ -8,6 +8,7 @@ use ferroedit_ts_syntax::schema::F;
 
 use crate::node::{emit as ef, list as lf, EmitNode, EmitNodes, Substitutions, SYNTHESIZED};
 use crate::text::{escape_jsx_attribute_string, escape_non_ascii_string, escape_string};
+use crate::source_map::Generator;
 use crate::writer::{Writer, INDENT_SIZE};
 
 #[derive(Clone, Debug)]
@@ -64,6 +65,9 @@ pub struct Printer<'a> {
     /// Whether the next list is of expressions, where names are substituted.
     expression_list: bool,
     pub substitutions: Option<&'a Substitutions>,
+    /// Where the positions written come from, when a source map is wanted.
+    pub source_map: Option<&'a mut Generator>,
+    mappings_disabled: bool,
 }
 
 fn units(s: &str) -> Vec<u16> {
@@ -118,6 +122,8 @@ impl<'a> Printer<'a> {
             substitutions: None,
             expression_list: false,
             helpers: &[],
+            source_map: None,
+            mappings_disabled: false,
         }
     }
 
@@ -310,6 +316,23 @@ impl<'a> Printer<'a> {
         if pos < 0 { pos } else { pos + text.len() as i64 }
     }
 
+    /// `emitTokenWithSourceMap`
+    fn mapped_token(&mut self, token: u16, pos: i64, context: NodeId) -> i64 {
+        if self.source_map.is_none() || self.mappings_disabled {
+            return self.token_text(token, pos);
+        }
+        let flags = self.emit_flags(context);
+        let pos = if pos < 0 { pos } else { self.skip(pos) };
+        if flags & ef::NO_TOKEN_LEADING_SOURCE_MAPS == 0 {
+            self.map_position(pos);
+        }
+        let pos = self.token_text(token, pos);
+        if flags & ef::NO_TOKEN_TRAILING_SOURCE_MAPS == 0 {
+            self.map_position(pos);
+        }
+        pos
+    }
+
     /// The nearest node of the parsed tree that `n` was made from, or `n` itself.
     fn parse_node(&self, n: NodeId) -> Option<NodeId> {
         let original = self.original(n);
@@ -337,7 +360,12 @@ impl<'a> Printer<'a> {
                 self.writer.decrease_indent();
             }
         }
-        pos = self.token_text(token, pos);
+        // Of the tokens written with comments, only braces are mapped.
+        pos = if matches!(token, k::OPEN_BRACE_TOKEN | k::CLOSE_BRACE_TOKEN) {
+            self.mapped_token(token, pos, context)
+        } else {
+            self.token_text(token, pos)
+        };
         if similar && self.end(context) != pos {
             let jsx = self.kind(context) == k::JSX_EXPRESSION;
             self.trailing_comments_of_position(pos, !jsx, jsx);
@@ -363,8 +391,12 @@ impl<'a> Printer<'a> {
     }
 
     fn pipeline(&mut self, hint: Hint, n: NodeId) {
-        if self.comments_disabled || self.kind(n) == k::SOURCE_FILE {
+        if self.kind(n) == k::SOURCE_FILE {
             self.node(hint, n);
+            return;
+        }
+        if self.comments_disabled {
+            self.mapped_node(hint, n);
             return;
         }
         let saved = (self.container_pos, self.container_end, self.declaration_list_container_end);
@@ -374,7 +406,7 @@ impl<'a> Printer<'a> {
         if flags & ef::NO_NESTED_COMMENTS != 0 {
             self.comments_disabled = true;
         }
-        self.node(hint, n);
+        self.mapped_node(hint, n);
         if flags & ef::NO_NESTED_COMMENTS != 0 {
             self.comments_disabled = false;
         }
@@ -389,6 +421,50 @@ impl<'a> Printer<'a> {
         self.trailing_comments_of_node(n, flags, range, saved);
         if let Some(type_range) = self.type_range(n) {
             self.trailing_comments_of_node(n, flags, type_range, saved);
+        }
+    }
+
+    // ---- the source map ----------------------------------------------------------------------
+
+    /// `pipelineEmitWithSourceMaps`
+    fn mapped_node(&mut self, hint: Hint, n: NodeId) {
+        if self.source_map.is_none() || self.mappings_disabled {
+            return self.node(hint, n);
+        }
+        let flags = self.emit_flags(n);
+        let (pos, end) = match self.info(n).and_then(|e| e.source_map_range) {
+            Some((pos, end)) => {
+                let signed = |p: u32| if p == SYNTHESIZED { -1 } else { i64::from(p) };
+                (signed(pos), signed(end))
+            }
+            None => self.range(n),
+        };
+        let mapped = self.kind(n) != k::NOT_EMITTED_STATEMENT;
+        if mapped && flags & ef::NO_LEADING_SOURCE_MAP == 0 && pos >= 0 {
+            self.map_position(self.skip(pos));
+        }
+        if flags & ef::NO_NESTED_SOURCE_MAPS != 0 {
+            self.mappings_disabled = true;
+        }
+        self.node(hint, n);
+        if flags & ef::NO_NESTED_SOURCE_MAPS != 0 {
+            self.mappings_disabled = false;
+        }
+        if mapped && flags & ef::NO_TRAILING_SOURCE_MAP == 0 && end >= 0 {
+            self.map_position(end);
+        }
+    }
+
+    /// `emitPos`
+    fn map_position(&mut self, pos: i64) {
+        if self.mappings_disabled || pos < 0 || self.source_map.is_none() {
+            return;
+        }
+        let line = self.line_of(pos) as usize;
+        let column = pos as usize - self.line_starts[line];
+        let (generated_line, generated_column) = (self.writer.line, self.writer.column() as u32);
+        if let Some(map) = &mut self.source_map {
+            map.add(generated_line, generated_column, line as u32, column as u32);
         }
     }
 
@@ -818,7 +894,7 @@ impl<'a> Printer<'a> {
                 }
             }
             k::DEBUGGER_STATEMENT => {
-                self.token_text(k::DEBUGGER_KEYWORD, self.pos(n));
+                self.mapped_token(k::DEBUGGER_KEYWORD, self.pos(n), 0);
                 self.semicolon();
             }
             k::VARIABLE_DECLARATION => {
@@ -1305,7 +1381,7 @@ impl<'a> Printer<'a> {
                 self.punctuation("!");
             }
             k::META_PROPERTY => {
-                self.token_text(self.tree.node(n).aux as u16, self.pos(n));
+                self.mapped_token(self.tree.node(n).aux as u16, self.pos(n), 0);
                 self.punctuation(".");
                 self.emit(self.child(n, F::Name));
             }
@@ -1755,7 +1831,7 @@ impl<'a> Printer<'a> {
         self.writer.decrease_indent();
         let end = range.1;
         // `writeToken`: no comments of its own.
-        self.token_text(k::CLOSE_BRACE_TOKEN, end);
+        self.mapped_token(k::CLOSE_BRACE_TOKEN, end, body);
     }
 
     fn function_body_statements(&mut self, body: NodeId, single: bool) {
@@ -1895,7 +1971,7 @@ impl<'a> Printer<'a> {
         });
         let mut format = lf::CASE_CLAUSE_STATEMENTS;
         if single {
-            self.token_text(k::COLON_TOKEN, colon);
+            self.mapped_token(k::COLON_TOKEN, colon, n);
             self.space();
             format &= !(lf::MULTI_LINE | lf::INDENTED);
         } else {
@@ -2482,6 +2558,12 @@ impl<'a> Printer<'a> {
 
     /// `writeCommentRange`
     fn write_comment_range(&mut self, start: usize, end: usize) {
+        self.map_position(start as i64);
+        self.write_comment_lines(start, end);
+        self.map_position(end as i64);
+    }
+
+    fn write_comment_lines(&mut self, start: usize, end: usize) {
         let text = self.text;
         if text.get(start + 1) != Some(&u16::from(b'*')) {
             self.writer.write_comment(&text[start..end]);

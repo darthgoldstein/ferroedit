@@ -6,6 +6,7 @@ pub mod factory;
 pub mod node;
 pub mod paren;
 pub mod printer;
+pub mod source_map;
 pub mod text;
 pub mod transform;
 pub mod writer;

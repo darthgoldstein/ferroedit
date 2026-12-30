@@ -657,6 +657,16 @@ impl Down<'_> {
         }
     }
 
+    /// `restoreOuterExpressions` for what was partially emitted around `outer`.
+    fn restore_partial(&mut self, outer: NodeId, inner: NodeId) -> NodeId {
+        if self.kind(outer) != k::PARTIALLY_EMITTED_EXPRESSION {
+            return inner;
+        }
+        let within = self.child(outer, F::Expression);
+        let inner = self.restore_partial(within, inner);
+        self.f.update(outer, &[(F::Expression, inner)])
+    }
+
     fn optional_expression(&mut self, n: NodeId, capture: bool, delete: bool) -> (NodeId, NodeId) {
         // The links from the one with `?.` outwards.
         let mut links = vec![n];
@@ -679,6 +689,7 @@ impl Down<'_> {
         }
         let is_call = self.kind(links[0]) == k::CALL_EXPRESSION;
         let (left, left_this) = self.chain_left(expression, is_call);
+        let left = self.restore_partial(self.child(first, F::Expression), left);
         let mut captured = left;
         let mut left_expression = left;
         if !self.is_copiable(captured) {
@@ -713,7 +724,19 @@ impl Down<'_> {
                         arguments.push(self.one(argument));
                     }
                     if i == 0 && left_this != 0 {
-                        let this_argument = if self.kind(left_this) == k::SUPER_KEYWORD { self.f.token(k::THIS_KEYWORD) } else { left_this };
+                        let this_argument = if self.kind(left_this) == k::SUPER_KEYWORD {
+                            self.f.token(k::THIS_KEYWORD)
+                        } else if self.f.is_temporary(left_this) {
+                            left_this
+                        } else {
+                            // A name of the source is passed on as a clone, which is not mapped.
+                            let clone = self.f.clone_node(left_this);
+                            if self.kind(clone) == k::IDENTIFIER {
+                                self.f.reference_locations.insert(clone, left_this);
+                            }
+                            self.f.add_emit_flags(clone, ef::NO_COMMENTS);
+                            clone
+                        };
                         let name = self.identifier("call");
                         let callee = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, right), (F::Name, name)]);
                         arguments.insert(0, this_argument);
@@ -761,11 +784,21 @@ impl Down<'_> {
                 object
             }
         };
-        self.f.add_emit_flags(target, ef::NO_COMMENTS);
+        self.f.add_emit_flags(target, ef::NO_COMMENTS | ef::NO_NESTED_SOURCE_MAPS);
+        // The member is mapped to the field's name, the statement to the field past its modifiers.
+        let at = (self.f.tree.node(name).pos, self.f.tree.node(name).end);
+        self.f.info(target).source_map_range = Some(at);
+        let past = self.f.tree.elements(field, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
+        let whole = (past.unwrap_or(self.f.tree.node(field).pos), self.f.tree.node(field).end);
         let assignment = self.assign(target, value);
+        // After the class, not in a `static` block of it.
+        if self.has_modifier(field, k::STATIC_KEYWORD) && self.kind(object) != k::THIS_KEYWORD {
+            self.f.info(assignment).source_map_range = Some(at);
+        }
         let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]);
         self.f.range_of(statement, field);
         self.f.set_original(statement, field);
+        self.f.info(statement).source_map_range = Some(whole);
         statement
     }
 
@@ -838,6 +871,7 @@ impl Down<'_> {
                 let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
                 let block = self.f.make(k::CLASS_STATIC_BLOCK_DECLARATION, &[(F::Body, body)]);
                 self.f.range_of(block, member);
+                self.f.add_emit_flags(block, ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
                 kept.push(block);
             }
         }
@@ -944,12 +978,16 @@ impl Down<'_> {
             statements.push(self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, call)]));
         }
         statements.extend(assignments);
-        let statements = self.f.list(statements);
+        // The statements take the range of the class's members.
+        let range = self.f.tree.list(class, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
+        let statements = self.f.list_at(statements, range.0, range.1);
         let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
         self.f.tree.node_mut(body).bits |= bits::MULTI_LINE;
         let parameters = self.f.list(Vec::new());
         let constructor = self.f.make(k::CONSTRUCTOR, &[(F::Parameters, parameters), (F::Body, body)]);
         self.f.info(constructor).starts_on_new_line = Some(true);
+        let at = (self.f.tree.node(class).pos, self.f.tree.node(class).end);
+        self.f.info(constructor).source_map_range = Some(at);
         members.insert(0, constructor);
     }
 }

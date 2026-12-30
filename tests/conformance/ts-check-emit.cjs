@@ -80,6 +80,9 @@ module.exports = () => {
       cases.push({ name: `${kind}-${name}-interop`, files, options: { module, esModuleInterop: true } });
     }
   }
+  for (const [name, module] of [['commonjs', 1], ['amd', 2], ['umd', 3]]) {
+    cases.push({ name: `quotes-${name}`, files: [['file:///main.ts', "import { x } from './m';\nimport \"./side\";\nexport * from './m';\nexport const y = x;\nexport const z = () => import('./m');\n"], dependency, ['file:///side.ts', 'export {};\n']], options: { module, sourceMap: true } });
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {
@@ -122,6 +125,15 @@ module.exports = () => {
   cases.push(one('tsx', 'const a: number = 1;\nexport const b = <div id={a as any}>x</div>;\n', { jsx: 1 }, 'tsx'));
   // Programs of the other checks: mostly types, classes and expressions.
   cases.push(...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')());
+  // Source maps of the other cases.
+  const mapped = cases.filter((c, i) => i % 3 === 0 && !c.options?.noEmit);
+  for (const c of mapped) {
+    cases.push({ ...c, name: `map-${c.name}`, options: { ...c.options, sourceMap: true } });
+  }
+  const source = '// head\nexport const a = "héllo";\n/* b */ function f(x: number) { return x; }\n';
+  for (const [name, options] of [['inline', { inlineSourceMap: true }], ['sources', { sourceMap: true, inlineSources: true }], ['root', { sourceMap: true, sourceRoot: 'src' }], ['inline-sources', { inlineSourceMap: true, inlineSources: true }], ['bom', { sourceMap: true, emitBOM: true }]]) {
+    cases.push(one(`map-option-${name}`, source, options));
+  }
   for (const options of [{ noEmit: true }, { noEmit: false }, { emitBOM: true }]) {
     cases.push(one(`more-${Object.keys(options)}-${Object.values(options)}`, 'export const a: number = 1;\n', options));
   }

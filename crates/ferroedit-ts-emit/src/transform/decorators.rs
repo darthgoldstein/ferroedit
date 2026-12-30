@@ -65,6 +65,14 @@ impl Visitor for Decorators<'_> {
                 }
                 Visited::One(new)
             }
+            k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR | k::PROPERTY_DECLARATION => {
+                let new = visit_each_child(self, n);
+                if new != n {
+                    let range = self.past_modifiers(n);
+                    self.f.info(new).source_map_range = Some(range);
+                }
+                Visited::One(new)
+            }
             _ => Visited::One(visit_each_child(self, n)),
         }
     }
@@ -85,6 +93,12 @@ impl Decorators<'_> {
 
     fn has_modifier(&self, n: NodeId, kind: u16) -> bool {
         self.f.tree.elements(n, F::Modifiers).iter().any(|&m| self.kind(m) == kind)
+    }
+
+    /// `moveRangePastModifiers`
+    fn past_modifiers(&self, n: NodeId) -> (u32, u32) {
+        let last = self.f.tree.elements(n, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
+        (last.filter(|&e| e != SYNTHESIZED).unwrap_or(self.f.tree.node(n).pos), self.f.tree.node(n).end)
     }
 
     fn decorators(&self, n: NodeId) -> Vec<NodeId> {
@@ -263,6 +277,8 @@ impl Decorators<'_> {
                 };
                 let call = self.decorate(expressions, prefix, &[key, descriptor]);
                 self.f.add_emit_flags(call, ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS);
+                let range = self.past_modifiers(member);
+                self.f.info(call).source_map_range = Some(range);
                 out.push(self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, call)]));
             }
         }
@@ -375,6 +391,11 @@ impl Decorators<'_> {
             None => class,
         };
         let local = self.f.identifier(&class_name);
+        let written = self.child(n, F::Name);
+        if written != 0 {
+            self.f.range_of(local, written);
+            self.f.add_emit_flags(local, ef::NO_COMMENTS);
+        }
         let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, local), (F::Initializer, initializer)]);
         self.f.set_original(declaration, n);
         let declarations = self.f.list(vec![declaration]);
@@ -393,22 +414,37 @@ impl Decorators<'_> {
         let expressions = self.expressions(&decorators, &parameters);
         if !expressions.is_empty() {
             let target = self.f.identifier(&class_name);
+            if written != 0 {
+                self.f.range_of(target, written);
+                self.f.add_emit_flags(target, ef::NO_COMMENTS);
+            }
             let mut value = self.decorate(expressions, target, &[]);
             if let Some(alias) = &alias {
                 let target = self.f.identifier(alias);
                 value = self.assign(target, value);
             }
             let target = self.f.identifier(&class_name);
+            // It is the class's name, and mapped to it.
+            if written != 0 {
+                self.f.range_of(target, written);
+                self.f.add_emit_flags(target, ef::NO_COMMENTS);
+            }
             // The module transform assigns the class's exports with it.
             self.f.exported_locals.insert(target, Vec::new());
             let assignment = self.assign(target, value);
             self.f.add_emit_flags(assignment, ef::NO_LEADING_COMMENTS | ef::NO_TRAILING_COMMENTS);
+            let range = self.past_modifiers(n);
+            self.f.info(assignment).source_map_range = Some(range);
             let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]);
             self.f.set_original(statement, n);
             statements.push(statement);
         }
         if export {
             let exported = self.f.identifier(&class_name);
+            if default && written != 0 {
+                self.f.range_of(exported, written);
+                self.f.add_emit_flags(exported, ef::NO_COMMENTS);
+            }
             let statement = if default {
                 self.f.make(k::EXPORT_ASSIGNMENT, &[(F::Expression, exported)])
             } else {

@@ -1,6 +1,7 @@
 //! `getEmitResolver`: what the transforms of `ferroedit-ts-emit` ask about one file, and the
 //! file's JavaScript.
 
+use ferroedit_ts_emit::source_map::Generator;
 use ferroedit_ts_emit::transform::{transform, Constant, Options, Resolver};
 use ferroedit_ts_emit::{Printer, PrinterOptions};
 use ferroedit_ts_syntax::ast::flags as node_flags;
@@ -13,6 +14,70 @@ use super::data::Node;
 use crate::options::{CompilerOptions, TARGET_ES2015};
 use super::{Checker, LiteralValue};
 use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn directory_of(path: &str) -> &str {
+    &path[..path.rfind('/').map_or(0, |at| at + 1)]
+}
+
+/// The source map of a file written beside its source.
+fn source_map_json(options: &CompilerOptions, output: &str, source: &str, text: &[u16], mappings: String) -> Vec<u16> {
+    let quoted = |value: &str| super::completions::json_quoted(&value.encode_utf16().collect::<Vec<_>>());
+    let mut root = options.written.get("sourceRoot").cloned().unwrap_or_default().replace('\\', "/");
+    if !root.is_empty() && !root.ends_with('/') {
+        root.push('/');
+    }
+    let mut json: Vec<u16> = "{\"version\":3,\"file\":".encode_utf16().collect();
+    let parts: [(&str, Vec<u16>); 4] = [
+        (",\"sourceRoot\":", quoted(base_name(output))),
+        (",\"sources\":[", quoted(&root)),
+        ("],\"names\":[],\"mappings\":", quoted(base_name(source))),
+        ("", quoted(&mappings)),
+    ];
+    for (after, value) in parts {
+        json.extend(value);
+        json.extend(after.encode_utf16());
+    }
+    if options.text("inlineSources").is_some() {
+        json.extend(",\"sourcesContent\":[".encode_utf16());
+        json.extend(super::completions::json_quoted(text));
+        json.push(u16::from(b']'));
+    }
+    json.push(u16::from(b'}'));
+    json
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |all, (i, &b)| all | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(DIGITS[(group >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// `encodeURI`
+fn encode_uri(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b";,/?:@&=+$-_.!~*'()#".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 
 struct FileResolver<'c, 'p> {
     checker: &'c mut Checker<'p>,
@@ -475,7 +540,8 @@ fn ported(options: &CompilerOptions) -> bool {
     options.emit_script_target() >= TARGET_ES2015
         && (matches!(module, 1..=3 | 5..=7 | 99 | 200))
         && !(options.experimental_decorators && options.emit_decorator_metadata)
-        && !["declaration", "sourceMap", "inlineSourceMap", "outDir", "outFile", "out", "importHelpers", "composite"]
+        && !(options.text("sourceMap").is_some() && options.text("inlineSourceMap").is_some())
+        && !["declaration", "mapRoot", "outDir", "outFile", "out", "importHelpers", "composite"]
             .iter()
             .any(|name| options.text(name).is_some())
 }
@@ -510,14 +576,39 @@ impl Checker<'_> {
             return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
         };
         let output = format!("{}{to}", &name[..stem]);
-        match self.emit_javascript(file) {
-            Some(text) => EmitOutput { skipped: false, files: vec![(output, text)], byte_order_mark: program.options.text("emitBOM") == Some("true") },
-            None => EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false },
+        let skipped = EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
+        let options = &program.options;
+        let inline = options.text("inlineSourceMap").is_some();
+        let mapped = inline || options.text("sourceMap").is_some();
+        // With a `sourceRoot`, sources are named from the directory all of them share.
+        if mapped && options.text("sourceRoot").is_some() && program.files.iter().any(|f| !f.tree.is_declaration_file && directory_of(&f.file_name) != directory_of(name)) {
+            return skipped;
         }
+        let Some((mut text, mappings)) = self.emit_javascript(file, mapped) else { return skipped };
+        let mut files = Vec::new();
+        if let Some(mappings) = mappings {
+            let map_name = format!("{output}.map");
+            let json = source_map_json(options, &output, name, &program.files[file].text, mappings);
+            let url = if inline {
+                let bytes = String::from_utf16_lossy(&json).into_bytes();
+                format!("data:application/json;base64,{}", base64(&bytes))
+            } else {
+                encode_uri(base_name(&map_name))
+            };
+            if text.last().is_some_and(|&c| c != 10) {
+                text.push(10);
+            }
+            text.extend("//# sourceMappingURL=".encode_utf16().chain(url.encode_utf16()));
+            if !inline {
+                files.push((map_name, json));
+            }
+        }
+        files.push((output, text));
+        EmitOutput { skipped: false, files, byte_order_mark: options.text("emitBOM") == Some("true") }
     }
 
     /// The text of the JavaScript that the file is written as.
-    pub fn emit_javascript(&mut self, file: usize) -> Option<Vec<u16>> {
+    pub fn emit_javascript(&mut self, file: usize, mapped: bool) -> Option<(Vec<u16>, Option<String>)> {
         // The whole file is checked first: what is referenced decides what is kept.
         self.check_source_file(file as u32);
         let program = self.program;
@@ -564,7 +655,9 @@ impl Checker<'_> {
         let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printer_options);
         printer.substitutions = Some(&out.substitutions);
         printer.helpers = &out.helpers;
+        let mut generator = mapped.then(Generator::default);
+        printer.source_map = generator.as_mut();
         let text = printer.print();
-        (!out.unsupported).then_some(text)
+        (!out.unsupported).then_some((text, generator.map(Generator::finish)))
     }
 }

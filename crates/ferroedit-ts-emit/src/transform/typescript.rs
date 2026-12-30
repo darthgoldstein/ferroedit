@@ -318,6 +318,7 @@ impl TypeScript<'_> {
             exported
         };
         let property = self.f.clone_node(name);
+        self.f.range_of(property, name);
         let assignment = self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, property), (F::Initializer, value)]);
         self.f.range_of(assignment, n);
         assignment
@@ -342,6 +343,9 @@ impl TypeScript<'_> {
                 self.f.tree.node_mut(new).pos = end;
                 self.f.info(new).comment_range = Some((self.f.tree.node(n).pos, self.f.tree.node(n).end));
             }
+            // The name of a changed parameter is not mapped where it ends, wherever it is used.
+            let name = self.child(new, F::Name);
+            self.f.add_emit_flags(name, ef::NO_TRAILING_SOURCE_MAP);
         }
         Visited::One(new)
     }
@@ -375,6 +379,13 @@ impl TypeScript<'_> {
     fn class_declaration(&mut self, n: NodeId) -> Visited {
         self.record_declared(n);
         let new = self.class_like(n);
+        // Statements may follow the class for its static properties: its end is not mapped.
+        let initialized = self.elements(n, F::Members).into_iter().any(|m| {
+            self.kind(m) == k::PROPERTY_DECLARATION && self.child(m, F::Initializer) != 0 && self.has_modifier(m, k::STATIC_KEYWORD)
+        });
+        if initialized {
+            self.f.add_emit_flags(new, ef::NO_TRAILING_SOURCE_MAP);
+        }
         if self.is_namespace_export(n) {
             let assignment = self.export_member_assignment(n);
             return Visited::Many(vec![new, assignment]);
@@ -412,8 +423,15 @@ impl TypeScript<'_> {
         let object = self.f.identifier(&container);
         let member = self.f.identifier(&text);
         let target = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, member)]);
+        if name != 0 {
+            let at = (self.f.tree.node(name).pos, self.f.tree.node(name).end);
+            self.f.info(target).source_map_range = Some(at);
+        }
         let value = self.f.identifier(&text);
         let assignment = self.assign(target, value);
+        let from = if name != 0 { name } else { n };
+        let range = (self.f.tree.node(from).pos, self.f.tree.node(n).end);
+        self.f.info(assignment).source_map_range = Some(range);
         let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]);
         self.f.info(statement).source_map_range = Some((SYNTHESIZED, self.f.tree.node(n).end));
         statement
@@ -517,8 +535,8 @@ impl TypeScript<'_> {
         } else if let Some(i) = statements.iter().position(|&s| self.kind(s) == k::TRY_STATEMENT && self.try_holds_super(s)) {
             statements[i] = self.into_try(statements[i], assignments);
         }
-        let list = self.f.tree.list(block, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
-        let slot = self.f.list_at(statements, list.0, list.1);
+        // The statements of a rewritten `try` block have no range.
+        let slot = self.f.list(statements);
         let new_block = self.f.update(block, &[(F::Statements, slot)]);
         self.f.update(statement, &[(F::TryBlock, new_block)])
     }
@@ -539,7 +557,6 @@ impl TypeScript<'_> {
             let container = self.container_name.clone();
             let object = self.f.identifier(&container);
             let member = self.f.identifier(&text);
-            self.f.range_of(member, name);
             let target = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, member)]);
             self.f.range_of(target, name);
             self.f.add_emit_flags(target, ef::NO_COMMENTS);
@@ -594,6 +611,8 @@ impl TypeScript<'_> {
             return false;
         }
         let local = self.f.identifier(&text);
+        self.f.range_of(local, name);
+        self.f.add_emit_flags(local, ef::NO_COMMENTS);
         let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, local)]);
         let declarations = self.f.list(vec![declaration]);
         let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
@@ -611,6 +630,8 @@ impl TypeScript<'_> {
         self.f.set_original(statement, n);
         let range = (self.f.tree.node(n).pos, self.f.tree.node(n).end);
         self.f.info(statement).comment_range = Some(range);
+        let mapped = if self.kind(n) == k::ENUM_DECLARATION { list } else { statement };
+        self.f.info(mapped).source_map_range = Some(range);
         self.f.add_emit_flags(statement, ef::NO_TRAILING_COMMENTS);
         statements.push(statement);
         true
@@ -621,15 +642,19 @@ impl TypeScript<'_> {
         let name = self.child(n, F::Name);
         let text = self.text_of(name);
         let exported = self.is_namespace_export(n);
+        // What is written for the declared name is mapped to it.
         let export_name = |t: &mut Self| {
-            if exported {
+            let id = if exported {
                 let container = t.container_name.clone();
                 let object = t.f.identifier(&container);
                 let member = t.f.identifier(&text);
                 t.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, member)])
             } else {
                 t.f.identifier(&text)
-            }
+            };
+            t.f.range_of(id, name);
+            t.f.add_emit_flags(id, ef::NO_COMMENTS);
+            id
         };
         let empty = {
             let properties = self.f.list(Vec::new());
@@ -642,6 +667,8 @@ impl TypeScript<'_> {
         let mut argument = self.binary(left, k::BAR_BAR_TOKEN, assignment);
         if exported {
             let local = self.f.identifier(&text);
+            self.f.range_of(local, name);
+            self.f.add_emit_flags(local, ef::NO_COMMENTS);
             argument = self.assign(local, argument);
         }
         // At the top of a module, the object may be assigned to exports as well.
@@ -650,6 +677,8 @@ impl TypeScript<'_> {
             self.f.exported_locals.insert(target_name, exports);
         }
         let parameter_name = self.f.identifier(parameter);
+        let at = (self.f.tree.node(name).pos, self.f.tree.node(name).end);
+        self.f.info(parameter_name).source_map_range = Some(at);
         let declaration = self.f.make(k::PARAMETER, &[(F::Name, parameter_name)]);
         let parameters = self.f.list(vec![declaration]);
         let function = self.f.make(k::FUNCTION_EXPRESSION, &[(F::Parameters, parameters), (F::Body, body)]);

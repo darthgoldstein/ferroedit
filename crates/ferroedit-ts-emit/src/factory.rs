@@ -184,6 +184,10 @@ impl Factory {
         unreachable!()
     }
 
+    pub fn is_temporary(&self, n: NodeId) -> bool {
+        self.temporaries.contains(&n)
+    }
+
     /// Names the temporaries `_a`, `_b`, … as they first appear in each function.
     pub fn name_temporaries(&mut self) {
         if !self.temporaries.is_empty() || !self.unique_bases.is_empty() {

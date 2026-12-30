@@ -219,13 +219,7 @@ impl CommonJs<'_> {
 
     /// A name made from a module's, such as `m_1` for `"./m"`.
     fn unique(&mut self, base: &str) -> Vec<u16> {
-        for i in 1.. {
-            let name = units(&format!("{base}_{i}"));
-            if self.f.tree.atoms.find(&name).is_none() && self.generated.insert(name.clone()) {
-                return name;
-            }
-        }
-        unreachable!()
+        self.f.unique_name(base)
     }
 
     fn module_name(&mut self, declaration: NodeId) -> Vec<u16> {

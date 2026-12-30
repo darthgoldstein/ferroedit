@@ -35,6 +35,13 @@ pub struct Factory {
     pub reuse_temporaries: HashSet<NodeId>,
     temporaries: HashSet<NodeId>,
     temporary_names: HashSet<Vec<u16>>,
+    /// Names made from a base, such as `x_1`, given out in print order.
+    unique_bases: HashMap<NodeId, Vec<u16>>,
+    /// The `_1` names taken so far.
+    pub generated: HashSet<Vec<u16>>,
+    /// Temporaries that the functions inside their own must not reuse.
+    pub reserved: HashSet<NodeId>,
+    reserved_names: Vec<Vec<u16>>,
 }
 
 /// A transform: its factory and what it does with a node.
@@ -99,7 +106,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
@@ -115,9 +122,41 @@ impl Factory {
         name
     }
 
+    /// An identifier named `base_1`, `base_2`, … when it is printed.
+    pub fn unique_identifier(&mut self, base: &[u16]) -> NodeId {
+        let name = self.identifier(&[]);
+        self.unique_bases.insert(name, base.to_vec());
+        name
+    }
+
+    pub fn unique_name(&mut self, base: &str) -> Vec<u16> {
+        for i in 1.. {
+            let name: Vec<u16> = format!("{base}_{i}").encode_utf16().collect();
+            if self.tree.atoms.find(&name).is_none() && self.generated.insert(name.clone()) {
+                return name;
+            }
+        }
+        unreachable!()
+    }
+
+    /// `base_1` as a name that only the functions inside this one must not reuse.
+    fn scoped_name(&mut self, base: &str) -> Vec<u16> {
+        for i in 1.. {
+            let name: Vec<u16> = format!("{base}_{i}").encode_utf16().collect();
+            // An atom made for a name given out here is not one the source holds.
+            let taken = self.tree.atoms.find(&name).is_some() && !self.temporary_names.contains(&name);
+            if !taken && !self.generated.contains(&name) && !self.reserved_names.contains(&name) {
+                self.temporary_names.insert(name.clone());
+                self.reserved_names.push(name.clone());
+                return name;
+            }
+        }
+        unreachable!()
+    }
+
     /// Names the temporaries `_a`, `_b`, … as they first appear in each function.
     pub fn name_temporaries(&mut self) {
-        if !self.temporaries.is_empty() {
+        if !self.temporaries.is_empty() || !self.unique_bases.is_empty() {
             self.name_in_scope(self.tree.root, &mut 0);
         }
     }
@@ -132,6 +171,9 @@ impl Factory {
             }
             let name = if i < 26 { format!("_{}", char::from(b'a' + i as u8)) } else { format!("_{}", i - 26) };
             let name: Vec<u16> = name.encode_utf16().collect();
+            if self.reserved_names.contains(&name) {
+                continue;
+            }
             if self.tree.atoms.find(&name).is_some() {
                 // Taken in the source; names of temporaries are not interned there.
                 if !self.temporary_names.contains(&name) {
@@ -148,6 +190,15 @@ impl Factory {
     fn name_in_scope(&mut self, node: NodeId, count: &mut u32) {
         if self.temporaries.remove(&node) {
             self.name(node, count);
+            if self.reserved.contains(&node) {
+                let name = self.tree.text(node).to_vec();
+                self.reserved_names.push(name);
+            }
+        }
+        if let Some(base) = self.unique_bases.remove(&node) {
+            let name = self.scoped_name(&String::from_utf16_lossy(&base));
+            let atom = self.tree.atoms.intern(&name);
+            self.tree.node_mut(node).text = atom;
         }
         let mut children = Vec::new();
         self.tree.for_each_child(node, &mut |child| {
@@ -156,7 +207,9 @@ impl Factory {
         });
         for child in children {
             if ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(child)) && !self.reuse_temporaries.contains(&child) {
+                let reserved = self.reserved_names.len();
                 self.name_in_scope(child, &mut 0);
+                self.reserved_names.truncate(reserved);
             } else {
                 self.name_in_scope(child, count);
             }

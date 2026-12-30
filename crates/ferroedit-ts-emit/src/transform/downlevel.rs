@@ -318,9 +318,9 @@ impl Down<'_> {
     /// `__awaiter(this, void 0, void 0, function* () { ... })`
     fn awaiter(&mut self, n: NodeId, original: NodeId, this: bool) -> NodeId {
         let simple = self.f.tree.elements(original, F::Parameters).iter().all(|&p| {
-            self.kind(self.child(p, F::Name)) == k::IDENTIFIER && self.child(p, F::DotDotDotToken) == 0 && self.child(p, F::Initializer) == 0
+            self.kind(self.child(p, F::Name)) == k::IDENTIFIER && self.child(p, F::Initializer) == 0
         });
-        if !simple || self.uses_arguments_or_super(original) {
+        if self.uses_arguments_or_super(original) {
             self.unsupported = true;
             return n;
         }
@@ -330,10 +330,28 @@ impl Down<'_> {
         let inner = if self.kind(body) == k::BLOCK { body } else { self.return_block(body) };
         let star = self.f.token(k::ASTERISK_TOKEN);
         let parameters = self.f.list(Vec::new());
+        let arrow_arguments;
+        let (parameters, outer) = if simple {
+            arrow_arguments = None;
+            (parameters, None)
+        } else {
+            let (outer, names) = self.outer_parameters(n, arrow);
+            arrow_arguments = Some(names);
+            let inner = self.f.tree.list(n, F::Parameters).map_or((-1, -1), |l| (l.pos, l.end));
+            let inner_parameters = self.elements(n, F::Parameters);
+            (self.f.list_at(inner_parameters, inner.0, inner.1), Some(outer))
+        };
         let generator = self.f.make(k::FUNCTION_EXPRESSION, &[(F::AsteriskToken, star), (F::Parameters, parameters), (F::Body, inner)]);
         self.f.reuse_temporaries.insert(generator);
         let first = if this { self.f.token(k::THIS_KEYWORD) } else { self.void_zero() };
-        let second = self.void_zero();
+        let second = match arrow_arguments {
+            None => self.void_zero(),
+            Some(names) if arrow => {
+                let slot = self.f.list(names);
+                self.f.make(k::ARRAY_LITERAL_EXPRESSION, &[(F::Elements, slot)])
+            }
+            Some(_) => self.identifier("arguments"),
+        };
         let third = self.void_zero();
         let callee = self.identifier("__awaiter");
         let call = self.call(callee, vec![first, second, third, generator]);
@@ -349,7 +367,42 @@ impl Down<'_> {
             self.f.range_of(block, body);
             block
         };
-        self.f.update(n, &[(F::Modifiers, modifiers), (F::Body, new_body)])
+        match outer {
+            None => self.f.update(n, &[(F::Modifiers, modifiers), (F::Body, new_body)]),
+            Some(outer) => self.f.update(n, &[(F::Modifiers, modifiers), (F::Parameters, outer), (F::Body, new_body)]),
+        }
+    }
+
+    /// The parameters left on an `async` function whose own need evaluating inside the
+    /// generator, and what an arrow passes on to it.
+    fn outer_parameters(&mut self, function: NodeId, arrow: bool) -> (u32, Vec<NodeId>) {
+        let mut parameters = Vec::new();
+        let mut names = Vec::new();
+        for parameter in self.elements(function, F::Parameters) {
+            let dots = self.child(parameter, F::DotDotDotToken);
+            if dots != 0 || self.child(parameter, F::Initializer) != 0 {
+                if arrow {
+                    let name = self.f.unique_identifier(&units("args"));
+                    let dots = self.f.token(k::DOT_DOT_DOT_TOKEN);
+                    parameters.push(self.f.make(k::PARAMETER, &[(F::DotDotDotToken, dots), (F::Name, name)]));
+                    names.push(self.f.make(k::SPREAD_ELEMENT, &[(F::Expression, name)]));
+                }
+                break;
+            }
+            let written = self.child(parameter, F::Name);
+            let name = if self.kind(written) == k::IDENTIFIER {
+                let base = self.f.tree.text(written).to_vec();
+                self.f.unique_identifier(&base)
+            } else {
+                let name = self.f.temporary();
+                self.f.reserved.insert(name);
+                name
+            };
+            parameters.push(self.f.make(k::PARAMETER, &[(F::Name, name)]));
+            names.push(name);
+        }
+        let range = self.f.tree.list(function, F::Parameters).map_or((-1, -1), |l| (l.pos, l.end));
+        (self.f.list_at(parameters, range.0, range.1), names)
     }
 
     fn uses_arguments_or_super(&self, function: NodeId) -> bool {

@@ -1594,12 +1594,12 @@ divergences.
     without a binding and `async` functions lowered for older targets
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (396 of 396 cases). Not ported, and answered with nothing
+    output (403 of 403 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them), the
     AMD, UMD, System and Node module formats; for older targets `using`,
     standard decorators, private names, `accessor`, static blocks,
-    object rest, async generators, `async` functions with defaults,
-    destructuring, `arguments` or `super`, and some static initializers;
+    object rest, async generators, `async` functions that use
+    `arguments` or `super`, and some static initializers;
     in CommonJS destructured exports and computed `import()` specifiers;
     `emitDecoratorMetadata`,
     `importHelpers`, declaration files and source maps. Where

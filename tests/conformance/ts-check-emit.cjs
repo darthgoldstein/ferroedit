@@ -100,6 +100,41 @@ module.exports = () => {
       }
     }
   }
+  // Where the output goes: `outDir`, `rootDir`, `mapRoot` and `sourceRoot`.
+  const tree = [
+    ['file:///src/app/main.ts', 'import { b } from "../lib/b";\nexport const a: number = b;\n'],
+    ['file:///src/lib/b.ts', 'export const b = 1;\n'],
+  ];
+  const places = {
+    'out-relative': { outDir: 'dist' }, 'out-dot': { outDir: './dist/' }, 'out-url': { outDir: 'file:///dist' }, 'out-path': { outDir: '/out' },
+    'out-back': { outDir: '../dist' }, 'root': { outDir: 'file:///dist', rootDir: 'file:///' }, 'root-src': { outDir: 'file:///dist', rootDir: 'file:///src' },
+    'root-outside': { outDir: 'file:///dist', rootDir: 'file:///src/lib' }, 'root-relative': { outDir: 'dist', rootDir: 'src' },
+    'root-alone': { rootDir: 'file:///src' }, 'same': { outDir: 'file:///src' },
+  };
+  const maps = {
+    'plain': {}, 'map': { sourceMap: true }, 'inline': { inlineSourceMap: true }, 'map-root': { sourceMap: true, mapRoot: 'file:///maps' },
+    'map-root-relative': { sourceMap: true, mapRoot: 'maps' }, 'map-root-inline': { inlineSourceMap: true, mapRoot: 'maps' },
+    'source-root': { sourceMap: true, sourceRoot: 'file:///sources' }, 'both-roots': { sourceMap: true, sourceRoot: '/sources', mapRoot: '/maps' },
+  };
+  for (const [place, to] of [['beside', {}], ...Object.entries(places)]) {
+    for (const [map, mapping] of Object.entries(maps)) {
+      cases.push({ name: `place-${place}-${map}`, files: tree, options: { ...to, ...mapping } });
+    }
+  }
+  const beside = [['file:///main.ts', 'export const a = 1;\n'], ['file:///main.tsx', 'export const b = 2;\n']];
+  cases.push({ name: 'place-twice', files: beside, options: {} });
+  cases.push({ name: 'place-twice-preserve', files: beside, options: { jsx: 1 } });
+  for (const [name, options] of [['beside', { allowJs: true }], ['out', { allowJs: true, outDir: 'file:///dist' }]]) {
+    cases.push({ name: `place-javascript-${name}`, files: [['file:///main.js', 'import { x } from "./m";\nimport y from "./m";\n/** @type {number} */\nexport const a = x;\n'], ['file:///other.ts', 'export const c = 1;\n'], dependency], options });
+  }
+  // Other options of what is written.
+  const helped = 'declare const a: any;\nexport async function f(o: any) { return { ...o, p: await a }; }\nimport x from "./m";\nexport const y = x;\n';
+  cases.push({ ...one('no-helpers', helped, { target: 3, module: 1, esModuleInterop: true, noEmitHelpers: true }), files: [['file:///main.ts', helped], dependency] });
+  for (const [name, source] of [['clean', 'export const a: number = 1;\n'], ['type-error', 'export const a: number = "";\n'], ['syntax-error', 'export const a = (;\n']]) {
+    cases.push(one(`no-emit-on-error-${name}`, source, { noEmitOnError: true }));
+  }
+  cases.push(one('no-emit-on-error-options', 'export const a = 1;\n', { noEmitOnError: true, mapRoot: 'maps' }));
+  cases.push(one('declaration-only', 'export const a = 1;\n', { emitDeclarationOnly: true }));
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

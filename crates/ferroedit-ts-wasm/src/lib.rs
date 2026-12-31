@@ -417,7 +417,10 @@ impl Service {
             out.push('}');
         });
         out.push_str(if written.skipped { ",\"emitSkipped\":true" } else { ",\"emitSkipped\":false" });
-        out.push_str(",\"diagnostics\":[]}");
+        out.push_str(",\"diagnostics\":");
+        let program = checker.program;
+        json::array(&written.diagnostics, &mut out, |d, out| diagnostic(program, d, out));
+        out.push('}');
         Some(out)
     }
 

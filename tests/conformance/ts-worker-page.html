@@ -61,7 +61,7 @@
       // The JavaScript written for the file, under the options whose output is ported.
       if (!c.options?.outFile) {
         const output = await timed('emit', worker.getEmitOutput(file));
-        out.push(['emit', [output.emitSkipped, (output.outputFiles ?? []).map((f) => [f.name, f.text, !!f.writeByteOrderMark])]]);
+        out.push(['emit', [output.emitSkipped, (output.outputFiles ?? []).map((f) => [f.name, f.text, !!f.writeByteOrderMark]), (output.diagnostics ?? []).map(diagnostic)]]);
       }
       out.push(['outline', tree(await timed('outline', worker.getNavigationTree(file)))]);
       out.push(['format', (await worker.getFormattingEditsForDocument(file, { tabSize: 4, indentSize: 4, convertTabsToSpaces: true, insertSpaceAfterCommaDelimiter: true })).map((e) => [span(e.span), e.newText])]);

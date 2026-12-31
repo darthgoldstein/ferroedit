@@ -9,10 +9,45 @@ use serde_json::Value;
 use super::Checker;
 use crate::diagnostics::{Diagnostic, MessageChain};
 use crate::options::{self, CompilerOptions};
-use crate::program::Program;
+use crate::program::{normalize_path, Program};
 
 fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
+}
+
+/// The names of the files `outDir` would be asked to keep the layout of.
+pub(crate) fn emitted_files(program: &Program) -> Vec<&str> {
+    let o = &program.options;
+    program
+        .files
+        .iter()
+        .filter(|f| !f.tree.is_declaration_file && !f.is_default_lib && !f.file_name.contains("/node_modules/"))
+        // JSON is only written somewhere else than where it is.
+        .filter(|f| !f.file_name.ends_with(".json") || o.text("outDir").is_some() || o.text("outFile").is_some())
+        .map(|f| f.file_name.as_str())
+        .collect()
+}
+
+/// `getCommonSourceDirectory`
+pub(crate) fn source_directory(program: &Program) -> String {
+    if let Some(root) = program.options.text("rootDir") {
+        let root = normalize_path(root);
+        return if root.ends_with('/') { root } else { format!("{root}/") };
+    }
+    let mut common: Option<Vec<&str>> = None;
+    for name in emitted_files(program) {
+        let mut parts: Vec<&str> = name.split('/').collect();
+        parts.pop();
+        common = Some(match common {
+            None => parts,
+            Some(mut common) => {
+                let same = common.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+                common.truncate(same);
+                common
+            }
+        });
+    }
+    common.map_or_else(String::new, |parts| parts.iter().map(|p| format!("{p}/")).collect())
 }
 
 struct Options<'a> {
@@ -292,43 +327,9 @@ impl Options<'_> {
         }
     }
 
-    /// The names of the files `outDir` would be asked to keep the layout of.
-    fn emitted_files(&self) -> Vec<&str> {
-        let o = &self.program.options;
-        self.program
-            .files
-            .iter()
-            .filter(|f| !f.tree.is_declaration_file && !f.is_default_lib && !f.file_name.contains("/node_modules/"))
-            // JSON is only written somewhere else than where it is.
-            .filter(|f| !f.file_name.ends_with(".json") || o.text("outDir").is_some() || o.text("outFile").is_some())
-            .map(|f| f.file_name.as_str())
-            .collect()
-    }
-
-    /// `getCommonSourceDirectory`
-    fn source_directory(&self) -> String {
-        if let Some(root) = self.program.options.text("rootDir") {
-            return format!("{}/", root.trim_end_matches('/'));
-        }
-        let mut common: Option<Vec<&str>> = None;
-        for name in self.emitted_files() {
-            let mut parts: Vec<&str> = name.split('/').collect();
-            parts.pop();
-            common = Some(match common {
-                None => parts,
-                Some(mut common) => {
-                    let same = common.iter().zip(&parts).take_while(|(a, b)| a == b).count();
-                    common.truncate(same);
-                    common
-                }
-            });
-        }
-        common.map_or_else(String::new, |parts| parts.iter().map(|p| format!("{p}/")).collect())
-    }
-
     fn common_directory(&mut self) {
         let o = &self.program.options;
-        if o.text("outDir").is_some() && self.source_directory().is_empty() && self.emitted_files().iter().any(|f| f.contains('/')) {
+        if o.text("outDir").is_some() && source_directory(self.program).is_empty() && emitted_files(self.program).iter().any(|f| f.contains('/')) {
             self.report(d::Cannot_find_the_common_subdirectory_path_for_the_input_files, &["outDir"]);
         }
     }
@@ -345,7 +346,7 @@ impl Options<'_> {
                 .unwrap_or(name)
                 .to_string()
         };
-        let directory = if o.text("outDir").is_some() || o.text("declarationDir").is_some() { self.source_directory() } else { String::new() };
+        let directory = if o.text("outDir").is_some() || o.text("declarationDir").is_some() { source_directory(self.program) } else { String::new() };
         let place = |name: &str, out: Option<&str>| match out {
             Some(out) => {
                 let relative = name.strip_prefix(&directory).unwrap_or(name);
@@ -355,11 +356,11 @@ impl Options<'_> {
         };
         let mut outputs: Vec<(String, String)> = Vec::new();
         if let Some(out_file) = o.text("outFile") {
-            if !self.emitted_files().is_empty() {
+            if !emitted_files(self.program).is_empty() {
                 outputs.push((out_file.to_string(), format!("{}.d.ts", strip(out_file))));
             }
         } else {
-            for name in self.emitted_files() {
+            for name in emitted_files(self.program) {
                 let extension = if name.ends_with(".json") {
                     ".json"
                 } else if o.jsx == Some(options::JSX_PRESERVE) && (name.ends_with(".jsx") || name.ends_with(".tsx")) {

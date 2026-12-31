@@ -11,6 +11,9 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
 use super::data::Node;
+use super::option_diagnostics::{emitted_files, source_directory};
+use crate::diagnostics::{Diagnostic, MessageChain};
+use crate::program::{combine_paths, directory_path, normalize_path, root_length, Program};
 use crate::options::{CompilerOptions, TARGET_ES2015};
 use super::{Checker, LiteralValue};
 use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
@@ -19,22 +22,101 @@ fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn directory_of(path: &str) -> &str {
-    &path[..path.rfind('/').map_or(0, |at| at + 1)]
+/// `getPathComponents` of a normalized path: its root, then its names.
+fn components(path: &str) -> (String, Vec<String>) {
+    let path = normalize_path(path);
+    let root = root_length(&path);
+    (path[..root].to_string(), path[root..].split('/').filter(|p| !p.is_empty()).map(str::to_string).collect())
 }
 
-/// The source map of a file written beside its source.
-fn source_map_json(options: &CompilerOptions, output: &str, source: &str, text: &[u16], mappings: String) -> Vec<u16> {
+/// `getRelativePathToDirectoryOrUrl`
+fn relative_path(directory: &str, to: &str) -> String {
+    let (from_root, from) = components(directory);
+    let (root, names) = components(to);
+    if !from_root.eq_ignore_ascii_case(&root) {
+        // A disk path that shares nothing is written as a URL.
+        let prefix = if root.starts_with('/') { "file://" } else if root.get(1..2) == Some(":") { "file:///" } else { "" };
+        return format!("{prefix}{root}{}", names.join("/"));
+    }
+    let same = from.iter().zip(&names).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - same];
+    parts.extend(names[same..].iter().map(String::as_str));
+    parts.join("/")
+}
+
+/// `getSourceFilePathInNewDir`
+fn path_in(program: &Program, name: &str, directory: &str) -> String {
+    let path = normalize_path(name);
+    let common = source_directory(program);
+    let rest = path.strip_prefix(&common).unwrap_or(&path);
+    combine_paths(&directory.replace('\\', "/"), rest)
+}
+
+/// The directory the source map of `name` speaks from under `mapRoot` (`getSourceMapDirectory`),
+/// and whether it was given as a relative one.
+fn map_root(program: &Program, name: &str) -> Option<(String, bool)> {
+    let root = program.options.text("mapRoot")?.replace('\\', "/");
+    let directory = directory_path(&path_in(program, name, &root)).to_string();
+    let relative = root_length(&directory) == 0;
+    Some((if relative { combine_paths(&source_directory(program), &directory) } else { directory }, relative))
+}
+
+/// The name a file is written as, or `None` where the file has no JavaScript of its own.
+fn output_name(program: &Program, name: &str) -> Option<String> {
+    let options = &program.options;
+    let lower = name.to_ascii_lowercase();
+    let preserve = options.jsx == Some(1);
+    let outdir = options.text("outDir");
+    // A JavaScript file is only written to another directory than its own.
+    let extensions: &[(&str, &str)] = &[
+        (".ts", ".js"), (".tsx", if preserve { ".jsx" } else { ".js" }), (".mts", ".mjs"), (".cts", ".cjs"),
+        (".js", ".js"), (".jsx", if preserve { ".jsx" } else { ".js" }), (".mjs", ".mjs"), (".cjs", ".cjs"),
+    ];
+    let (extension, to) = extensions.iter().find(|(e, _)| lower.ends_with(e))?;
+    let path = match outdir {
+        Some(directory) => path_in(program, name, directory),
+        None => name.to_string(),
+    };
+    Some(format!("{}{to}", &path[..path.len() - extension.len()]))
+}
+
+/// `verifyEmitFilePath`: a file is not written over a source, nor two files over each other.
+fn blocked(program: &Program, output: &str) -> bool {
+    let output = normalize_path(output);
+    program.files.iter().any(|f| normalize_path(&f.file_name) == output)
+        || emitted_files(program)
+            .iter()
+            .filter(|name| output_name(program, name).is_some_and(|other| normalize_path(&other) == output))
+            .count()
+            > 1
+}
+
+/// A diagnostic of the parser as one of the program's.
+fn parse_diagnostic(file: usize, d: &ferroedit_ts_syntax::diagnostic::Diagnostic) -> Diagnostic {
+    let message = MessageChain { code: d.code, category: d.category, text: d.message.clone(), next: Vec::new(), canonical_head: None };
+    let mut out = Diagnostic::new(Some(file), d.start, d.length, message);
+    out.related = d.related.iter().map(|r| parse_diagnostic(file, r)).collect();
+    out
+}
+
+/// The source map of a file.
+fn source_map_json(program: &Program, output: &str, source: &str, text: &[u16], mappings: String) -> Vec<u16> {
+    let options = &program.options;
     let quoted = |value: &str| super::completions::json_quoted(&value.encode_utf16().collect::<Vec<_>>());
     let mut root = options.written.get("sourceRoot").cloned().unwrap_or_default().replace('\\', "/");
     if !root.is_empty() && !root.ends_with('/') {
         root.push('/');
     }
+    let sources_from = if options.text("sourceRoot").is_some() {
+        source_directory(program)
+    } else {
+        map_root(program, source).map(|(directory, _)| directory).unwrap_or_else(|| directory_path(&normalize_path(output)).to_string())
+    };
     let mut json: Vec<u16> = "{\"version\":3,\"file\":".encode_utf16().collect();
     let parts: [(&str, Vec<u16>); 4] = [
         (",\"sourceRoot\":", quoted(base_name(output))),
         (",\"sources\":[", quoted(&root)),
-        ("],\"names\":[],\"mappings\":", quoted(base_name(source))),
+        ("],\"names\":[],\"mappings\":", quoted(&relative_path(&sources_from, source))),
         ("", quoted(&mappings)),
     ];
     for (after, value) in parts {
@@ -531,6 +613,14 @@ pub struct EmitOutput {
     pub files: Vec<(String, Vec<u16>)>,
     /// `emitBOM`: the files are to be written with a byte order mark.
     pub byte_order_mark: bool,
+    /// What `noEmitOnError` wrote nothing for.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl EmitOutput {
+    fn nothing(skipped: bool) -> EmitOutput {
+        EmitOutput { skipped, files: Vec::new(), byte_order_mark: false, diagnostics: Vec::new() }
+    }
 }
 
 /// Whether the options ask only for what the transforms write: ECMAScript modules of the newest
@@ -540,8 +630,7 @@ fn ported(options: &CompilerOptions) -> bool {
     options.emit_script_target() >= TARGET_ES2015
         && (matches!(module, 1..=3 | 5..=7 | 99..=102 | 199 | 200))
         && !(options.experimental_decorators && options.emit_decorator_metadata)
-        && !(options.text("sourceMap").is_some() && options.text("inlineSourceMap").is_some())
-        && !["declaration", "mapRoot", "outDir", "outFile", "out", "importHelpers", "composite", "rewriteRelativeImportExtensions"]
+        && !["declaration", "outFile", "out", "importHelpers", "composite", "rewriteRelativeImportExtensions"]
             .iter()
             .any(|name| options.text(name).is_some())
 }
@@ -564,49 +653,49 @@ impl Checker<'_> {
         let program = self.program;
         let source = &program.files[file];
         let name = &source.file_name;
-        if program.options.text("noEmit") == Some("true") {
-            return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
+        let options = &program.options;
+        if options.text("noEmit") == Some("true") {
+            return EmitOutput::nothing(true);
         }
-        if !ported(&program.options) {
-            return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
+        if options.text("noEmitOnError").is_some() {
+            let mut diagnostics = self.compiler_options_diagnostics(std::slice::from_ref(name));
+            let mut parsed: Vec<Diagnostic> = source.tree.parse_diagnostics.iter().map(|d| parse_diagnostic(file, d)).collect();
+            parsed.sort_by_key(|d| (d.start, d.length, d.code()));
+            diagnostics.extend(parsed);
+            diagnostics.extend(self.semantic_diagnostics(file));
+            if !diagnostics.is_empty() {
+                return EmitOutput { diagnostics, ..EmitOutput::nothing(true) };
+            }
+        }
+        // Declarations alone, without the option that asks for them, is nothing to write.
+        if options.text("emitDeclarationOnly").is_some() || !ported(options) {
+            return EmitOutput::nothing(true);
         }
         if source.tree.is_declaration_file {
-            return EmitOutput { skipped: false, files: Vec::new(), byte_order_mark: false };
+            return EmitOutput::nothing(false);
         }
-        let lower = name.to_ascii_lowercase();
-        let extension = |e: &str| lower.strip_suffix(e).map(|stem| stem.len());
-        let preserve = program.options.jsx == Some(1);
-        // A JavaScript file would be written over itself.
-        let (stem, to) = if let Some(at) = extension(".ts") {
-            (at, ".js")
-        } else if let Some(at) = extension(".tsx") {
-            (at, if preserve { ".jsx" } else { ".js" })
-        } else if let Some(at) = extension(".mts") {
-            (at, ".mjs")
-        } else if let Some(at) = extension(".cts") {
-            (at, ".cjs")
-        } else {
-            return EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
-        };
-        let output = format!("{}{to}", &name[..stem]);
-        let skipped = EmitOutput { skipped: true, files: Vec::new(), byte_order_mark: false };
-        let options = &program.options;
+        let Some(output) = output_name(program, name) else { return EmitOutput::nothing(true) };
+        if blocked(program, &output) {
+            return EmitOutput::nothing(true);
+        }
         let inline = options.text("inlineSourceMap").is_some();
         let mapped = inline || options.text("sourceMap").is_some();
-        // With a `sourceRoot`, sources are named from the directory all of them share.
-        if mapped && options.text("sourceRoot").is_some() && program.files.iter().any(|f| !f.tree.is_declaration_file && directory_of(&f.file_name) != directory_of(name)) {
-            return skipped;
-        }
-        let Some((mut text, mappings)) = self.emit_javascript(file, mapped) else { return skipped };
+        let Some((mut text, mappings)) = self.emit_javascript(file, mapped) else { return EmitOutput::nothing(true) };
         let mut files = Vec::new();
         if let Some(mappings) = mappings {
             let map_name = format!("{output}.map");
-            let json = source_map_json(options, &output, name, &program.files[file].text, mappings);
+            let json = source_map_json(program, &output, name, &source.text, mappings);
             let url = if inline {
                 let bytes = String::from_utf16_lossy(&json).into_bytes();
                 format!("data:application/json;base64,{}", base64(&bytes))
             } else {
-                encode_uri(base_name(&map_name))
+                match map_root(program, name) {
+                    Some((directory, relative)) => {
+                        let target = combine_paths(&directory, base_name(&map_name));
+                        encode_uri(&if relative { relative_path(directory_path(&normalize_path(&output)), &target) } else { target })
+                    }
+                    None => encode_uri(base_name(&map_name)),
+                }
             };
             if text.last().is_some_and(|&c| c != 10) {
                 text.push(10);
@@ -617,7 +706,7 @@ impl Checker<'_> {
             }
         }
         files.push((output, text));
-        EmitOutput { skipped: false, files, byte_order_mark: options.text("emitBOM") == Some("true") }
+        EmitOutput { files, byte_order_mark: options.text("emitBOM") == Some("true"), ..EmitOutput::nothing(false) }
     }
 
     /// The text of the JavaScript that the file is written as.
@@ -668,7 +757,9 @@ impl Checker<'_> {
         };
         let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printer_options);
         printer.substitutions = Some(&out.substitutions);
-        printer.helpers = &out.helpers;
+        if options.text("noEmitHelpers").is_none() {
+            printer.helpers = &out.helpers;
+        }
         let mut generator = mapped.then(Generator::default);
         printer.source_map = generator.as_mut();
         let text = printer.print();

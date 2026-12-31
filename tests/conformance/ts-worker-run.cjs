@@ -55,6 +55,13 @@ document.querySelector('canvas')?.getContext('2d');
     files: { 'main.ts': 'export const a: number = 1;\n' },
   },
   {
+    // `noEmitOnError` answers with the errors in place of the output.
+    name: 'emit-blocked',
+    language: 'typescript',
+    options: { allowNonTsExtensions: true, target: 99, noEmitOnError: true },
+    files: { 'main.ts': 'interface I { a: string }\nconst a: number = "";\nconst i: I = {};\n', 'clean.ts': 'export const b = 1;\n' },
+  },
+  {
     name: 'javascript',
     language: 'javascript',
     options: { allowNonTsExtensions: true, checkJs: true, allowJs: true, target: 99 },

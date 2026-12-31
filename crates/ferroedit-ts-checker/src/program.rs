@@ -149,7 +149,7 @@ pub fn default_lib_file_name(options: &CompilerOptions, has_lib: &dyn Fn(&str) -
 }
 
 /// The length of the root of a path or URI: `file:///`, `/`, `c:/`, or 0.
-fn root_length(path: &str) -> usize {
+pub(crate) fn root_length(path: &str) -> usize {
     if path.starts_with('/') {
         return 1;
     }

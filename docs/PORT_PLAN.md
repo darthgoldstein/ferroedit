@@ -1591,7 +1591,7 @@ divergences.
     without a binding and `async` functions lowered for older targets
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (807 of 807 cases). Not ported, and answered with nothing
+    output (948 of 948 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them), the
     System module format; for older targets `using`,
     standard decorators, private names, `accessor`, static blocks,
@@ -1599,8 +1599,8 @@ divergences.
     `arguments` or `super`, and some static initializers;
     object rest in a destructured export;
     `emitDecoratorMetadata`,
-    `importHelpers`, declaration files, `mapRoot`, `outDir`, `outFile`
-    and `rewriteRelativeImportExtensions`. Source maps are written beside the source or inline. Where
+    `importHelpers`, declaration files, `outFile` and
+    `rewriteRelativeImportExtensions`. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.

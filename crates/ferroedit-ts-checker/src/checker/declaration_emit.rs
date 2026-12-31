@@ -648,7 +648,7 @@ impl DeclarationResolver for DeclarationFile<'_, '_> {
         let accessor = self.at(accessor);
         let c = &mut *self.checker;
         let symbol = c.get_symbol_of_declaration(accessor);
-        let mut find = |kind| {
+        let find = |kind| {
             if symbol == 0 {
                 return if c.kind(accessor) == kind { accessor.id } else { 0 };
             }

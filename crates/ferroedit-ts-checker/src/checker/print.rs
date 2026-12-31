@@ -114,6 +114,8 @@ struct Builder {
     flags: u32,
     length: usize,
     truncating: bool,
+    /// Note in the text where each node copied from the source stood, for a declaration map.
+    mark: bool,
     /// Instantiation expression types whose written node is being reused.
     reusing: Vec<TypeId>,
     visited: HashSet<TypeId>,
@@ -174,6 +176,31 @@ fn object_literal(members: Vec<Vec<u16>>, multiline: bool) -> Vec<u16> {
         }
     }
     text.extend(utf16("\n}"));
+    text
+}
+
+/// A type literal with the line breaks its source had, members indented where one is broken.
+fn object_literal_on_lines(members: Vec<Vec<u16>>, breaks: &[usize]) -> Vec<u16> {
+    let gap = |text: &mut Vec<u16>, lines: usize, indent: &str| {
+        if lines == 0 {
+            text.push(32);
+        } else {
+            text.extend(std::iter::repeat_n(10u16, lines));
+            text.extend(utf16(indent));
+        }
+    };
+    let mut text = utf16("{");
+    for (i, member) in members.into_iter().enumerate() {
+        gap(&mut text, breaks[i], "    ");
+        for c in member {
+            text.push(c);
+            if c == u16::from(b'\n') {
+                text.extend(utf16("    "));
+            }
+        }
+    }
+    gap(&mut text, breaks.last().copied().unwrap_or(0), "");
+    text.extend(utf16("}"));
     text
 }
 
@@ -239,6 +266,7 @@ impl<'p> Checker<'p> {
             multiline: false,
             signature_type_arguments: false,
             reverse_mapped: Vec::new(),
+            mark: false,
             reusing: Vec::new(),
         };
         let mut text = self.print_type(t, &mut builder).text;
@@ -309,6 +337,7 @@ impl<'p> Checker<'p> {
             multiline: true,
             signature_type_arguments: false,
             reverse_mapped: Vec::new(),
+            mark: false,
             reusing: Vec::new(),
         }
     }
@@ -319,6 +348,10 @@ impl<'p> Checker<'p> {
         let mut builder = self.display_builder(enclosing);
         builder.flags = flags::NO_TRUNCATION | USE_STRUCTURAL_FALLBACK | WRITE_CLASS_AS_LITERAL | USE_TYPE_OF_FUNCTION;
         builder.limit = NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH;
+        let options = &self.program.options;
+        builder.mark = self.declaring.is_some()
+            && !self.writing_fix
+            && (options.text("declarationMap").is_some() || options.text("inlineSourceMap").is_some());
         builder
     }
 
@@ -595,6 +628,7 @@ impl<'p> Checker<'p> {
             multiline: false,
             signature_type_arguments: false,
             reverse_mapped: Vec::new(),
+            mark: false,
             reusing: Vec::new(),
         };
         let shape = if construct { SignatureShape::Construct } else { SignatureShape::Call };
@@ -989,7 +1023,7 @@ impl<'p> Checker<'p> {
             builder.scope,
             t,
             builder.flags | if self.external_aliases_only { crate::generated::flags::node_builder_flags::USE_ONLY_EXTERNAL_ALIASING } else { 0 },
-            builder.multiline,
+            (builder.multiline, self.keep_source_lines, self.writing_fix || builder.mark),
         ));
         let kept = key.filter(|_| self.tracked_symbols.is_none());
         if let Some((printed, truncating, added)) = kept.and_then(|key| self.serialized_types.get(&key)) {
@@ -1507,7 +1541,7 @@ impl<'p> Checker<'p> {
             || declaration.is_none()
             || builder.enclosing.is_none()
             || declaration.file != builder.enclosing.file
-            || self.program.options.written.get("removeComments").is_some_and(|v| v == "true")
+            || !self.writing_fix && self.program.options.written.get("removeComments").is_some_and(|v| v == "true")
         {
             return member;
         }
@@ -1520,11 +1554,17 @@ impl<'p> Checker<'p> {
         let mut out = Vec::new();
         for range in leading_comment_ranges(text, self.pos(declaration) as usize) {
             let p = range.pos;
-            if !(is(p, b'/') && is(p + 1, b'*') && (is(p + 2, b'*') && !is(p + 3, b'/') || is(p + 2, b'!'))) {
+            // A declaration file takes documentation comments alone.
+            if !self.writing_fix && !(is(p, b'/') && is(p + 1, b'*') && (is(p + 2, b'*') && !is(p + 3, b'/') || is(p + 2, b'!'))) {
                 continue;
             }
             let line_start = text[..p].iter().rposition(|&c| c == 10).map_or(0, |i| i + 1);
             let first = columns(line_start, text.len());
+            let noted = builder.mark && self.declaring == Some(declaration.file);
+            if noted {
+                out.extend(reuse::place_mark(p));
+            }
+            let text = &self.program.files[declaration.file as usize].text;
             let mut at = p;
             for (index, line) in text[p..range.end].split(|&c| c == 10).enumerate() {
                 let blanks = line.iter().take_while(|&&c| c == 9 || c == 32).count();
@@ -1538,10 +1578,28 @@ impl<'p> Checker<'p> {
                 out.extend_from_slice(&line[blanks.min(end)..end]);
                 at += line.len() + 1;
             }
+            if noted {
+                out.extend(reuse::place_mark(range.end));
+            }
+            let text = &self.program.files[declaration.file as usize].text;
             let broken = text[range.end..].iter().find(|&&c| !matches!(c, 9 | 13 | 32)) == Some(&10);
             out.push(if broken { 10 } else { 32 });
         }
         out.extend(member);
+        if self.writing_fix {
+            let end = self.end(declaration) as usize;
+            let text = &self.program.files[declaration.file as usize].text;
+            let trailing = super::isolated_fixes::comments_end(text, end);
+            out.extend_from_slice(&text[end..trailing]);
+            // A description also writes what follows the comma after the declaration.
+            if !self.keep_source_lines
+                && text.get(trailing) == Some(&u16::from(b','))
+                && text.get(ferroedit_ts_syntax::chars::skip_trivia(text, trailing + 1)) != Some(&u16::from(b'}'))
+            {
+                let after = trailing + 1;
+                out.extend_from_slice(&text[after..super::isolated_fixes::comments_end(text, after)]);
+            }
+        }
         out
     }
 
@@ -1551,6 +1609,10 @@ impl<'p> Checker<'p> {
         let property_type =
             if placeholder { self.intrinsics.any } else { self.get_non_missing_type_of_symbol(property) };
         let name = self.print_property_name(property, builder.enclosing);
+        let written = self.symbol(property);
+        if self.tracked_symbols.is_some() && written.declarations.is_empty() && self.is_late_bound_name(written.name) {
+            self.cannot_be_declared(Problem::NonSerializableProperty(name.clone()));
+        }
         builder.length += self.symbol_name(property).len() + 1;
         let flags_ = self.symbol(property).flags;
         if flags_ & sf::ACCESSOR != 0 {
@@ -2056,6 +2118,15 @@ impl<'p> Checker<'p> {
         }
         let symbol = self.ty(t).symbol;
         let name = self.symbol_name_as_written(symbol);
+        // In a declaration file the name stands where the parameter was declared.
+        let declared = self.symbol(symbol).declarations.first().copied().filter(|&d| self.kind(d) == k::TYPE_PARAMETER);
+        let name = match declared {
+            Some(declaration) => {
+                let at = self.name(declaration);
+                self.marked(at, name, builder)
+            }
+            None => name,
+        };
         text.extend(name);
         if let Some(constraint) = constraint {
             text.extend(utf16(" extends "));

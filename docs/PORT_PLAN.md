@@ -1596,17 +1596,15 @@ divergences.
     helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (2,432 of 2,432 cases, 6 more skipped). Not ported, and answered with nothing
-    written: ES3. Declaration files of TypeScript sources are written, also as one file under
-    `outFile`, and the errors they report (names that cannot be used, and those of
-    `isolatedDeclarations`) come with the output and with the semantic errors
-    (`ts-check-run.cjs --feature=declarations`: 346 of 352 cases match; not in CI until it
-    passes). Failing or missing there: under `declarationMap`, the positions of comments and of
-    parameters inside an inferred type are not mapped (the 6 cases); declaration files of
-    JavaScript sources are not written; `<reference>` directives with `preserve="true"` are not
-    carried over; the quick fix for the `isolatedDeclarations` errors
-    (`fixMissingTypeAnnotationOnExports`) is not ported; the error for a property that cannot
-    be serialized (4118) is not reported. Source maps are written beside the source or inline. Where
+    output (2,436 of 2,436 cases, 6 more skipped). A target of ES3, which TypeScript no
+    longer has, gets ES5 output as it does there. Declaration files of TypeScript sources are written, also as one file under
+    `outFile`, with their maps and preserved `<reference>` comments, and the errors they report
+    (names that cannot be used, and those of `isolatedDeclarations`) come with the output and with
+    the semantic errors (`ts-check-run.cjs --feature=declarations`: 378 of 378 cases match; not in
+    CI until declaration files of JavaScript sources are written, which is what is missing there).
+    The quick fix for the `isolatedDeclarations` errors (`fixMissingTypeAnnotationOnExports`) is
+    ported and compared with the other quick fixes. Source maps are written beside the source or
+    inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.

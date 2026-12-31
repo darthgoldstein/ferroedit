@@ -1,6 +1,7 @@
 //! The node builder's reuse of written type nodes (`tryReuseExistingTypeNode`), printed as
 //! TypeScript's printer prints them.
 
+use ferroedit_ts_syntax::chars::skip_trivia;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::scanner::{number_to_string, string_to_number};
 use ferroedit_ts_syntax::schema::F;
@@ -38,6 +39,45 @@ impl<'p> Checker<'p> {
             return true;
         };
         self.elements(node, F::TypeArguments).len() >= self.get_min_type_argument_count(&parameters)
+    }
+
+    /// The elements of a copied list, each on a new line where the source began one and the
+    /// quick fix keeps lines.
+    fn join_on_lines(&self, parts: Vec<Vec<u16>>, nodes: &[Node], separator: &str) -> Vec<u16> {
+        if !self.keep_source_lines || parts.len() != nodes.len() {
+            return join(parts, separator);
+        }
+        let delimiter = utf16(separator.trim_end());
+        let mut text = Vec::new();
+        for (i, part) in parts.into_iter().enumerate() {
+            if i > 0 {
+                text.extend_from_slice(&delimiter);
+                let source = self.source(nodes[i]);
+                let from = self.end(nodes[i - 1]) as usize;
+                let to = skip_trivia(source, self.pos(nodes[i]) as usize).max(from);
+                match source[from..to].iter().filter(|&&c| c == 10).count() {
+                    0 => text.push(32),
+                    lines => text.extend(std::iter::repeat_n(10u16, lines)),
+                }
+            }
+            text.extend(part);
+        }
+        text
+    }
+
+    /// The line breaks the source has before each member of a type literal and before its
+    /// closing brace.
+    fn literal_breaks(&self, node: Node, members: &[Node]) -> Vec<usize> {
+        let text = self.source(node);
+        let lines = |from: usize, to: usize| text[from..to.max(from)].iter().filter(|&&c| c == 10).count();
+        let mut previous = skip_trivia(text, self.pos(node) as usize) + 1;
+        let mut breaks = Vec::new();
+        for &member in members {
+            breaks.push(lines(previous, skip_trivia(text, self.pos(member) as usize)));
+            previous = self.end(member) as usize;
+        }
+        breaks.push(lines(previous, self.end(node) as usize - 1));
+        breaks
     }
 
     /// `canReuseTypeNode`
@@ -302,12 +342,36 @@ impl<'p> Checker<'p> {
     /// One type node, falling back to the type it stands for when a name in it cannot be kept.
     fn reuse_type(&mut self, node: Node, builder: &mut Builder, failed: &mut bool) -> Printed {
         match self.reuse_type_worker(node, builder, failed) {
-            Some(printed) => printed,
+            Some(mut printed) => {
+                printed.text = self.marked(node, printed.text, builder);
+                printed
+            }
             None => {
                 let (t, _) = self.reused_node_type(node, builder);
                 self.print_type(t, builder)
             }
         }
+    }
+
+    /// `word` for the token a field holds, noted like any copied node, or nothing.
+    fn marked_token(&self, node: Node, field: F, word: &str, builder: &Builder) -> Vec<u16> {
+        let token = self.child(node, field);
+        if token.is_none() {
+            return Vec::new();
+        }
+        self.marked(token, utf16(word), builder)
+    }
+
+    /// The text of a copied node between where it stood and where it ended, when a declaration
+    /// map is to say so. A node of another file has no place in this one's map.
+    pub(super) fn marked(&self, node: Node, text: Vec<u16>, builder: &Builder) -> Vec<u16> {
+        if !builder.mark || self.declaring != Some(node.file) || node.is_none() {
+            return text;
+        }
+        let mut out = place_mark(skip_trivia(self.source(node), self.pos(node) as usize));
+        out.extend(text);
+        out.extend(place_mark(self.end(node) as usize));
+        out
     }
 
     /// `tryVisitSimpleTypeNode`: a reference that cannot be kept fails the `keyof` or indexed
@@ -363,7 +427,7 @@ impl<'p> Checker<'p> {
                 }
                 let name = self.child(node, F::TypeName);
                 let text = if self.entity_name_is_reusable(name, sf::TYPE, builder) {
-                    self.reuse_entity_name(name)
+                    self.reuse_entity_name(name, builder)
                 } else {
                     // `serializeTypeName`: the name the symbol has from here.
                     self.serialize_type_name(name, sf::TYPE, builder)?.text
@@ -378,7 +442,7 @@ impl<'p> Checker<'p> {
                     // arguments that were written.
                     return self.serialize_type_name(name, sf::VALUE, builder);
                 }
-                let text = self.reuse_entity_name(name);
+                let text = self.reuse_entity_name(name, builder);
                 let arguments = self.reuse_type_arguments(node, builder, failed);
                 Printed::of(Shape::Query, concat(&[&utf16("typeof "), &text, &arguments]))
             }
@@ -428,27 +492,27 @@ impl<'p> Checker<'p> {
                 Printed::atom(concat(&[&utf16("..."), &element]))
             }
             k::NAMED_TUPLE_MEMBER => {
-                let dots = if self.child(node, F::DotDotDotToken).is_some() { "..." } else { "" };
-                let question = if self.child(node, F::QuestionToken).is_some() { "?" } else { "" };
+                let dots = self.marked_token(node, F::DotDotDotToken, "...", builder);
+                let question = self.marked_token(node, F::QuestionToken, "?", builder);
                 let name = self.name(node);
-                let name = self.text_of_node(name);
+                let name = self.marked(name, self.text_of_node(name), builder);
                 let inner = self.reuse_child(node, F::Type, builder, failed).text;
-                Printed::atom(concat(&[&utf16(dots), &name, &utf16(question), &utf16(": "), &inner]))
+                Printed::atom(concat(&[&dots, &name, &question, &utf16(": "), &inner]))
             }
             k::TUPLE_TYPE => {
                 let elements = self.elements(node, F::Elements);
-                let printed = self.reuse_types(elements, builder, failed);
-                let inner = join(printed.into_iter().map(|p| p.text).collect(), ", ");
+                let printed = self.reuse_types(elements.clone(), builder, failed);
+                let inner = self.join_on_lines(printed.into_iter().map(|p| p.text).collect(), &elements, ", ");
                 Printed::atom(concat(&[&utf16("["), &inner, &utf16("]")]))
             }
             k::UNION_TYPE | k::INTERSECTION_TYPE => {
                 let union = kind == k::UNION_TYPE;
                 let types = self.elements(node, F::Types);
-                let printed = self.reuse_types(types, builder, failed);
+                let printed = self.reuse_types(types.clone(), builder, failed);
                 let members: Vec<Vec<u16>> =
                     printed.into_iter().map(|p| if union { p.constituent() } else { p.intersection_member() }).collect();
                 let shape = if union { Shape::Union } else { Shape::Intersection };
-                Printed::of(shape, join(members, if union { " | " } else { " & " }))
+                Printed::of(shape, self.join_on_lines(members, &types, if union { " | " } else { " & " }))
             }
             k::CONDITIONAL_TYPE => {
                 let check = self.reuse_child(node, F::CheckType, builder, failed);
@@ -494,9 +558,11 @@ impl<'p> Checker<'p> {
             k::TYPE_LITERAL => {
                 let members = self.members_of(node);
                 let printed: Vec<Vec<u16>> =
-                    members.into_iter().map(|m| self.reuse_type_member(m, builder, failed)).collect();
+                    members.iter().map(|&m| self.reuse_type_member(m, builder, failed)).collect();
                 if printed.is_empty() {
                     Printed::word("{}")
+                } else if self.keep_source_lines {
+                    Printed::atom(super::object_literal_on_lines(printed, &self.literal_breaks(node, &members)))
                 } else {
                     Printed::atom(super::object_literal(printed, builder.multiline))
                 }
@@ -526,7 +592,8 @@ impl<'p> Checker<'p> {
                 if self.kind(parameter) == k::IDENTIFIER && !own && !self.entity_name_is_reusable(parameter, sf::VALUE, builder) {
                     *failed = true;
                 }
-                let mut text = concat(&[&utf16(asserts), &self.text_of_node(parameter)]);
+                let subject = self.marked(parameter, self.text_of_node(parameter), builder);
+                let mut text = concat(&[&utf16(asserts), &subject]);
                 let type_node = self.type_node(node);
                 if type_node.is_some() {
                     text.extend(utf16(" is "));
@@ -652,20 +719,23 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn reuse_entity_name(&mut self, name: Node) -> Vec<u16> {
-        match self.kind(name) {
+    fn reuse_entity_name(&mut self, name: Node, builder: &Builder) -> Vec<u16> {
+        let text = match self.kind(name) {
             k::QUALIFIED_NAME => {
                 let left = self.child(name, F::Left);
                 let right = self.child(name, F::Right);
-                concat(&[&self.reuse_entity_name(left), &utf16("."), &self.text_of_node(right)])
+                let right_text = self.marked(right, self.text_of_node(right), builder);
+                concat(&[&self.reuse_entity_name(left, builder), &utf16("."), &right_text])
             }
             k::PROPERTY_ACCESS_EXPRESSION => {
                 let left = self.expression(name);
                 let right = self.name(name);
-                concat(&[&self.reuse_entity_name(left), &utf16("."), &self.text_of_node(right)])
+                let right_text = self.marked(right, self.text_of_node(right), builder);
+                concat(&[&self.reuse_entity_name(left, builder), &utf16("."), &right_text])
             }
             _ => self.text_of_node(name),
-        }
+        };
+        self.marked(name, text, builder)
     }
 
     fn reuse_type_parameter(&mut self, parameter: Node, builder: &mut Builder, failed: &mut bool) -> Vec<u16> {
@@ -675,7 +745,8 @@ impl<'p> Checker<'p> {
             text.push(u16::from(b' '));
         }
         let name = self.name(parameter);
-        text.extend(self.text_of_node(name));
+        let name_text = self.marked(name, self.text_of_node(name), builder);
+        text.extend(name_text);
         for (field, word) in [(F::Constraint, " extends "), (F::Default, " = ")] {
             let child = self.child(parameter, field);
             if child.is_some() {
@@ -703,13 +774,13 @@ impl<'p> Checker<'p> {
     }
 
     fn reuse_parameter(&mut self, parameter: Node, builder: &mut Builder, failed: &mut bool) -> Vec<u16> {
-        let dots = if self.child(parameter, F::DotDotDotToken).is_some() { "..." } else { "" };
-        let question = if self.child(parameter, F::QuestionToken).is_some() { "?" } else { "" };
+        let dots = self.marked_token(parameter, F::DotDotDotToken, "...", builder);
+        let question = self.marked_token(parameter, F::QuestionToken, "?", builder);
         let name = self.name(parameter);
         let name = self.print_binding_name(name);
         let type_node = self.type_node(parameter);
         let t = if type_node.is_some() { self.reuse_type(type_node, builder, failed).text } else { utf16("any") };
-        concat(&[&utf16(dots), &name, &utf16(question), &utf16(": "), &t])
+        concat(&[&dots, &name, &question, &utf16(": "), &t])
     }
 
     /// The name of a member of a written type literal.
@@ -720,7 +791,7 @@ impl<'p> Checker<'p> {
                 if !self.entity_name_is_reusable(expression, sf::VALUE | sf::EXPORT_VALUE, builder) {
                     *failed = true;
                 }
-                return concat(&[&utf16("["), &self.reuse_entity_name(expression), &utf16("]")]);
+                return concat(&[&utf16("["), &self.reuse_entity_name(expression, builder), &utf16("]")]);
             }
         }
         self.reused_literal_text(name)
@@ -729,11 +800,19 @@ impl<'p> Checker<'p> {
     fn reuse_type_member(&mut self, member: Node, builder: &mut Builder, failed: &mut bool) -> Vec<u16> {
         let kind = self.kind(member);
         let mut text = Vec::new();
-        if u::has_syntactic_modifier(self.tree(member), member.id, mf::READONLY) {
-            text.extend(utf16("readonly "));
+        for modifier in self.elements(member, F::Modifiers) {
+            if self.kind(modifier) == k::READONLY_KEYWORD {
+                text.extend(self.marked(modifier, utf16("readonly"), builder));
+                text.push(u16::from(b' '));
+            }
         }
         let name = self.name(member);
-        let name = if name.is_some() { self.reuse_member_name(name, builder, failed) } else { Vec::new() };
+        let name = if name.is_some() {
+            let written = self.reuse_member_name(name, builder, failed);
+            self.marked(name, written, builder)
+        } else {
+            Vec::new()
+        };
         let question = if self.child(member, F::QuestionToken).is_some() { "?" } else { "" };
         let type_node = self.type_node(member);
         let annotation = |checker: &mut Self, builder: &mut Builder, failed: &mut bool| {
@@ -776,4 +855,10 @@ impl<'p> Checker<'p> {
         text.push(u16::from(b';'));
         text
     }
+}
+
+/// Where a copied node stands in the source, in characters no type is written with.
+pub(super) fn place_mark(position: usize) -> Vec<u16> {
+    let unit = |part: usize| (0xE000 + part.min(0x18ff)) as u16;
+    vec![ferroedit_ts_emit::PLACE_MARK, unit(position >> 12), unit(position & 0xfff)]
 }

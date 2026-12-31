@@ -35,6 +35,8 @@ pub enum Problem {
     },
     /// A class written out as a type cannot keep a member to itself.
     PrivateProperty(Vec<u16>),
+    /// A property named by a symbol that nothing declares.
+    NonSerializableProperty(Vec<u16>),
     This,
     UniqueSymbol,
     /// A module only reachable through `node_modules`.
@@ -1983,6 +1985,9 @@ impl Declarations<'_> {
                 let (message, args) = match problem {
                     Problem::PrivateProperty(property) => {
                         (d::Property_0_of_exported_anonymous_class_type_may_not_be_private_or_protected, vec![property])
+                    }
+                    Problem::NonSerializableProperty(property) => {
+                        (d::The_type_of_this_node_cannot_be_serialized_because_its_property_0_cannot_be_serialized, vec![property])
                     }
                     Problem::This => (d::The_inferred_type_of_0_references_an_inaccessible_1_type_A_type_annotation_is_necessary, vec![name.clone(), wide("this")]),
                     Problem::UniqueSymbol => (

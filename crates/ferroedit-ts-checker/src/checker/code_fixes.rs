@@ -113,6 +113,31 @@ const IMPORT_CODES: &[Message] = &[
     d::This_JSX_tag_requires_0_to_be_in_scope_but_it_could_not_be_found,
 ];
 
+/// The errors of `isolatedDeclarations` that a type annotation or a variable answers.
+const ISOLATED_CODES: &[Message] = &[
+    d::Function_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations,
+    d::Method_must_have_an_explicit_return_type_annotation_with_isolatedDeclarations,
+    d::At_least_one_accessor_must_have_an_explicit_type_annotation_with_isolatedDeclarations,
+    d::Variable_must_have_an_explicit_type_annotation_with_isolatedDeclarations,
+    d::Parameter_must_have_an_explicit_type_annotation_with_isolatedDeclarations,
+    d::Property_must_have_an_explicit_type_annotation_with_isolatedDeclarations,
+    d::Expression_type_can_t_be_inferred_with_isolatedDeclarations,
+    d::Binding_elements_can_t_be_exported_directly_with_isolatedDeclarations,
+    d::Computed_property_names_on_class_or_object_literals_cannot_be_inferred_with_isolatedDeclarations,
+    d::Computed_properties_must_be_number_or_string_literals_variables_or_dotted_expressions_with_isolatedDeclarations,
+    d::Enum_member_initializers_must_be_computable_without_references_to_external_symbols_with_isolatedDeclarations,
+    d::Extends_clause_can_t_contain_an_expression_with_isolatedDeclarations,
+    d::Objects_that_contain_shorthand_properties_can_t_be_inferred_with_isolatedDeclarations,
+    d::Objects_that_contain_spread_assignments_can_t_be_inferred_with_isolatedDeclarations,
+    d::Arrays_with_spread_elements_can_t_inferred_with_isolatedDeclarations,
+    d::Default_exports_can_t_be_inferred_with_isolatedDeclarations,
+    d::Only_const_arrays_can_be_inferred_with_isolatedDeclarations,
+    d::Assigning_properties_to_functions_without_declaring_them_is_not_supported_with_isolatedDeclarations_Add_an_explicit_declaration_for_the_properties_assigned_to_this_function,
+    d::Declaration_emit_for_this_parameter_requires_implicitly_adding_undefined_to_its_type_This_is_not_supported_with_isolatedDeclarations,
+    d::Type_containing_private_name_0_can_t_be_used_with_isolatedDeclarations,
+    d::Add_satisfies_and_a_type_assertion_to_this_expression_satisfies_T_as_T_to_make_the_type_explicit,
+];
+
 /// The errors a missing `await` can be behind.
 const AWAIT_CODES: &[Message] = &[
     d::An_arithmetic_operand_must_be_of_type_any_number_bigint_or_an_enum_type,
@@ -196,6 +221,9 @@ impl<'p> Checker<'p> {
         }
         if is(IMPORT_CODES) {
             self.fix_import(fixes, code, start, out);
+        }
+        if is(ISOLATED_CODES) {
+            self.fix_isolated_annotation(fixes, start, length, out);
         }
         if is(&[
             d::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0,

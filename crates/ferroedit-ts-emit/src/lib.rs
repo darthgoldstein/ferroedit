@@ -12,4 +12,8 @@ pub mod transform;
 pub mod writer;
 
 pub use node::{EmitNode, EmitNodes};
-pub use printer::{print_bundle, print_file, BundleFile, Printer, PrinterOptions};
+pub use printer::{print_bundle, print_file, reference_lines, BundleFile, Printer, PrinterOptions};
+
+/// Starts a source position noted in the text of a type written for a declaration file: two
+/// units of the private use area follow it, the position's high and low twelve bits.
+pub const PLACE_MARK: u16 = 0xFDD0;

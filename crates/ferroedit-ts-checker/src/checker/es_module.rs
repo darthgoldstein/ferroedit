@@ -213,7 +213,7 @@ impl<'p> Checker<'p> {
     }
 
     /// `replaceNodeWithNodes`: each written by itself, one to a line.
-    fn replace_with_nodes(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, old: Node, texts: &[Vec<u16>]) {
+    pub(crate) fn replace_with_nodes(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, old: Node, texts: &[Vec<u16>]) {
         let from = self.fix_start(old);
         let written: Vec<Vec<u16>> = texts.iter().map(|t| self.formatted_class(fixes, t, from)).collect();
         let mut text = Vec::new();

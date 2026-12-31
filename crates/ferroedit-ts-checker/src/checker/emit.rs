@@ -3,8 +3,9 @@
 
 use ferroedit_ts_emit::source_map::Generator;
 use ferroedit_ts_emit::transform::{Reported, declarations, transform, Constant, DeclarationOptions, Options, Resolver, Transformed};
-use ferroedit_ts_emit::{print_bundle, BundleFile, Printer, PrinterOptions};
+use ferroedit_ts_emit::{print_bundle, reference_lines, BundleFile, Printer, PrinterOptions};
 use ferroedit_ts_syntax::ast::flags as node_flags;
+use ferroedit_ts_syntax::ast::FileReference;
 use ferroedit_ts_syntax::hash::HashSet;
 use ferroedit_ts_syntax::utilities as u;
 use ferroedit_ts_syntax::kind as k;
@@ -43,6 +44,39 @@ fn relative_path(directory: &str, to: &str) -> String {
     let mut parts: Vec<&str> = vec![".."; from.len() - same];
     parts.extend(names[same..].iter().map(String::as_str));
     parts.join("/")
+}
+
+/// The reference comments that say a declaration file keeps them.
+fn preserved(directives: &[FileReference]) -> Vec<FileReference> {
+    directives.iter().filter(|d| d.preserve).cloned().collect()
+}
+
+/// The preserved `path` references of a file, as they read from the declaration file in
+/// `directory` (`getReferencedFiles`): each names the declarations of what it named. A file that
+/// is written into the same one as this is not referred to.
+fn preserved_paths(program: &Program, file: usize, directory: &str, together: &[usize]) -> Vec<FileReference> {
+    let source = &program.files[file];
+    let mut kept = Vec::new();
+    for (reference, resolved) in source.tree.referenced_files.iter().zip(&source.checker_reference_files) {
+        if !reference.preserve {
+            continue;
+        }
+        let target = program.file_index(resolved).or_else(|| {
+            [".ts", ".tsx", ".d.ts", ".js", ".jsx"].iter().find_map(|e| program.file_index(&format!("{resolved}{e}")))
+        });
+        let Some(target) = target else { continue };
+        let declared = &program.files[target];
+        let name = if declared.tree.is_declaration_file {
+            declared.file_name.clone()
+        } else if together.contains(&target) {
+            continue;
+        } else {
+            declaration_name(program, &declared.file_name).unwrap_or_else(|| declared.file_name.clone())
+        };
+        let written = relative_path(directory, &name);
+        kept.push(FileReference { file_name: written.encode_utf16().collect(), ..reference.clone() });
+    }
+    kept
 }
 
 /// `getSourceFilePathInNewDir`
@@ -1193,6 +1227,26 @@ impl Checker<'_> {
         if incomplete && !force {
             return (Vec::new(), true, said);
         }
+        // Each file keeps what AMD asks of it; the references of all are written once, at the top.
+        let directory = directory_path(&normalize_path(&output)).to_string();
+        let (mut paths, mut types, mut libs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut no_default_lib = false;
+        for (&file, out) in files.iter().zip(&mut outputs) {
+            no_default_lib |= program.files[file].tree.has_no_default_lib;
+            paths.extend(preserved_paths(program, file, &directory, &files));
+            types.extend(preserved(&program.files[file].tree.type_reference_directives));
+            libs.extend(preserved(&program.files[file].tree.lib_reference_directives));
+            out.tree.is_declaration_file = true;
+            out.tree.has_no_default_lib = false;
+            out.tree.referenced_files.clear();
+            out.tree.type_reference_directives.clear();
+            out.tree.lib_reference_directives.clear();
+        }
+        let mut head = Vec::new();
+        if no_default_lib {
+            head.push("/// <reference no-default-lib=\"true\"/>".encode_utf16().collect());
+        }
+        head.extend(reference_lines(&paths, &types, &libs));
         let (substitutions, block_helpers) = (Default::default(), Default::default());
         let parts: Vec<BundleFile> = files
             .iter()
@@ -1211,7 +1265,7 @@ impl Checker<'_> {
         let inline = options.text("inlineSourceMap").is_some();
         let mut generator = (inline || options.text("declarationMap").is_some()).then(Generator::default);
         let printed = PrinterOptions { declaration_file: true, ..printer_options(options) };
-        let mut text = print_bundle(&parts, &printed, false, false, generator.as_mut());
+        let mut text = print_bundle(&parts, &printed, false, false, generator.as_mut(), &head);
         let mut written = Vec::new();
         if let Some(generator) = generator {
             let sources: Vec<(&str, &[u16])> =
@@ -1246,7 +1300,7 @@ impl Checker<'_> {
         if blocked(program, &output) {
             return (Vec::new(), true, Vec::new());
         }
-        let out = {
+        let mut out = {
             let settings = DeclarationOptions { strip_internal: options.text("stripInternal").is_some(), strict_null_checks: self.strict_null_checks(), isolated: options.text("isolatedDeclarations").is_some(),
                 javascript: false, bundled: false, module_name: None };
             let mut resolver = DeclarationFile::new(self, file as u32);
@@ -1259,6 +1313,11 @@ impl Checker<'_> {
         let inline = options.text("inlineSourceMap").is_some();
         let mapped = inline || options.text("declarationMap").is_some();
         let printed = PrinterOptions { declaration_file: true, ..printer_options(options) };
+        let directory = directory_path(&normalize_path(&output)).to_string();
+        out.tree.is_declaration_file = true;
+        out.tree.referenced_files = preserved_paths(program, file, &directory, &[]);
+        out.tree.type_reference_directives = preserved(&source.tree.type_reference_directives);
+        out.tree.lib_reference_directives = preserved(&source.tree.lib_reference_directives);
         let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printed);
         let mut generator = mapped.then(Generator::default);
         if let Some(map) = generator.as_mut() {
@@ -1314,7 +1373,9 @@ impl Checker<'_> {
     pub fn service_diagnostics(&mut self, file: usize) -> Vec<Diagnostic> {
         let mut list = self.semantic_diagnostics(file);
         if emits_declarations(&self.program.options) {
-            list.extend(self.declaration_diagnostics(file));
+            let declared = self.declaration_diagnostics(file);
+            let names: Vec<&str> = self.program.files.iter().map(|f| f.file_name.as_str()).collect();
+            list.extend(sort_and_deduplicate(declared, &names));
         }
         list
     }
@@ -1407,7 +1468,7 @@ impl Checker<'_> {
         let mut generator = (inline || options.text("sourceMap").is_some()).then(Generator::default);
         let emit_helpers = options.text("noEmitHelpers").is_none();
         let gathered = options.emit_module_kind() != 0;
-        let mut text = print_bundle(&parts, &printer_options(options), emit_helpers, gathered, generator.as_mut());
+        let mut text = print_bundle(&parts, &printer_options(options), emit_helpers, gathered, generator.as_mut(), &[]);
         let mut written = Vec::new();
         if let Some(generator) = generator {
             let sources: Vec<(&str, &[u16])> =

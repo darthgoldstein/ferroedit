@@ -934,7 +934,7 @@ impl<'p> Checker<'p> {
         self.inserted(fixes, Wrapper::Statements, prefix, lines, base, suffix, keep_indentation)
     }
 
-    fn inserted(&self, fixes: &Fixes, wrapper: Wrapper, prefix: &[u16], lines: &[Line], base: i64, suffix: &[u16], keep_indentation: bool) -> Vec<u16> {
+    pub(crate) fn inserted(&self, fixes: &Fixes, wrapper: Wrapper, prefix: &[u16], lines: &[Line], base: i64, suffix: &[u16], keep_indentation: bool) -> Vec<u16> {
         let mut settings = fixes.options.clone();
         if !self.probably_uses_semicolons(fixes.file) {
             settings.semicolons = Some(false);

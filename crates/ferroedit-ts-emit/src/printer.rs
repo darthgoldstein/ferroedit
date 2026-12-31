@@ -2,6 +2,7 @@
 
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, Tree};
+use ferroedit_ts_syntax::ast::FileReference;
 use ferroedit_ts_syntax::chars::{leading_comment_ranges, shebang_end, skip_trivia_ex, trailing_comment_ranges, CommentRange};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::scanner::token_to_string;
@@ -122,6 +123,7 @@ pub struct BundleFile<'a> {
 /// ahead of the first; otherwise each file defines those that none before it did.
 pub fn print_bundle(
     files: &[BundleFile], options: &PrinterOptions, emit_helpers: bool, gathered: bool, mut source_map: Option<&mut Generator>,
+    head: &[Vec<u16>],
 ) -> Vec<u16> {
     let mut writer = Writer::new(if options.crlf { "\r\n" } else { "\n" });
     if let Some((file, end)) = files.iter().find_map(|f| shebang_end(f.text).map(|end| (f, end))) {
@@ -168,6 +170,12 @@ pub fn print_bundle(
         for file in files {
             define(&mut writer, file.helpers);
         }
+    }
+    // The reference comments of all the files stand together.
+    for line in head {
+        writer.write_line(false);
+        writer.write_comment(line);
+        writer.write_line(false);
     }
     for file in files {
         let mut printer = Printer::new(file.tree, file.text, file.nodes, options.clone());
@@ -1553,13 +1561,22 @@ impl<'a> Printer<'a> {
             let text = self.tree.text(n);
             let text = if text.starts_with(&[95, 95, 95]) { &text[1..] } else { text };
             // A written type stands in a declaration file as one name, with its lines.
-            let mut lines = text.split(|&c| c == 10);
-            if let Some(first) = lines.next() {
-                self.writer.write(first);
-            }
-            for line in lines {
-                self.writer.write_line(false);
-                self.writer.write(line);
+            for (i, line) in text.split(|&c| c == 10).enumerate() {
+                if i > 0 {
+                    self.writer.write_line(false);
+                }
+                // Positions noted in the line go to the map as they are passed.
+                let mut parts = line.split(|&c| c == crate::PLACE_MARK);
+                if let Some(first) = parts.next() {
+                    self.writer.write(first);
+                }
+                for part in parts {
+                    if let [high, low, rest @ ..] = part {
+                        let position = (i64::from(high - 0xE000) << 12) | i64::from(low - 0xE000);
+                        self.map_position(position);
+                        self.writer.write(rest);
+                    }
+                }
             }
         }
     }
@@ -2289,24 +2306,8 @@ impl<'a> Printer<'a> {
             };
             comment(self, &text);
         }
-        for (what, directives) in
-            [("path", &tree.referenced_files), ("types", &tree.type_reference_directives), ("lib", &tree.lib_reference_directives)]
-        {
-            for directive in directives {
-                let mode = match directive.resolution_mode {
-                    Some(99) => "resolution-mode=\"import\" ",
-                    Some(_) => "resolution-mode=\"require\" ",
-                    None => "",
-                };
-                let preserve = if directive.preserve { "preserve=\"true\" " } else { "" };
-                let text = [
-                    units(&format!("/// <reference {what}=\"")),
-                    directive.file_name.clone(),
-                    units(&format!("\" {mode}{preserve}/>")),
-                ]
-                .concat();
-                comment(self, &text);
-            }
+        for line in reference_lines(&tree.referenced_files, &tree.type_reference_directives, &tree.lib_reference_directives) {
+            comment(self, &line);
         }
     }
 
@@ -2795,4 +2796,24 @@ impl<'a> Printer<'a> {
             }
         }
     }
+}
+
+/// The reference comments of a declaration file.
+pub fn reference_lines(paths: &[FileReference], types: &[FileReference], libs: &[FileReference]) -> Vec<Vec<u16>> {
+    let mut lines = Vec::new();
+    for (what, directives) in [("path", paths), ("types", types), ("lib", libs)] {
+        for directive in directives {
+            let mode = match directive.resolution_mode {
+                Some(99) => "resolution-mode=\"import\" ",
+                Some(_) => "resolution-mode=\"require\" ",
+                None => "",
+            };
+            let preserve = if directive.preserve { "preserve=\"true\" " } else { "" };
+            let mut line = units(&format!("/// <reference {what}=\""));
+            line.extend_from_slice(&directive.file_name);
+            line.extend(units(&format!("\" {mode}{preserve}/>")));
+            lines.push(line);
+        }
+    }
+    lines
 }

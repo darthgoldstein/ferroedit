@@ -536,5 +536,10 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
   for (const options of [{ noEmit: true }, { noEmit: false }, { emitBOM: true }]) {
     cases.push(one(`more-${Object.keys(options)}-${Object.values(options)}`, 'export const a: number = 1;\n', options));
   }
+  // ES3 is gone as a target: what asks for it gets ES5, and is told.
+  const old = 'export class A { x = 1; get y() { return 2; } m(...r: number[]) { return [...r]; } }\nexport const f = (o: { a?: number }) => o.a ?? 1;\n';
+  for (const options of [{ target: 0 }, { target: 0, module: 99 }, { target: 0, sourceMap: true }, { target: 0, declaration: true }]) {
+    cases.push(one(`es3-${Object.entries(options).join('-')}`, old, options));
+  }
   return cases;
 };

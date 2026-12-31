@@ -29,6 +29,7 @@ const written = {
   'recursive': 'export function f() { type R = { next: R | null }; const r: R = { next: null }; return r; }\nexport const g = () => g;\nexport function h(n: number) { return { n, again: () => h(n + 1) }; }\n',
   'augment': 'import { Box } from "./types";\ndeclare module "./types" { interface Box { extra: number } }\nexport const b: Box | null = null;\n',
   'alias-namespace': 'export namespace N { export namespace M { export const v = 1; export interface I {} } }\nexport import A = N.M;\nimport B = N.M;\nexport const b: B.I = {};\nexport default N;\n',
+  'copied-inside': 'export namespace N {\n  export interface Box<T, U = T> { t: T; u: U }\n}\ndeclare function make<T>(t: T): { get(n: N.Box<string, number>): T; set: <K extends keyof N.Box<T>>(k: K, v?: N.Box<T>[K]) => void };\nexport const a = make(1);\nexport function f(x: { [key: string]: typeof a | null; readonly r?: [first: N.Box<1>, ...rest: string[]] }) { return { x, y: (p: Array<number> = [], ...q: typeof x.r[]) => p }; }\nexport const o = {\n  /** one */\n  one: (n: N.Box<number>) => n,\n  /**\n   * two\n   */\n  two(this: void, k: "a" | `b${string}`): k is "a" { return k === "a"; },\n};\nexport class C { m() { return { inner: (v: unique symbol | N.Box<any>) => v }; } }\n',
   'jsdoc-kept': '/** Top. */\nexport class A {\n  /** Field. */\n  a = 1;\n  // gone\n  /** Method. */\n  m(/** p */ p: number) {}\n}\n/** Fn. */\nexport const f = (/** x */ x: number) => x;\nexport const o = {\n  /** prop */\n  p: 1,\n  /** meth */\n  m() {},\n};\n',
   'unions': 'export const long = null as unknown as "alpha" | "beta" | "gamma" | "delta" | "epsilon" | "zeta" | "eta" | "theta" | "iota" | "kappa" | "lambda" | "mu";\nexport let pick = [long, 1 as const, true as boolean];\nexport const big = { aaaaaaaaaa: 1, bbbbbbbbbbbbbbb: "x", cccccccccccccccc: true, dddddddddddddddddd: [1], eeeeeeeeeee: { f: 1 } };\n',
   'isolated-fine': 'export const a = 1, b: string = "x";\nexport function f(x: number = 1): number { return x; }\nexport const g = (): void => {};\nexport class C { p: number = 1; q = "s"; m(): void {} }\n',
@@ -53,6 +54,7 @@ module.exports = () => {
   cases.push(one('strip', '/** @internal */\nexport const a = 1;\nexport class C { /** @internal */ x = 1; y = 2; }\n', { stripInternal: true }));
   cases.push(one('dir', written.consts, { declarationDir: 'types', outDir: 'out' }));
   cases.push(one('no-comments', written.comments, { removeComments: true }));
+  cases.push(one('written-returns', 'declare function Base(n: number): new () => { a: number };\ndeclare function make(): { b: number; c(x: number): { d: string } };\ndeclare const f: (x: { e: number }) => { g: number };\nexport const h = Base(1);\nexport const i = make();\nexport const j = f;\nexport class K extends Base(2) {}\n', {}));
   // Names that the declaration file cannot use, each with the error that says so.
   const unusable = 'export function f() { class Local { private a = 1 } return new Local(); }\nexport const b = f();\n';
   const errors = {
@@ -60,6 +62,7 @@ module.exports = () => {
     'error-unique': 'declare const s: unique symbol;\nexport function f() { const local: unique symbol = null as any; return local; }\n',
     'error-default': 'export default (class { private p = 1 });\n',
     'error-extends': 'declare function mix(): new () => object;\nexport class A extends (class { private q = 1 }) {}\n',
+    'error-unserializable': 'declare const s: unique symbol;\ndeclare function f<K extends PropertyKey>(k: K): { [P in K]: number };\nexport const x = f(s);\nexport class C { m() { return f(s); } }\n',
     'error-return': 'export class C { m() { return class { protected p = 1 }; } static s() { return class { private p = 1 }; } }\n',
     'error-this': 'export const o = { m() { return this; }, self: null as unknown };\nexport class C { make() { return { me: this }; } }\n',
   };
@@ -116,6 +119,23 @@ module.exports = () => {
     const files = source.includes('"./m"') ? [dependency] : source.includes('"./types"') ? [types] : [];
     cases.push(one(`${name}-amd-one-file`, source, { module: 2, outFile: 'file:///out.js' }, files));
     cases.push(one(`${name}-only-one-file`, source, { emitDeclarationOnly: true, outFile: 'file:///out.js', declarationMap: true }, files));
+  }
+  // Reference comments that a declaration file keeps.
+  const other = ['file:///sub/other.ts', 'declare const other: number;\n'];
+  const ambient = ['file:///global.d.ts', 'declare const ambient: string;\n'];
+  const typed = ['file:///node_modules/@types/pkg/index.d.ts', 'declare const pkg: number;\n'];
+  const directives = '/// <reference path="./sub/other.ts" preserve="true" />\n/// <reference path="./global.d.ts" preserve="true" />\n/// <reference path="./missing.ts" preserve="true" />\n/// <reference path="./sub/other.ts" />\n/// <reference types="pkg" preserve="true" />\n/// <reference types="pkg" resolution-mode="import" preserve="true" />\n/// <reference types="pkg" />\n/// <reference lib="es2015.promise" preserve="true" />\n/// <reference lib="es2015.collection" />\n';
+  for (const [name, source] of [
+    ['references', directives + 'export const a = 1;\n'],
+    ['references-script', directives + 'const s = 1;\n'],
+    ['references-amd', '/// <amd-module name="named" />\n/// <amd-dependency path="dep" name="d" />\n/// <amd-dependency path="other" />\nexport const a = 1;\n'],
+    ['references-header', '/** @license kept */\n\n/// <reference path="./sub/other.ts" preserve="true" />\n\n// dropped\n\n/** Doc. */\nexport const a = 1;\n'],
+    ['references-shebang', '#!/usr/bin/env node\n/// <reference path="sub/other.ts" preserve="true" />\nexport const a = 1;\n'],
+    ['references-no-default-lib', '/// <reference no-default-lib="true"/>\n// kept?\n/** Doc. */\nexport const a = 1;\n'],
+  ]) {
+    cases.push(one(name, source, { declarationMap: true }, [other, ambient, typed]));
+    cases.push(one(`${name}-out-dir`, source, { declarationDir: 'types/deep', outDir: 'out' }, [other, ambient, typed]));
+    cases.push(one(`${name}-one-file`, source, { emitDeclarationOnly: true, outFile: 'file:///out.js', module: 2 }, [other, ambient, typed]));
   }
   // Every TypeScript program the other features are compared on.
   for (const c of [...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')()]) {

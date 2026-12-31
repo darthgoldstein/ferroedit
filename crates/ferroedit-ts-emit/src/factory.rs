@@ -9,6 +9,18 @@ use ferroedit_ts_syntax::schema::{slots, F};
 use crate::node::{EmitNode, EmitNodes, SYNTHESIZED};
 use crate::paren::{needs_parentheses, takes_range, Paren};
 
+/// How a generated name is picked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    /// `base_1`, `base_2`, … each once in the file.
+    Numbered,
+    /// `base` wherever the source does not use it (`FileLevel | Optimistic`).
+    OfTheFile,
+    /// `base`, or the next free `base_1`, within its function (`Optimistic |
+    /// ReservedInNestedScopes`).
+    OfTheScope,
+}
+
 /// What a visitor makes of a node.
 pub enum Visited {
     Removed,
@@ -38,8 +50,13 @@ pub struct Factory {
     pub plain_names: HashSet<NodeId>,
     /// The `base_1` names that are given out in the order the emitter meets their declarations:
     /// the base of each, and the identifiers that write it.
-    ordered_names: Vec<(Vec<u16>, Vec<NodeId>)>,
+    ordered_names: Vec<(Vec<u16>, NameKind, Vec<NodeId>)>,
     ordered_of: HashMap<NodeId, usize>,
+    /// The names given out for the whole file, which may be given again.
+    file_names: HashSet<Vec<u16>>,
+    /// The private names that decorators chose for what an `accessor` member holds, by the
+    /// parsed member.
+    pub accessor_storage: HashMap<NodeId, Vec<u16>>,
     /// Names made by the transforms that refer to something declared, and where they are made.
     pub reference_locations: HashMap<NodeId, NodeId>,
     /// The identifiers that stand for an import the JSX transform added, with its specifier.
@@ -128,7 +145,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), file_names: HashSet::default(), accessor_storage: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
@@ -279,14 +296,19 @@ impl Factory {
 
     /// A `base_1` name to be numbered when the file is whole.
     pub fn ordered_name(&mut self, base: &str) -> usize {
-        self.ordered_names.push((base.encode_utf16().collect(), Vec::new()));
+        self.named(base, NameKind::Numbered)
+    }
+
+    /// A name numbered when the file is whole, in the way `kind` says.
+    pub fn named(&mut self, base: &str, kind: NameKind) -> usize {
+        self.ordered_names.push((base.encode_utf16().collect(), kind, Vec::new()));
         self.ordered_names.len() - 1
     }
 
     /// An identifier that writes an [`Factory::ordered_name`].
     pub fn ordered_identifier(&mut self, name: usize) -> NodeId {
         let node = self.identifier(&[]);
-        self.ordered_names[name].1.push(node);
+        self.ordered_names[name].2.push(node);
         self.ordered_of.insert(node, name);
         node
     }
@@ -294,13 +316,26 @@ impl Factory {
     /// The emitter numbers the names a function body declares when it gets to the body: after
     /// all of those of the scope that holds it (`generateNames`).
     fn name_in_order(&mut self, scope: NodeId) {
+        let reserved = self.reserved_names.len();
         let mut functions = Vec::new();
         let mut stack = vec![scope];
         while let Some(node) = stack.pop() {
+            // A class body declares its names when the emitter gets to it, as a function does.
+            let kind = self.tree.kind(node);
+            if node != scope && (ferroedit_ts_syntax::utilities::is_function_like_kind(kind) || kind == k::CLASS_STATIC_BLOCK_DECLARATION) {
+                functions.push(node);
+                continue;
+            }
             if let Some(&name) = self.ordered_of.get(&node) {
-                let (base, nodes) = std::mem::take(&mut self.ordered_names[name]);
+                let nodes = std::mem::take(&mut self.ordered_names[name].2);
                 if !nodes.is_empty() {
-                    let text = self.unique_name(&String::from_utf16_lossy(&base));
+                    let (base, kind, _) = &self.ordered_names[name];
+                    let (base, kind) = (String::from_utf16_lossy(base), *kind);
+                    let text = match kind {
+                        NameKind::Numbered => self.unique_name(&base),
+                        NameKind::OfTheFile => self.file_name(&base),
+                        NameKind::OfTheScope => self.free_in_scope(&base),
+                    };
                     let atom = self.tree.atoms.intern(&text);
                     for node in nodes {
                         self.tree.node_mut(node).text = atom;
@@ -312,15 +347,39 @@ impl Factory {
                 children.push(child);
                 false
             });
-            for &child in children.iter().rev() {
-                if !ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(child)) {
-                    stack.push(child);
-                }
-            }
-            functions.extend(children.iter().copied().filter(|&c| ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(c))));
+            stack.extend(children.into_iter().rev());
         }
         for function in functions {
             self.name_in_order(function);
+        }
+        self.reserved_names.truncate(reserved);
+    }
+
+    /// `name`, or `name_1`, where the source has neither (`isFileLevelUniqueName`).
+    fn file_name(&mut self, base: &str) -> Vec<u16> {
+        let mut name: Vec<u16> = base.encode_utf16().collect();
+        let mut i = 0;
+        while self.tree.atoms.find(&name).is_some() && !self.file_names.contains(&name) {
+            i += 1;
+            name = format!("{base}_{i}").encode_utf16().collect();
+        }
+        self.file_names.insert(name.clone());
+        name
+    }
+
+    /// `name`, or `name_1`, that this scope and those around it do not hold.
+    fn free_in_scope(&mut self, base: &str) -> Vec<u16> {
+        let mut name: Vec<u16> = base.encode_utf16().collect();
+        let mut i = 0;
+        loop {
+            let taken = self.tree.atoms.find(&name).is_some() && !self.temporary_names.contains(&name);
+            if !taken && !self.generated.contains(&name) && !self.reserved_names.contains(&name) {
+                self.temporary_names.insert(name.clone());
+                self.reserved_names.push(name.clone());
+                return name;
+            }
+            i += 1;
+            name = format!("{base}_{i}").encode_utf16().collect();
         }
     }
 
@@ -444,6 +503,18 @@ impl Factory {
         self.tree.add_list(NodeList { pos, end, has_trailing_comma: false, is_missing: false, nodes })
     }
 
+    /// `idText` of a name, or the text of a literal: an escaped name that begins with three
+    /// underscores has one too many.
+    pub fn id_text(&self, n: NodeId) -> Vec<u16> {
+        let text = self.tree.text(n);
+        let named = matches!(self.tree.kind(n), k::IDENTIFIER | k::PRIVATE_IDENTIFIER);
+        if named && text.starts_with(&[95, 95, 95]) {
+            text[1..].to_vec()
+        } else {
+            text.to_vec()
+        }
+    }
+
     pub fn identifier(&mut self, text: &[u16]) -> NodeId {
         let atom = self.tree.atoms.intern(text);
         let id = self.alloc(k::IDENTIFIER);
@@ -485,7 +556,7 @@ impl Factory {
         self.set_original(id, n);
         // A copy of a name that is yet to be numbered is numbered with it.
         if let Some(&name) = self.ordered_of.get(&n) {
-            self.ordered_names[name].1.push(id);
+            self.ordered_names[name].2.push(id);
             self.ordered_of.insert(id, name);
         }
         id
@@ -512,6 +583,13 @@ impl Factory {
             info.comment_range = info.comment_range.or(from.comment_range);
             info.source_map_range = info.source_map_range.or(from.source_map_range);
             info.starts_on_new_line = info.starts_on_new_line.or(from.starts_on_new_line);
+            if info.assigned_name == 0 {
+                info.assigned_name = from.assigned_name;
+            }
+            info.private_statics |= from.private_statics;
+            if info.class_this == 0 {
+                info.class_this = from.class_this;
+            }
         }
     }
 

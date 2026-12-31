@@ -116,6 +116,13 @@ pub struct EmitNode {
     pub trailing_comments: Vec<Vec<u16>>,
     /// The range of the type annotation that stood after the node (`setTypeNode`).
     pub type_range: Option<(u32, u32)>,
+    /// The name a class takes where it is written, or that its `__setFunctionName` block sets.
+    pub assigned_name: NodeId,
+    /// The `_classThis` of a class, or that its `_classThis = this` block assigns.
+    pub class_this: NodeId,
+    /// A class whose private `static` members are written another way whatever the target
+    /// (`TransformPrivateStaticElements`).
+    pub private_statics: bool,
 }
 
 pub type EmitNodes = HashMap<NodeId, EmitNode>;

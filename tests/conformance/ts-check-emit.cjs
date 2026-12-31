@@ -289,6 +289,41 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push({ name: `using-${name}-${suffix}`, files: [['file:///main.ts', source]], options });
     }
   }
+  // Standard decorators, where the target has none.
+  const standard = {
+    'methods': 'declare const d: any;\nexport class C { @d m() {} @d static s() {} @d get g() { return 1; } @d set g(v) {} @d "q r"() {} @d 5() {} }\n',
+    'fields': 'declare const d: any;\nclass C { @d x = 1; @d static y = 2; @d z; z2 = 3; static w = this.name; }\n',
+    'class': 'declare const d: any;\n@d class A {}\n@d export class B { m() { return new B(); } }\n@d export default class C {}\n',
+    'anonymous': 'declare const d: any;\nexport default @d class {}\nconst E = class { @d f = () => {}; };\nexport const F = @d class {};\nlet g; g = @d class {}; const o = { h: @d class {}, ["i" + 1]: class { @d x } };\nfunction f(a = @d class {}) { return a; }\n',
+    'members-only': 'declare const d: any;\nexport default class { @d m() {} }\nexport class N { p = class { @d q() {} }; }\n',
+    'computed': 'declare const d: any, k: string;\nclass C { @d [k]() {} [k + "a"]() {} @d [k + "b"] = 1; [k + "c"] = 2; @d ["lit"]() {} @d [Symbol.iterator]() {} }\n',
+    'extends': 'declare const d: any; class Base { static v = 1; static m() {} }\n@d class C extends Base { static w = super.v; static { super.m(); super.v++; super["v"] += 2; this.v = super.v; } m() { return super.constructor; } }\n@d class E extends (class {}) {}\nclass F extends Base { @d x = 1; constructor() { super(); this.x = 2; } }\n@d class G extends Base { @d m() {} }\n',
+    'constructors': 'declare const d: any; class Base {}\nclass C { @d m() {} constructor(public a = 1) { "x"; a; } }\nclass D extends Base { @d m() {} constructor() { try { super(); } finally {} } }\nclass E extends Base { @d m() {} }\nclass F { @d x = 1; @d y = 2; constructor() {} }\n',
+    'factories': 'declare const d: any; declare const a: any;\nclass C { @d() m() {} @a.b.c n() {} @a["x"] o() {} @(a.y) p() {} @d @a.z q() {} }\n',
+    'private': 'declare const d: any;\nclass C { @d #m() {} @d #x = 1; @d get #g() { return 1; } @d accessor #a = 2; #plain = 3; @d m() { return this.#plain; } }\n',
+    'accessors': 'declare const d: any;\nclass C { @d accessor x = 1; @d static accessor y = 2; accessor z = 3; }\nexport class D { @d accessor [Symbol.iterator] = 1; }\n',
+    'statics': 'declare const d: any;\n@d class C { static #p = 1; static x = this.#p; static m() { return C.x; } }\nclass D { @d static x = 1; static { this.x; } static y = 2; @d static m() {} }\n',
+    'this-in-decorator': 'declare const d: any;\nfunction f(this: any) { @this.d class C { @this.d m() {} @d [this.k]() {} } return C; }\n',
+    'async': 'declare const d: any;\nclass C { @d async m() { await 1; } @d *g() {} @d async #p() {} }\n',
+    'comments': 'declare const d: any;\n// on the class\n@d // after\nclass A {\n  // on the member\n  @d\n  m() {} // trailing\n  /** doc */\n  @d x = 1; // field\n}\n',
+    'merged': 'declare const d: any;\n@d class A {}\nnamespace A { export const n = 1; }\nnamespace N { @d export class B {} }\nexport enum E { x }\n',
+    'script': 'declare const d: any;\n@d class A { @d m() {} }\nnew A();\n',
+    'default-static': 'declare const d: any;\nexport default @d class { static x = 1; }\n',
+    'default-member': 'declare const d: any;\nexport default @d class { @d m() {} }\n',
+    'private-statics': 'declare const d: any;\n@d class C { static #p = 1; static x = this.#p; static accessor y = 2; static #m() { return C.x; } static { this.#m(); #p in C; } static get #g() { return this.#p; } @d static #q = 3; @d static accessor #r = 4; }\n',
+    'bindings': 'declare const d: any, o: any;\nconst { a = @d class {} } = o; const [b = class { @d m() {} }] = o; let c; ({ c = @d class {} } = o); c ||= @d class {}; c ??= (class { @d x }); c = { d: (@d class {}), 1: @d class {}, "e f": @d class {}, __proto__: @d class {} };\nfunction g({ p = @d class {} } = o, q = (@d class {})) {}\nexport = @d class {};\n',
+    'super-more': 'declare const d: any; class B { static v: any = 1; static t(...a: any) {} }\n@d class C extends B { static a = super.t`x`; static { [super.v] = [1]; ({ a: super.v, ...super.v } = {}); --super.v; super["v"]++; const k = "v"; super[k] ||= 2; super.t(...[1]); } static m() { return super.v; } static n = () => super.v + this.name; static o = function () { return this; }; }\n',
+    'nested': 'declare const d: any;\n@d class A { m() { @d class B { @d n() { return class { @d q() {} }; } } return B; } static p = @d class { static r = @d class {}; }; @d [(@d class {}).name]() {} }\n',
+    'blocks': 'declare const d: any;\nif (d) { @d class A {} const f = () => { return @d class {}; }; for (const x of [@d class {}]) { x; } }\nwhile (d) { @d class W { @d m() {} } break; }\n',
+    'accessor-names': 'declare const d: any, k: string;\nclass C { @d accessor [k] = 1; @d static accessor "s t" = 2; @d accessor 3 = 4; accessor [k + "x"] = 5; @d get [k + "y"]() { return 1; } }\n',
+    'decorator-forms': 'declare const d: any, ns: any;\n@ns.d @(ns["e"]) @d(1, 2) @d.f.g() class C { @ns?.d m() {} @(d as any) n() {} @d!.x o() {} }\n',
+    'empty': 'declare const d: any;\n@d class A { constructor() {} }\n@d class B extends A { x = 1; constructor() { super(); } }\n@d class C { declare z: number; static {} }\n@d abstract class D { abstract m(): void; @d n() {} }\n',
+  };
+  for (const [name, source] of Object.entries(standard)) {
+    for (const [suffix, options] of [['es2015', { target: 2 }], ['es2021', { target: 8, sourceMap: true }], ['es2022', { target: 9 }], ['define', { target: 8, useDefineForClassFields: true }], ['next', { target: 99, useDefineForClassFields: false }], ['commonjs', { target: 9, module: 1 }], ['system', { target: 4, module: 4 }]]) {
+      cases.push({ name: `standard-${name}-${suffix}`, files: [['file:///main.ts', source]], options });
+    }
+  }
   // Object rest before ES2018.
   for (const [name, source] of [
     ['declarations', 'declare const o: any;\nconst { a, ...r } = o;\nlet { b: { c, ...d } = {}, e = 1, ["f"]: g, 2: h, ...i } = o, z = 1;\nvar [{ ...j }, k = 2] = o;\nconst { ...l } = o.p;\n'],

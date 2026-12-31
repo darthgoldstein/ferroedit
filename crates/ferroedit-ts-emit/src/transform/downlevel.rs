@@ -16,7 +16,7 @@ use crate::node::emit as ef;
 #[path = "async_iteration.rs"]
 mod async_iteration;
 #[path = "class_fields.rs"]
-mod class_fields;
+pub(super) mod class_fields;
 #[path = "destructuring.rs"]
 mod destructuring;
 

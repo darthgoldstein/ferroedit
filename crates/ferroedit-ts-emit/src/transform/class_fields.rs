@@ -11,13 +11,7 @@ const NEEDS_THIS_SUBSTITUTION: u32 = 8;
 const HOISTS_INITIALIZERS: u32 = 16;
 
 const SET_FUNCTION_NAME_PRIORITY: u8 = u8::MAX;
-const SET_FUNCTION_NAME: &str = r#"var __setFunctionName = (this && this.__setFunctionName) || function (f, name, prefix) {
-    if (typeof name === "symbol") name = name.description ? "[".concat(name.description, "]") : "";
-    return Object.defineProperty(f, "name", { configurable: true, value: prefix ? "".concat(prefix, " ", name) : name });
-};"#;
-const PROP_KEY: &str = r#"var __propKey = (this && this.__propKey) || function (x) {
-    return typeof x === "symbol" ? x : "".concat(x);
-};"#;
+use super::super::helpers::{PROP_KEY, SET_FUNCTION_NAME};
 const PRIVATE_GET: &str = r#"var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (receiver, state, kind, f) {
     if (kind === "a" && !f) throw new TypeError("Private accessor was defined without a getter");
     if (typeof state === "function" ? receiver !== state || !f : !state.has(receiver)) throw new TypeError("Cannot read private member from an object whose class did not declare it");
@@ -67,6 +61,10 @@ struct Environment {
     facts: u32,
     constructor: NodeId,
     super_reference: NodeId,
+    /// The `_classThis` that decorators made the class read itself by, or 0.
+    class_this: NodeId,
+    /// Whether the private `static` members are transformed whatever the target.
+    private_statics: bool,
     private: PrivateEnv,
     /// Whether this is a class expression in a loop, whose private names each turn declares.
     in_loop: bool,
@@ -103,7 +101,7 @@ fn is_assignment_operator(kind: u16) -> bool {
     (k::EQUALS_TOKEN..=k::CARET_EQUALS_TOKEN).contains(&kind)
 }
 
-fn non_assignment_operator(kind: u16) -> u16 {
+pub(in crate::transform) fn non_assignment_operator(kind: u16) -> u16 {
     match kind {
         k::PLUS_EQUALS_TOKEN => k::PLUS_TOKEN,
         k::MINUS_EQUALS_TOKEN => k::MINUS_TOKEN,
@@ -128,6 +126,12 @@ impl Down<'_> {
 
     fn private_and_blocks(&self) -> bool {
         self.options.target < 9
+    }
+
+    /// `shouldTransformClassElementToWeakMap`
+    fn transforms_element(&self, member: NodeId) -> bool {
+        self.private_and_blocks()
+            || self.has_modifier(member, k::STATIC_KEYWORD) && self.classes.environments.last().is_some_and(|e| e.private_statics)
     }
 
     fn transforms_initializers(&self) -> bool {
@@ -290,6 +294,12 @@ impl Down<'_> {
                     return new;
                 }
             }
+            return self.function(n);
+        }
+        // A function made from a `static` member, as decorators make for an `accessor`, reads
+        // `this` as the member does.
+        let original = self.f.original(n);
+        if kind == k::FUNCTION_EXPRESSION && self.kind(original) == k::PROPERTY_DECLARATION && self.has_modifier(original, k::STATIC_KEYWORD) {
             return self.function(n);
         }
         let element = self.classes.element;
@@ -488,6 +498,7 @@ impl Down<'_> {
             && self.child(value, F::Name) == 0
             && !self.classes.named.contains_key(&value)
             && self.private_and_blocks()
+            && !self.f.tree.elements(value, F::Members).iter().any(|&m| self.is_named_evaluation_block(m))
             && self.f.tree.elements(value, F::Members).iter().any(|&m| {
                 self.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION
                     || self.kind(m) == k::PROPERTY_DECLARATION
@@ -530,7 +541,7 @@ impl Down<'_> {
                 self.string("default")
             }
             k::PROPERTY_ASSIGNMENT | k::PROPERTY_DECLARATION => {
-                let text_of = |t: &Self, node: NodeId| t.f.tree.text(node).to_vec();
+                let text_of = |t: &Self, node: NodeId| t.f.id_text(node);
                 match self.kind(name) {
                     k::IDENTIFIER | k::PRIVATE_IDENTIFIER => {
                         if self.kind(n) == k::PROPERTY_ASSIGNMENT && text_of(self, name) == units("__proto__") {
@@ -571,7 +582,7 @@ impl Down<'_> {
                 let anonymous_default = self.kind(original) == k::CLASS_DECLARATION
                     && self.child(original, F::Name) == 0
                     && self.has_modifier(original, k::DEFAULT_KEYWORD);
-                let text = if anonymous_default { units("default") } else { self.f.tree.text(name).to_vec() };
+                let text = if anonymous_default { units("default") } else { self.f.id_text(name) };
                 self.f.string(&text)
             }
         };
@@ -708,7 +719,7 @@ impl Down<'_> {
             return self.f.update(n, &[(F::Expression, access), (F::Arguments, arguments), (F::QuestionDotToken, 0), (F::TypeArguments, 0)]);
         }
         if self.is_super_member(callee) && self.in_static_element() {
-            let constructor = self.classes.environments.last().map_or(0, |e| e.constructor);
+            let constructor = self.classes.environments.last().map_or(0, |e| if e.class_this != 0 { e.class_this } else { e.constructor });
             if constructor != 0 {
                 let function = self.one(callee);
                 let mut arguments = vec![constructor];
@@ -740,7 +751,7 @@ impl Down<'_> {
             return self.f.update(n, &[(F::Tag, bound), (F::Template, template), (F::TypeArguments, 0)]);
         }
         if self.is_super_member(tag) && self.in_static_element() {
-            let constructor = self.classes.environments.last().map_or(0, |e| e.constructor);
+            let constructor = self.classes.environments.last().map_or(0, |e| if e.class_this != 0 { e.class_this } else { e.constructor });
             if constructor != 0 {
                 let function = self.one(tag);
                 let bind = self.identifier("bind");
@@ -1199,7 +1210,10 @@ impl Down<'_> {
 
     /// The expressions a comma joins.
     fn flatten_commas(&self, n: NodeId, out: &mut Vec<NodeId>) {
-        if self.kind(n) == k::BINARY_EXPRESSION && self.kind(self.child(n, F::OperatorToken)) == k::COMMA_TOKEN {
+        // Parentheses that the factory put around a sequence are not part of it.
+        if self.kind(n) == k::PARENTHESIZED_EXPRESSION && self.f.tree.node(n).pos == crate::node::SYNTHESIZED && !self.f.nodes.contains_key(&n) {
+            self.flatten_commas(self.child(n, F::Expression), out);
+        } else if self.kind(n) == k::BINARY_EXPRESSION && self.kind(self.child(n, F::OperatorToken)) == k::COMMA_TOKEN {
             self.flatten_commas(self.child(n, F::Left), out);
             self.flatten_commas(self.child(n, F::Right), out);
         } else {
@@ -1354,7 +1368,8 @@ impl Down<'_> {
     /// Visits what stands in a static member, where `this` is the class.
     fn in_static<T>(&mut self, block: bool, run: impl FnOnce(&mut Self) -> T) -> T {
         let (facts, constructor, _) = self.super_environment();
-        let this = if facts == 0 {
+        // Where the target has `static` blocks, `this` in them stays as it is written.
+        let this = if facts == 0 || !self.private_and_blocks() {
             self.classes.this
         } else if constructor != 0 {
             Some(This::Class(constructor, !block))
@@ -1399,6 +1414,7 @@ impl Down<'_> {
         if is_static && self.facts() != 0 {
             self.f.set_original(result, member);
             let at = (self.f.tree.node(written).pos, self.f.tree.node(written).end);
+            let at = self.f.nodes.get(&written).and_then(|e| e.source_map_range).unwrap_or(at);
             self.f.info(result).source_map_range = Some(at);
         }
         Some(result)
@@ -1425,7 +1441,7 @@ impl Down<'_> {
     fn property_initializer_worker(&mut self, member: NodeId, name: NodeId, receiver: NodeId, is_static: bool) -> Option<NodeId> {
         let initializer = self.child(member, F::Initializer);
         let private = self.kind(name) == k::PRIVATE_IDENTIFIER;
-        if private && self.private_and_blocks() {
+        if private && self.transforms_element(member) {
             let (info, _) = self.private_name(name)?;
             let Private::Field { brand, variable } = info else { return None };
             let value = self.initializer_value(member, initializer, is_static);
@@ -1473,8 +1489,29 @@ impl Down<'_> {
     }
 
     /// `(() => { … })()`, which a `static` block is written as before ES2022.
-    fn static_block(&mut self, block: NodeId) -> NodeId {
+    fn is_class_this_block(&self, member: NodeId) -> bool {
+        self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION && self.f.nodes.get(&member).is_some_and(|e| e.class_this != 0)
+    }
+
+    fn is_named_evaluation_block(&self, member: NodeId) -> bool {
+        self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION && self.f.nodes.get(&member).is_some_and(|e| e.assigned_name != 0)
+    }
+
+    /// A `static` block as an expression to run after the class: `None` for the one that reads
+    /// the class into `_classThis`, which the assignment of the class does.
+    fn static_block(&mut self, block: NodeId) -> Option<NodeId> {
+        if self.is_class_this_block(block) {
+            return None;
+        }
         let body = self.child(block, F::Body);
+        if self.is_named_evaluation_block(block) {
+            let statement = self.f.tree.elements(body, F::Statements).first().copied().unwrap_or(0);
+            let expression = self.child(statement, F::Expression);
+            let element = std::mem::replace(&mut self.classes.element, block);
+            let new = self.in_static(true, |t| t.one(expression));
+            self.classes.element = element;
+            return Some(new);
+        }
         self.hoisted.push(Vec::new());
         let element = std::mem::replace(&mut self.classes.element, block);
         let new = self.in_static(true, |t| t.one(body));
@@ -1496,7 +1533,7 @@ impl Down<'_> {
         let call = self.call(function, Vec::new());
         self.f.set_original(call, block);
         self.f.range_of(call, block);
-        call
+        Some(call)
     }
 
     /// `moveRangePastModifiers`: a member from its name, another node past its modifiers.
@@ -1512,7 +1549,7 @@ impl Down<'_> {
     /// `transformPropertyOrClassStaticBlock`
     fn member_statement(&mut self, member: NodeId, receiver: NodeId) -> Option<NodeId> {
         let expression = if self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION {
-            self.static_block(member)
+            self.static_block(member)?
         } else {
             self.property_initializer(member, receiver)?
         };
@@ -1539,7 +1576,7 @@ impl Down<'_> {
         let mut out = Vec::new();
         for &member in members {
             let expression = if self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION {
-                Some(self.static_block(member))
+                self.static_block(member)
             } else {
                 let element = std::mem::replace(&mut self.classes.element, member);
                 let expression = self.property_initializer(member, receiver);
@@ -1567,7 +1604,15 @@ impl Down<'_> {
         let private = self.kind(name) == k::PRIVATE_IDENTIFIER;
         let auto = self.is_auto_accessor(member);
         if private {
-            if self.private_and_blocks() {
+            if self.transforms_element(member) {
+                // Where the target has `static` blocks, one gives the field its value.
+                if is_static && !self.private_and_blocks() {
+                    let this = self.f.token(k::THIS_KEYWORD);
+                    let statement = self.member_statement(member, this)?;
+                    let body = self.block(vec![statement]);
+                    self.f.tree.node_mut(body).bits |= bits::MULTI_LINE;
+                    return Some(self.f.make(k::CLASS_STATIC_BLOCK_DECLARATION, &[(F::Body, body)]));
+                }
                 return None;
             }
             if !self.options.use_define_for_class_fields && !is_static && self.facts() & HOISTS_INITIALIZERS != 0 {
@@ -1588,7 +1633,10 @@ impl Down<'_> {
                 let block = self.f.make(k::CLASS_STATIC_BLOCK_DECLARATION, &[(F::Body, body)]);
                 self.f.range_of(block, member);
                 self.f.set_original(block, member);
-                self.f.add_emit_flags(block, ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
+                // The block is mapped where a transform said the member is.
+                if self.f.info(block).source_map_range.is_none() {
+                    self.f.add_emit_flags(block, ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
+                }
                 self.f.info(statement).comment_range = Some((crate::node::SYNTHESIZED, crate::node::SYNTHESIZED));
                 return Some(block);
             }
@@ -1620,10 +1668,8 @@ impl Down<'_> {
     /// `transformAutoAccessor`: a private field, and a getter and a setter of it.
     fn auto_accessor(&mut self, member: NodeId) -> Vec<NodeId> {
         let range = (self.f.tree.node(member).pos, self.f.tree.node(member).end);
-        // A decorated member is mapped from past its modifiers (`finishClassElement`).
-        let original = self.f.original(member);
-        let decorated = self.f.tree.elements(original, F::Modifiers).iter().any(|&m| self.kind(m) == k::DECORATOR);
-        let mapped = if decorated { self.past_modifiers(original) } else { range };
+        // A transform of decorators says where the member it took them from is mapped.
+        let mapped = self.f.nodes.get(&member).and_then(|e| e.source_map_range).unwrap_or(range);
         let name = self.child(member, F::Name);
         let (mut getter_name, mut setter_name) = (name, name);
         if self.kind(name) == k::COMPUTED_PROPERTY_NAME && !self.is_simple_inlineable(self.child(name, F::Expression)) {
@@ -1653,7 +1699,7 @@ impl Down<'_> {
         self.f.add_emit_flags(backing, ef::NO_COMMENTS);
         self.f.info(backing).source_map_range = Some(mapped);
         let receiver = if is_static {
-            let constructor = self.classes.environments.last().map_or(0, |e| e.constructor);
+            let constructor = self.classes.environments.last().map_or(0, |e| if e.class_this != 0 { e.class_this } else { e.constructor });
             let container = self.classes.container;
             if constructor != 0 {
                 constructor
@@ -1707,7 +1753,7 @@ impl Down<'_> {
     /// private.
     fn method_member(&mut self, member: NodeId) -> Option<NodeId> {
         let name = self.child(member, F::Name);
-        if self.kind(name) != k::PRIVATE_IDENTIFIER || !self.private_and_blocks() {
+        if self.kind(name) != k::PRIVATE_IDENTIFIER || !self.transforms_element(member) {
             let new = self.class_function(member);
             let name = self.child(new, F::Name);
             if self.kind(name) == k::COMPUTED_PROPERTY_NAME {
@@ -1756,15 +1802,16 @@ impl Down<'_> {
     /// The members as they stay in the class, and what has to come before it.
     fn class_members(&mut self, class: NodeId) -> (Vec<NodeId>, Option<NodeId>) {
         let members = self.elements(class, F::Members);
-        if self.private_and_blocks() {
-            for &member in &members {
-                if matches!(self.kind(member), k::PROPERTY_DECLARATION | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR)
-                    && self.is_private_member(member)
-                {
-                    let name = self.child(member, F::Name);
-                    self.declare_private(member, name);
-                }
+        for &member in &members {
+            if matches!(self.kind(member), k::PROPERTY_DECLARATION | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR)
+                && self.is_private_member(member)
+                && self.transforms_element(member)
+            {
+                let name = self.child(member, F::Name);
+                self.declare_private(member, name);
             }
+        }
+        if self.private_and_blocks() {
             if !self.private_methods(class).is_empty() {
                 let weak_set = self.environment().private.weak_set;
                 let set = self.new_of("WeakSet");
@@ -1776,7 +1823,7 @@ impl Down<'_> {
             for &member in &members {
                 if self.is_auto_accessor(member) {
                     let name = self.storage_name(member);
-                    if self.private_and_blocks() {
+                    if self.transforms_element(member) {
                         self.storage_property(member, name);
                     }
                 }
@@ -1829,7 +1876,16 @@ impl Down<'_> {
                 block = Some(self.f.make(k::CLASS_STATIC_BLOCK_DECLARATION, &[(F::Body, body)]));
             }
         }
-        let mut ahead: Vec<NodeId> = constructor.into_iter().collect();
+        // What decorators put first stays ahead of what is made here.
+        let mut ahead = Vec::new();
+        if !has_constructor && constructor.is_some() || block.is_some() {
+            for first in [true, false] {
+                if let Some(i) = kept.iter().position(|&m| if first { self.is_class_this_block(m) } else { self.is_named_evaluation_block(m) }) {
+                    ahead.push(kept.remove(i));
+                }
+            }
+        }
+        ahead.extend(constructor);
         ahead.extend(block);
         ahead.extend(kept);
         (ahead, prologue)
@@ -2102,11 +2158,12 @@ impl Down<'_> {
     fn class_facts(&mut self, class: NodeId) -> u32 {
         let mut facts = 0;
         let original = self.f.original(class);
-        if self.options.experimental_decorators && self.is_decorated_class(original) {
+        if self.is_decorated_class(original) {
             facts |= DECORATED;
         }
         let private_and_blocks = self.private_and_blocks();
-        if private_and_blocks && self.classes.named.contains_key(&class) {
+        let marked = self.f.tree.elements(class, F::Members).iter().any(|&m| self.is_class_this_block(m) || self.is_named_evaluation_block(m));
+        if private_and_blocks && (marked || self.classes.named.contains_key(&class)) {
             facts |= NEEDS_CONSTRUCTOR_REFERENCE;
         }
         let with_reference: HashSet<NodeId> = self.resolver.class_references(original).into_iter().map(|(_, member)| member).collect();
@@ -2119,7 +2176,7 @@ impl Down<'_> {
                 let name = if kind == k::CLASS_STATIC_BLOCK_DECLARATION { 0 } else { self.child(member, F::Name) };
                 if name != 0 && (self.kind(name) == k::PRIVATE_IDENTIFIER || auto) && private_and_blocks {
                     facts |= NEEDS_CONSTRUCTOR_REFERENCE;
-                } else if auto && self.options.target < 99 && self.child(class, F::Name) == 0 {
+                } else if auto && self.options.target < 99 && self.child(class, F::Name) == 0 && self.f.nodes.get(&class).is_none_or(|e| e.class_this == 0) {
                     facts |= NEEDS_CONSTRUCTOR_REFERENCE;
                 }
                 if matches!(kind, k::PROPERTY_DECLARATION | k::CLASS_STATIC_BLOCK_DECLARATION) {
@@ -2191,6 +2248,15 @@ impl Down<'_> {
                 self.declare_in(weak_set, per_turn);
                 self.environment().private.weak_set = weak_set;
             }
+        }
+        let (class_this, assigned, private_statics) =
+            self.f.nodes.get(&class).map_or((0, 0, false), |e| (e.class_this, e.assigned_name, e.private_statics));
+        self.environment().class_this = class_this;
+        self.environment().private_statics = private_statics;
+        let named_privates = self.private_and_blocks() || private_statics;
+        if named_privates && self.environment().private.class_name.is_none() && assigned != 0 && self.kind(assigned) == k::STRING_LITERAL {
+            let text = String::from_utf16_lossy(self.f.tree.text(assigned));
+            self.environment().private.class_name = Some(text).filter(|t| is_identifier_text(t));
         }
         let facts = self.class_facts(class);
         self.environment().facts = facts;
@@ -2333,9 +2399,18 @@ impl Down<'_> {
         let decorated = facts & DECORATED != 0;
         let statics = self.static_members(n);
         let mut temporary = None;
+        let class_this = self.environment().class_this;
+        if class_this != 0 {
+            self.environment().constructor = class_this;
+        }
         if facts & NEEDS_CONSTRUCTOR_REFERENCE != 0 {
-            let name = self.class_temporary(n);
-            self.environment().constructor = name;
+            let name = if class_this != 0 {
+                class_this
+            } else {
+                let name = self.class_temporary(n);
+                self.environment().constructor = name;
+                name
+            };
             temporary = Some(name);
         }
         let heritage = self.class_heritage(n);
@@ -2353,7 +2428,7 @@ impl Down<'_> {
         let pending = self.classes.pending.take().filter(|p| !p.is_empty());
         if has_statics || pending.is_some() {
             if decorated {
-                let receiver = self.class_name_reference(n);
+                let receiver = if class_this != 0 { class_this } else { self.class_name_reference(n) };
                 let mut after = Vec::new();
                 for expression in pending.into_iter().flatten() {
                     after.push(self.statement(expression));

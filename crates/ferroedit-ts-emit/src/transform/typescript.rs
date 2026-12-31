@@ -386,12 +386,20 @@ impl TypeScript<'_> {
         let mut new = new;
         if initialized {
             self.f.add_emit_flags(new, ef::NO_TRAILING_SOURCE_MAP);
-            // What follows the class for its static properties needs a name to read it by.
-            if self.child(new, F::Name) == 0 && !self.has_modifier(new, k::DECORATOR) {
-                let text = self.f.default_name(n);
-                let name = self.f.identifier(&text);
-                new = self.f.update(new, &[(F::Name, name)]);
-            }
+        }
+        // What follows the class for its static properties needs a name to read it by, as
+        // does what the standard's decorators are written with.
+        let standard = !self.options.experimental_decorators;
+        let decorated_member = standard
+            && self.elements(n, F::Members).into_iter().any(|m| {
+                self.has_modifier(m, k::DECORATOR)
+                    && (self.kind(m) == k::PROPERTY_DECLARATION && !self.has_modifier(m, k::ABSTRACT_KEYWORD) && !self.has_modifier(m, k::DECLARE_KEYWORD)
+                        || matches!(self.kind(m), k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR) && self.child(m, F::Body) != 0)
+            });
+        if (initialized || decorated_member) && self.child(new, F::Name) == 0 && (standard || !self.has_modifier(new, k::DECORATOR)) {
+            let text = self.f.default_name(n);
+            let name = self.f.identifier(&text);
+            new = self.f.update(new, &[(F::Name, name)]);
         }
         if self.is_namespace_export(n) {
             let assignment = self.export_member_assignment(n);

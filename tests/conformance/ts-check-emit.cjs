@@ -206,8 +206,9 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
     ['constructor', 'export const A = class B extends Object { p = 1; constructor(public x = 2) { super(); this.p++; } };\n'],
     ['derived', 'class Base {}\nexport const A = class extends Base { p = 1; };\n'],
     ['defined', 'export class A { p = 1; q; static s = 2; }\n'],
+    ['parameters', 'class Base {}\nexport class A extends Base {\n  // first\n  p = 1;\n  q?: number;\n  declare d: string;\n  static t: number;\n  "s t"; 3 = 4;\n  constructor(private x = 2, readonly y?: string) { super(); this.x++; }\n}\nexport class B { constructor(public z: number) {} }\nexport class C { constructor(public z: number) { "use strict"; z++; } m() {} }\n'],
   ]) {
-    for (const [suffix, options] of [['-es2016', { target: 3 }], ['-es2021', { target: 8, sourceMap: true }]]) {
+    for (const [suffix, options] of [['-es2016', { target: 3 }], ['-es2021', { target: 8, sourceMap: true }], ['-define', { target: 8, useDefineForClassFields: true }], ['-define-mapped', { target: 3, module: 1, useDefineForClassFields: true, sourceMap: true }]]) {
       cases.push(one(`class-fields-${name}${suffix}`, source, options));
     }
   }

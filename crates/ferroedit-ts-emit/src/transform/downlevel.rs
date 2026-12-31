@@ -150,7 +150,7 @@ impl Visitor for Down<'_> {
                     // A static field is written after the class, which an expression has no
                     // place for without a name of its own.
                     if self.f.tree.elements(n, F::Members).iter().any(|&m| {
-                        self.options.target < 9 && self.is_field(m) && !self.only_declares(m) && self.has_modifier(m, k::STATIC_KEYWORD)
+                        self.options.target < 9 && self.is_field(m) && self.has_modifier(m, k::STATIC_KEYWORD) && self.child(m, F::Initializer) != 0
                     }) {
                         self.unsupported = true;
                         return Visited::One(n);
@@ -772,20 +772,58 @@ impl Down<'_> {
         self.kind(member) == k::PROPERTY_DECLARATION
     }
 
-    fn only_declares(&self, field: NodeId) -> bool {
-        let name = self.f.tree.child(field, F::Name);
-        !self.options.use_define_for_class_fields
-            && self.f.tree.child(field, F::Initializer) == 0
-            && !matches!(self.f.tree.kind(name), k::COMPUTED_PROPERTY_NAME | k::PRIVATE_IDENTIFIER)
-    }
-
     fn has_fields(&self, class: NodeId) -> bool {
         self.f.tree.elements(class, F::Members).iter().any(|&m| self.is_field(m))
+    }
+
+    /// `Object.defineProperty(object, "name", { … value })`, which is how a field is written
+    /// with `useDefineForClassFields`.
+    fn define_property(&mut self, object: NodeId, name: NodeId, value: NodeId) -> NodeId {
+        let name = match self.kind(name) {
+            k::IDENTIFIER => {
+                let text = self.f.tree.text(name).to_vec();
+                self.f.string(&text)
+            }
+            k::STRING_LITERAL | k::NUMERIC_LITERAL => name,
+            _ => {
+                self.unsupported = true;
+                name
+            }
+        };
+        let mut properties = Vec::new();
+        for key in ["enumerable", "configurable", "writable", "value"] {
+            let initializer = if key == "value" { value } else { self.f.token(k::TRUE_KEYWORD) };
+            let key = self.identifier(key);
+            properties.push(self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, key), (F::Initializer, initializer)]));
+        }
+        let properties = self.f.list(properties);
+        let descriptor = self.f.make(k::OBJECT_LITERAL_EXPRESSION, &[(F::Properties, properties)]);
+        self.f.tree.node_mut(descriptor).bits |= bits::MULTI_LINE;
+        self.method_call("Object", "defineProperty", vec![object, name, descriptor])
+    }
+
+    /// The field a parameter property declares, defined to the parameter's value.
+    fn parameter_statement(&mut self, field: NodeId, parameter: NodeId) -> NodeId {
+        let name = self.child(field, F::Name);
+        let text = self.f.tree.text(name).to_vec();
+        let local = self.f.identifier(&text);
+        let written = self.child(parameter, F::Name);
+        let at = (self.f.tree.node(written).pos, self.f.tree.node(written).end);
+        self.f.info(local).source_map_range = Some(at);
+        self.f.add_emit_flags(local, ef::NO_COMMENTS);
+        let this = self.f.token(k::THIS_KEYWORD);
+        let call = self.define_property(this, name, local);
+        let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, call)]);
+        self.f.set_original(statement, parameter);
+        let whole = (self.f.tree.node(parameter).pos, self.f.tree.node(parameter).end);
+        self.f.info(statement).source_map_range = Some(whole);
+        statement
     }
 
     /// `this.name = value;` or `C.name = value;`
     fn field_statement(&mut self, object: NodeId, field: NodeId, value: NodeId) -> NodeId {
         let name = self.child(field, F::Name);
+        let define = self.options.use_define_for_class_fields;
         let target = match self.kind(name) {
             k::IDENTIFIER => self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, name)]),
             k::STRING_LITERAL | k::NUMERIC_LITERAL => {
@@ -802,7 +840,12 @@ impl Down<'_> {
         self.f.info(target).source_map_range = Some(at);
         let past = self.f.tree.elements(field, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
         let whole = (past.unwrap_or(self.f.tree.node(field).pos), self.f.tree.node(field).end);
-        let assignment = self.assign(target, value);
+        let assignment = if define {
+            let value = if value != 0 { value } else { self.void_zero() };
+            self.define_property(object, name, value)
+        } else {
+            self.assign(target, value)
+        };
         // After the class, not in a `static` block of it.
         if self.has_modifier(field, k::STATIC_KEYWORD) && self.kind(object) != k::THIS_KEYWORD {
             self.f.info(assignment).source_map_range = Some(at);
@@ -844,6 +887,8 @@ impl Down<'_> {
         let members = self.elements(n, F::Members);
         let mut instance = Vec::new();
         let mut statics = Vec::new();
+        // With `useDefineForClassFields`, a field without an initializer is defined too.
+        let define = self.options.use_define_for_class_fields && self.options.target < 9;
         for &member in &members {
             if !self.is_field(member) {
                 continue;
@@ -855,7 +900,8 @@ impl Down<'_> {
             {
                 self.unsupported = true;
             }
-            if value == 0 {
+            let is_static = self.has_modifier(member, k::STATIC_KEYWORD);
+            if value == 0 && (!define || is_static) {
                 continue;
             }
             if self.has_modifier(member, k::STATIC_KEYWORD) {
@@ -894,6 +940,13 @@ impl Down<'_> {
             let mut assignments = Vec::new();
             for &field in &instance {
                 let value = self.child(field, F::Initializer);
+                let original = self.f.original(field);
+                if define && self.kind(original) == k::PARAMETER {
+                    let statement = self.parameter_statement(field, original);
+                    self.f.info(statement).starts_on_new_line = Some(true);
+                    assignments.push(statement);
+                    continue;
+                }
                 self.hoisted.push(Vec::new());
                 let was = std::mem::replace(&mut self.has_this, true);
                 let value = self.one(value);
@@ -951,6 +1004,13 @@ impl Down<'_> {
             let constructor = members[at];
             let body = self.child(constructor, F::Body);
             let mut statements = self.elements(body, F::Statements);
+            if self.options.use_define_for_class_fields && self.options.target < 9 {
+                // The assignments of the parameter properties give way to their definitions.
+                statements.retain(|&s| {
+                    let original = self.f.original(s);
+                    self.f.tree.kind(original) != k::PARAMETER
+                });
+            }
             let prologue = statements
                 .iter()
                 .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)

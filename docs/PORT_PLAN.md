@@ -1593,7 +1593,7 @@ divergences.
     helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (1,099 of 1,099 cases). Not ported, and answered with nothing
+    output (1,115 of 1,115 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them), the
     System module format; for older targets `using`,
     standard decorators, private names, `accessor`, static blocks,

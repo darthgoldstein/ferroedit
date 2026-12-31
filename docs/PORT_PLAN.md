@@ -1594,10 +1594,9 @@ divergences.
     helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (2,001 of 2,001 cases). Not ported, and answered with nothing
+    output (2,050 of 2,050 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them);
-    declaration files, `outFile` and
-    `rewriteRelativeImportExtensions`. Source maps are written beside the source or inline. Where
+    declaration files and `outFile`. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.

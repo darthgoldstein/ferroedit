@@ -39,6 +39,9 @@ pub struct Factory {
     pub helpers: Vec<(u8, u32, &'static str)>,
     /// The identifiers made by [`Factory::helper_name`].
     pub helper_references: Vec<NodeId>,
+    /// The helpers that the module transforms ask for once they have looked for what to
+    /// import: these alone do not make a file import any.
+    pub late_helpers: HashSet<&'static str>,
     /// Whether the file imports its helpers, which it then does not define.
     pub external_helpers: bool,
     /// The helpers a function body defines ahead of its statements.
@@ -145,7 +148,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), file_names: HashSet::default(), accessor_storage: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, late_helpers: HashSet::default(), block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), file_names: HashSet::default(), accessor_storage: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
@@ -173,7 +176,8 @@ impl Factory {
 
     /// The names the helpers asked for so far are imported by.
     pub fn helper_import_names(&self) -> Vec<&'static str> {
-        let mut names: Vec<&'static str> = self.helpers.iter().filter_map(|h| h.2.strip_prefix("var ")?.split_whitespace().next()).collect();
+        let mut names: Vec<&'static str> =
+            self.helpers.iter().filter(|h| !self.late_helpers.contains(h.2)).filter_map(|h| h.2.strip_prefix("var ")?.split_whitespace().next()).collect();
         names.sort_unstable();
         names.dedup();
         names

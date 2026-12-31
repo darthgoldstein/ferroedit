@@ -11,6 +11,7 @@ mod flatten;
 mod helpers;
 mod jsx;
 mod metadata;
+mod rewrite;
 mod typescript;
 mod using;
 
@@ -76,6 +77,7 @@ pub struct Options {
     pub es_module_interop: bool,
     pub import_helpers: bool,
     pub use_define_for_class_fields: bool,
+    pub rewrite_import_extensions: bool,
     pub always_strict: bool,
     pub preserve_const_enums: bool,
     pub isolated_modules: bool,
@@ -105,6 +107,7 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     let disposed = using::transform(&mut factory, options);
     let decorated = es_decorators::transform(&mut factory, options);
     let lowered = downlevel::transform(&mut factory, resolver, options);
+    rewrite::transform(&mut factory, options, tree.external_module_indicator != 0);
     esm::transform(&mut factory, &mut substitutions, tree, options);
     let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered && disposed && decorated;
     factory.name_temporaries();

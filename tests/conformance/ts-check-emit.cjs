@@ -324,6 +324,18 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push({ name: `standard-${name}-${suffix}`, files: [['file:///main.ts', source]], options });
     }
   }
+  // `rewriteRelativeImportExtensions`, for each module format.
+  const extensions = {
+    'declarations': 'import a, { b } from "./a.ts";\nimport * as c from \'../c.tsx\';\nimport d from "./d.mts";\nimport e from "./e.cts";\nimport f from "./f.d.ts";\nimport g from "./g.js";\nimport h from "pkg/h.ts";\nimport "./side.ts";\nimport type { T } from "./t.ts";\nexport * from "./i.ts";\nexport * as j from "./j.ts";\nexport { k } from "./k.ts";\nimport l = require("./l.ts");\nexport import m = require("./m.ts");\nconsole.log(a, b, c, d, e, f, g, h, l);\n',
+    'calls': 'declare const x: string, y: any;\nexport async function f() {\n  await import("./a.ts");\n  await import("./b.js");\n  await import(x);\n  await import(`./c.ts`);\n  await import(`./${x}.ts`);\n  await import(y.z, { with: {} });\n  return () => import("./d.tsx").then(m => m);\n}\n',
+    'script': 'declare const x: string;\nimport("./a.ts");\nimport(x);\n',
+  };
+  for (const [name, source] of Object.entries(extensions)) {
+    for (const [suffix, options] of [['esnext', { module: 99 }], ['es2015', { module: 5, target: 2 }], ['commonjs', { module: 1 }], ['amd', { module: 2 }], ['umd', { module: 3 }], ['system', { module: 4 }], ['node', { module: 100 }], ['lowered', { module: 1, target: 2 }], ['lowered-es', { module: 99, target: 3, sourceMap: true }], ['preserve', { module: 200 }], ['jsx', { module: 1, jsx: 1 }], ['helpers', { module: 1, importHelpers: true }]]) {
+      cases.push({ name: `extensions-${name}-${suffix}`, files: [['file:///main.ts', source]], options: { rewriteRelativeImportExtensions: true, target: 9, ...options } });
+    }
+  }
+  cases.push({ name: 'extensions-javascript', files: [['file:///main.js', 'const a = require("./a.ts");\nconst b = require(a);\nimport("./c.ts");\nexport const d = 1;\n']], options: { rewriteRelativeImportExtensions: true, allowJs: true, module: 1, outDir: 'file:///out' } });
   // Object rest before ES2018.
   for (const [name, source] of [
     ['declarations', 'declare const o: any;\nconst { a, ...r } = o;\nlet { b: { c, ...d } = {}, e = 1, ["f"]: g, 2: h, ...i } = o, z = 1;\nvar [{ ...j }, k = 2] = o;\nconst { ...l } = o.p;\n'],

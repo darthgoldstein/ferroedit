@@ -329,7 +329,7 @@ impl CommonJs<'_> {
             return None;
         }
         // A System module asks for no helper of its own when it takes a module apart.
-        let needed = !self.f.helpers.is_empty()
+        let needed = self.f.helpers.iter().any(|h| !self.f.late_helpers.contains(h.2))
             || !self.is_system() && statements.iter().any(|&s| self.exports_star(s) || self.options.es_module_interop && self.imports_with_helper(s));
         if !needed {
             return None;
@@ -425,7 +425,12 @@ impl CommonJs<'_> {
 
     fn require(&mut self, declaration: NodeId) -> NodeId {
         let specifier = self.specifier_of(declaration);
-        let arguments = if specifier != 0 { vec![self.module_specifier(specifier)] } else { Vec::new() };
+        let arguments = if specifier != 0 {
+            let written = self.module_specifier(specifier);
+            vec![super::rewrite::specifier(self.f, self.options, written)]
+        } else {
+            Vec::new()
+        };
         self.helper_call("require", arguments)
     }
 

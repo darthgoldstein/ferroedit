@@ -852,7 +852,7 @@ fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
         && (matches!(module, 1..=7 | 99..=102 | 199 | 200))
-        && !["declaration", "outFile", "out", "composite", "rewriteRelativeImportExtensions"]
+        && !["declaration", "outFile", "out", "composite"]
             .iter()
             .any(|name| options.text(name).is_some())
 }
@@ -960,6 +960,7 @@ impl Checker<'_> {
             es_module_interop: options.es_module_interop(),
             import_helpers: options.import_helpers,
             use_define_for_class_fields: options.use_define_for_class_fields(),
+            rewrite_import_extensions: options.rewrite_relative_import_extensions,
         };
         let root = Node { file: file as u32, id: source.tree.root };
         let jsx_import = self.jsx_runtime_import(root).map(|runtime| {

@@ -129,7 +129,7 @@ claimed for the pinned corpus in this environment, not for every host.
 Current entries: **none open in this register**. An open entry is a failing conformance case.
 That does not mean no divergence is known: the entries of milestones 3 and 5 to 9 (section 7) record
 known gaps and approximations in prose that were never entered here and have no failing case (found
-2026-12-30). Some have since been closed without the note being updated. Milestone 14 goes through them.
+2026-12-30). Some have since been closed without the note being updated. Milestone 13 goes through them.
 
 | ID | Area | Divergence | Status |
 |---|---|---|---|
@@ -1603,18 +1603,7 @@ divergences.
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.
-12. **Release as an npm package.** Publish the editor so that another project can install and use it.
-    - Name: `ferroedit`, chosen by the owner.
-    - `package.json`: remove `"private": true`, choose the first published version (now 0.1.0), and declare
-      the entry points and package contents, including the built WebAssembly.
-    - License: add a root `LICENSE` file (`package.json` and `Cargo.toml` declare MIT), and ship the
-      Monaco and third-party notices of the pinned files with it.
-    - Publishing: a publish step in CI, run from a version tag (there are no tags or publish step yet).
-    - Optional: a hosted demo of `web/index.html`.
-    - Gates: the packed tarball installs into an empty project, and an editor renders there. Publishing
-      itself waits for the owner's go-ahead. Whether this milestone waits for milestone 11 is the owner's
-      decision.
-13. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
+12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
     matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). Not started.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
@@ -1629,14 +1618,14 @@ divergences.
       and colors, then input and rendering).
     - Gates, per feature: its conformance suites against Monaco 0.58.0 still pass, no divergence is added,
       and the benchmarks (`tests/bench`) are run before and after.
-    - Its order against milestones 11 and 12 is the owner's decision.
-14. **Recorded gaps.** Make the divergence register true (section 5). Not started.
+    - Its order against milestone 11 is the owner's decision.
+13. **Recorded gaps.** Make the divergence register true (section 5). Not started.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
       notes) and check each item against the current build and Monaco 0.58.0.
     - Remove what is closed. For each item still open, add a failing conformance case and a register
       entry, then close it. An item that cannot or should not match goes to the owner as a decision.
     - Gates: no divergence is recorded only in prose, and the register has no open entry.
-15. **Diff editor view in Rust.** `web/diff.js` (about 3,500 lines, about 90 `createElement` calls)
+14. **Diff editor view in Rust.** `web/diff.js` (about 3,500 lines, about 90 `createElement` calls)
     builds the diff editor's DOM in JavaScript, against the milestone 6 ruling that the view is Rust.
     Not started.
     - Rust gets the view (side by side and inline, decorations, alignment and deleted-code zones,
@@ -1644,7 +1633,7 @@ divergences.
       API and events.
     - Gates: the diff editor's conformance cases still pass, no divergence is added, and benchmarks are
       run before and after.
-16. **Monaco's own JavaScript on the page.** Outside the workers, the page still loads about 26,000
+15. **Monaco's own JavaScript on the page.** Outside the workers, the page still loads about 26,000
     lines of Monaco's code from `web/pinned` (87 files by static import, mostly `vs/base`): the
     markdown renderer (`base/browser/markdownRenderer.js`) with what it imports, and the diff result
     classes (`linesDiffComputer.js`, `rangeMapping.js`, `lineRange.js`, `range.js`). Milestone 8
@@ -1656,12 +1645,23 @@ divergences.
     - Gates: the markdown and diff conformance cases are identical, and the main thread loads nothing
       from `web/pinned` but third-party packages, language definitions and assets.
 
-17. **Architecture and design review.** Go over the whole project and make sure it has a clean
+16. **Architecture and design review.** Go over the whole project and make sure it has a clean
     architecture and design (the owner's request, 2026-12-31). Not started.
     - Cover the Rust crates and how they depend on each other, the JavaScript shell and its
       WebAssembly interface, the tests and build scripts, and the documentation.
     - Record what is unclear, duplicated or in the wrong place, then fix it without changing behaviour.
     - Gates: every conformance suite passes as before, and nothing is added to the divergence register.
+
+17. **Release as an npm package.** Publish the editor so that another project can install and use it.
+    - Name: `ferroedit`, chosen by the owner.
+    - `package.json`: remove `"private": true`, choose the first published version (now 0.1.0), and declare
+      the entry points and package contents, including the built WebAssembly.
+    - License: add a root `LICENSE` file (`package.json` and `Cargo.toml` declare MIT), and ship the
+      Monaco and third-party notices of the pinned files with it.
+    - Publishing: a publish step in CI, run from a version tag (there are no tags or publish step yet).
+    - Optional: a hosted demo of `web/index.html`.
+    - Gates: the packed tarball installs into an empty project, and an editor renders there. Publishing
+      itself waits for the owner's go-ahead.
 
 ## 8. Timeline
 

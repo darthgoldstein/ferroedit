@@ -50,6 +50,11 @@ fn options(list: &str) -> CompilerOptions {
     let mut o = CompilerOptions { target: Some(99), allow_non_ts_extensions: true, ..Default::default() };
     for pair in list.split('&').filter(|p| !p.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, "true"));
+        // Not options: what `getEmitOutput` is asked for.
+        if matches!(name, "askOnlyDts" | "askForceDts") {
+            o.written.insert(name.to_string(), value.to_string());
+            continue;
+        }
         assert!(o.set(name, value), "unknown option {name}");
     }
     o
@@ -658,7 +663,8 @@ fn emit_output(program: &Program, roots: &[String]) -> String {
             out.push_str("[1,[]]");
             continue;
         };
-        let written = checker.emit_output(file);
+        let asked = |name: &str| program.options.written.get(name).is_some_and(|v| v == "true");
+        let written = checker.emit_output(file, asked("askOnlyDts"), asked("askForceDts"));
         out.push_str(if written.skipped { "[1,[" } else { "[0,[" });
         for (j, (name, text)) in written.files.iter().enumerate() {
             if j > 0 {

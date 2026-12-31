@@ -2,6 +2,7 @@
 //! syntax (`transformTypeScript`) and ECMAScript modules (`transformECMAScriptModule`).
 
 mod commonjs;
+mod declarations;
 mod decorators;
 mod es2015;
 mod downlevel;
@@ -17,6 +18,7 @@ mod rewrite;
 mod typescript;
 mod using;
 
+pub use declarations::{DeclarationOptions, DeclarationResolver, Literal, Visibility, Written};
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
@@ -159,4 +161,26 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
         helpers.clear();
     }
     Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, block_helpers: factory.block_helpers, unsupported: !complete, generated: factory.generated }
+}
+
+/// The declaration file of a TypeScript file, as a tree to print.
+pub struct Declared {
+    pub tree: Tree,
+    pub nodes: EmitNodes,
+    /// Every name in the file could be written.
+    pub complete: bool,
+    /// Whether the file holds something that is not ported.
+    pub unsupported: bool,
+}
+
+pub fn declarations(
+    tree: &Tree,
+    text: &[u16],
+    resolver: &mut dyn DeclarationResolver,
+    options: &DeclarationOptions,
+) -> Declared {
+    let mut factory = Factory::new(tree.clone());
+    let (complete, ported) = declarations::transform(&mut factory, resolver, text, crate::printer::line_starts(text), options);
+    factory.name_temporaries();
+    Declared { tree: factory.tree, nodes: factory.nodes, complete, unsupported: !ported }
 }

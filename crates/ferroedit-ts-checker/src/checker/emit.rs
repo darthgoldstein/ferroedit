@@ -2,7 +2,7 @@
 //! file's JavaScript.
 
 use ferroedit_ts_emit::source_map::Generator;
-use ferroedit_ts_emit::transform::{transform, Constant, Options, Resolver, Transformed};
+use ferroedit_ts_emit::transform::{declarations, transform, Constant, DeclarationOptions, Options, Resolver, Transformed};
 use ferroedit_ts_emit::{print_bundle, BundleFile, Printer, PrinterOptions};
 use ferroedit_ts_syntax::ast::flags as node_flags;
 use ferroedit_ts_syntax::hash::HashSet;
@@ -11,6 +11,7 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
 use super::data::Node;
+use super::declaration_emit::DeclarationFile;
 use super::option_diagnostics::{emitted_files, source_directory};
 use crate::diagnostics::{Diagnostic, MessageChain};
 use crate::program::{combine_paths, directory_path, normalize_path, root_length, Program};
@@ -112,12 +113,13 @@ fn printer_options(options: &CompilerOptions) -> PrinterOptions {
         remove_comments: options.written.get("removeComments").is_some_and(|v| v == "true"),
         target: options.emit_script_target(),
         never_ascii_escape: false,
+        declaration_file: false,
     }
 }
 
 /// The name a module has of its own accord (`tryGetModuleNameFromFile`): the one its
 /// `amd-module` comment gives, or in one file for all its place in the program.
-fn module_name_of(program: &Program, file: usize) -> Option<Vec<u16>> {
+pub(super) fn module_name_of(program: &Program, file: usize) -> Option<Vec<u16>> {
     let source = &program.files[file];
     if let Some(name) = &source.tree.module_name {
         return Some(name.clone());
@@ -995,9 +997,26 @@ fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES5
         && (matches!(module, 0..=7 | 99..=102 | 199 | 200))
-        && !["declaration", "out", "composite"]
-            .iter()
-            .any(|name| options.text(name).is_some())
+        && options.text("out").is_none()
+}
+
+/// `getEmitDeclarations`
+fn emits_declarations(options: &CompilerOptions) -> bool {
+    ["declaration", "composite"].iter().any(|name| options.written.get(*name).is_some_and(|v| v == "true"))
+}
+
+/// The name a file's declarations are written as.
+fn declaration_name(program: &Program, name: &str) -> Option<String> {
+    let options = &program.options;
+    let lower = name.to_ascii_lowercase();
+    let directory = options.text("declarationDir").or_else(|| options.text("outDir"));
+    let extensions = [(".mts", ".d.mts"), (".cts", ".d.cts"), (".tsx", ".d.ts"), (".ts", ".d.ts")];
+    let (extension, to) = extensions.iter().find(|(e, _)| lower.ends_with(e))?;
+    let path = match directory {
+        Some(directory) => path_in(program, name, directory),
+        None => name.to_string(),
+    };
+    Some(format!("{}{to}", &path[..path.len() - extension.len()]))
 }
 
 /// The module format a file is written in (`getEmitModuleFormatOfFile`). The worker has no
@@ -1016,15 +1035,18 @@ fn module_format(module: u32, name: &str) -> u32 {
 }
 
 impl Checker<'_> {
-    pub fn emit_output(&mut self, file: usize) -> EmitOutput {
+    /// `getEmitOutput`: `only_dts` writes the declarations alone, and `force` writes them
+    /// whatever stands in the way (`forceDtsEmit`).
+    pub fn emit_output(&mut self, file: usize, only_dts: bool, force: bool) -> EmitOutput {
         let program = self.program;
         let source = &program.files[file];
         let name = &source.file_name;
         let options = &program.options;
-        if options.text("noEmit") == Some("true") {
+        let no_emit = options.text("noEmit") == Some("true");
+        if no_emit && !force {
             return EmitOutput::nothing(true);
         }
-        if options.text("noEmitOnError").is_some() {
+        if options.text("noEmitOnError").is_some() && !force {
             let mut diagnostics = self.compiler_options_diagnostics(std::slice::from_ref(name));
             let mut parsed: Vec<Diagnostic> = source.tree.parse_diagnostics.iter().map(|d| parse_diagnostic(file, d)).collect();
             parsed.sort_by_key(|d| (d.start, d.length, d.code()));
@@ -1035,12 +1057,28 @@ impl Checker<'_> {
             }
         }
         // Declarations alone, without the option that asks for them, is nothing to write.
-        if options.text("emitDeclarationOnly").is_some() || !ported(options) {
+        let declarations = emits_declarations(options) || force;
+        let declarations_only = options.text("emitDeclarationOnly").is_some() || only_dts || no_emit;
+        if declarations_only && !declarations || !ported(options) {
             return EmitOutput::nothing(true);
         }
         // With `outFile`, whichever file is asked about, the whole program is written.
         if let Some(out_file) = options.text("outFile") {
-            return self.emit_bundle(out_file);
+            // The declarations of one file are written once everything has been checked, the
+            // declaration files too (`getEmitResolver` of no file), which orders the types.
+            if declarations {
+                for file in 0..program.files.len() {
+                    self.check_source_file(file as u32);
+                }
+            }
+            let mut written = if declarations_only { EmitOutput::nothing(false) } else { self.emit_bundle(out_file) };
+            if declarations {
+                let (files, blocked) = self.emit_bundled_declarations(out_file, force);
+                written.files.extend(files);
+                written.skipped |= blocked || no_emit;
+                written.byte_order_mark = options.text("emitBOM") == Some("true");
+            }
+            return written;
         }
         if source.tree.is_declaration_file {
             return EmitOutput::nothing(false);
@@ -1049,12 +1087,159 @@ impl Checker<'_> {
         if blocked(program, &output) {
             return EmitOutput::nothing(true);
         }
-        let inline = options.text("inlineSourceMap").is_some();
-        // A `.json` file written on its own has no source map.
-        let mapped = (inline || options.text("sourceMap").is_some()) && !output.ends_with(".json");
-        let Some((mut text, mappings)) = self.emit_javascript(file, mapped) else { return EmitOutput::nothing(true) };
         let mut files = Vec::new();
-        if let Some(mappings) = mappings {
+        let mut skipped = no_emit;
+        if !declarations_only {
+            let inline = options.text("inlineSourceMap").is_some();
+            // A `.json` file written on its own has no source map.
+            let mapped = (inline || options.text("sourceMap").is_some()) && !output.ends_with(".json");
+            let Some((mut text, mappings)) = self.emit_javascript(file, mapped) else { return EmitOutput::nothing(true) };
+            if let Some(mappings) = mappings {
+                let map_name = format!("{output}.map");
+                let json = source_map_json(program, &output, Some(name), &[(name, &source.text)], mappings);
+                let url = source_map_url(program, &output, &map_name, &json, map_root(program, name));
+                if text.last().is_some_and(|&c| c != 10) {
+                    text.push(10);
+                }
+                text.extend("//# sourceMappingURL=".encode_utf16().chain(url.encode_utf16()));
+                if !inline {
+                    files.push((map_name, json));
+                }
+            }
+            files.push((output, text));
+        }
+        if declarations && !name.to_ascii_lowercase().ends_with(".json") {
+            let (written, blocked) = self.emit_declarations(file, force);
+            files.extend(written);
+            skipped |= blocked;
+        }
+        EmitOutput { files, byte_order_mark: options.text("emitBOM") == Some("true"), ..EmitOutput::nothing(skipped) }
+    }
+
+    /// The declarations of the whole program as one file (`outFile`).
+    /// Returns what is written, and whether something stood in the way of it.
+    fn emit_bundled_declarations(&mut self, out_file: &str, force: bool) -> (Vec<(String, Vec<u16>)>, bool) {
+        let program = self.program;
+        let options = &program.options;
+        let lower = out_file.to_ascii_lowercase();
+        let extension = [".js", ".mjs", ".cjs", ".ts", ".jsx"].iter().find(|e| lower.ends_with(*e)).map_or(0, |e| e.len());
+        let output = format!("{}.d.ts", &out_file[..out_file.len() - extension]);
+        if blocked(program, &output) {
+            return (Vec::new(), true);
+        }
+        // Without modules that one file can hold, only scripts are written beside JavaScript.
+        let modules = options.text("emitDeclarationOnly").is_some() || matches!(options.emit_module_kind(), 2 | 4);
+        let emitted: HashSet<&str> = emitted_files(program).into_iter().collect();
+        let files: Vec<usize> = (0..program.files.len())
+            .filter(|&i| {
+                let file = &program.files[i];
+                emitted.contains(file.file_name.as_str())
+                    && !file.file_name.to_ascii_lowercase().ends_with(".json")
+                    && (modules || file.tree.external_module_indicator == 0)
+            })
+            .collect();
+        if files.is_empty() {
+            return (Vec::new(), false);
+        }
+        let mut incomplete = false;
+        let mut outputs = Vec::new();
+        for &file in &files {
+            let source = &program.files[file];
+            // Those of JavaScript files are not ported.
+            if declaration_name(program, &source.file_name).is_none() {
+                return (Vec::new(), true);
+            }
+            let module = source.tree.external_module_indicator != 0;
+            let settings = DeclarationOptions {
+                strip_internal: options.text("stripInternal").is_some(),
+                strict_null_checks: self.strict_null_checks(),
+                isolated: options.text("isolatedDeclarations").is_some(),
+                bundled: true,
+                module_name: module_name_of(program, file).filter(|_| module),
+            };
+            let out = {
+                let mut resolver = DeclarationFile::new(self, file as u32);
+                declarations(&source.tree, &source.text, &mut resolver, &settings)
+            };
+            incomplete |= !out.complete;
+            if out.unsupported || !out.complete && !force {
+                return (Vec::new(), true);
+            }
+            outputs.push(out);
+        }
+        let (substitutions, block_helpers) = (Default::default(), Default::default());
+        let parts: Vec<BundleFile> = files
+            .iter()
+            .zip(&outputs)
+            .map(|(&file, out)| BundleFile {
+                tree: &out.tree,
+                text: &program.files[file].text,
+                nodes: &out.nodes,
+                substitutions: &substitutions,
+                helpers: &[],
+                block_helpers: &block_helpers,
+                key: file,
+                mapped: true,
+            })
+            .collect();
+        let inline = options.text("inlineSourceMap").is_some();
+        let mut generator = (inline || options.text("declarationMap").is_some()).then(Generator::default);
+        let printed = PrinterOptions { declaration_file: true, ..printer_options(options) };
+        let mut text = print_bundle(&parts, &printed, false, false, generator.as_mut());
+        let mut written = Vec::new();
+        if let Some(generator) = generator {
+            let sources: Vec<(&str, &[u16])> =
+                generator.sources().iter().map(|&i| (program.files[i].file_name.as_str(), program.files[i].text.as_slice())).collect();
+            let map_name = format!("{output}.map");
+            let json = source_map_json(program, &output, None, &sources, generator.finish());
+            let url = source_map_url(program, &output, &map_name, &json, bundle_map_root(program));
+            if text.last().is_some_and(|&c| c != 10) {
+                text.push(10);
+            }
+            text.extend("//# sourceMappingURL=".encode_utf16().chain(url.encode_utf16()));
+            if !inline {
+                written.push((map_name, json));
+            }
+        }
+        written.push((output, text));
+        (written, incomplete)
+    }
+
+    /// The declaration file and its source map, and whether something stood in the way.
+    fn emit_declarations(&mut self, file: usize, force: bool) -> (Vec<(String, Vec<u16>)>, bool) {
+        self.check_source_file(file as u32);
+        let program = self.program;
+        let source = &program.files[file];
+        let options = &program.options;
+        let name = &source.file_name;
+        // Those of JavaScript files are not ported.
+        let Some(output) = declaration_name(program, name) else { return (Vec::new(), true) };
+        if source.tree.is_declaration_file {
+            return (Vec::new(), false);
+        }
+        if blocked(program, &output) {
+            return (Vec::new(), true);
+        }
+        let out = {
+            let settings = DeclarationOptions { strip_internal: options.text("stripInternal").is_some(), strict_null_checks: self.strict_null_checks(), isolated: options.text("isolatedDeclarations").is_some(), bundled: false, module_name: None };
+            let mut resolver = DeclarationFile::new(self, file as u32);
+            declarations(&source.tree, &source.text, &mut resolver, &settings)
+        };
+        if out.unsupported || !out.complete && !force {
+            return (Vec::new(), true);
+        }
+        let inline = options.text("inlineSourceMap").is_some();
+        let mapped = inline || options.text("declarationMap").is_some();
+        let printed = PrinterOptions { declaration_file: true, ..printer_options(options) };
+        let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printed);
+        let mut generator = mapped.then(Generator::default);
+        if let Some(map) = generator.as_mut() {
+            map.set_source(file);
+            printer.source_map = Some(map);
+        }
+        let mut text = printer.print();
+        let mut files = Vec::new();
+        if let Some(mappings) = generator.map(Generator::finish) {
             let map_name = format!("{output}.map");
             let json = source_map_json(program, &output, Some(name), &[(name, &source.text)], mappings);
             let url = source_map_url(program, &output, &map_name, &json, map_root(program, name));
@@ -1067,7 +1252,7 @@ impl Checker<'_> {
             }
         }
         files.push((output, text));
-        EmitOutput { files, byte_order_mark: options.text("emitBOM") == Some("true"), ..EmitOutput::nothing(false) }
+        (files, !out.complete)
     }
 
     /// The text of the JavaScript that the file is written as.

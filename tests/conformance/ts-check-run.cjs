@@ -416,7 +416,8 @@ const FEATURES = {
       const program = s.getProgram();
       return JSON.stringify(c.files.map(([name]) => {
         if (!program.getSourceFile(name)) return [1, []];
-        const output = s.getEmitOutput(name);
+        // Not options of the compiler: what `getEmitOutput` is asked for.
+        const output = s.getEmitOutput(name, c.options?.askOnlyDts, c.options?.askForceDts);
         return [output.emitSkipped ? 1 : 0, output.outputFiles.map((f) => [f.name, f.text, f.writeByteOrderMark ? 1 : 0])];
       }));
     },
@@ -465,6 +466,8 @@ function corpus() {
   ];
 }
 FEATURES.corpus = { onDemand: true, cases: corpus, expected: FEATURES.diagnostics.expected };
+// Declaration files are being ported: this shows what is left.
+FEATURES.declarations = { onDemand: true, cases: () => require('./ts-check-declarations.cjs')(), expected: FEATURES.emit.expected };
 
 function cases() {
   return require('./ts-check-cases.cjs')();
@@ -533,7 +536,7 @@ async function main() {
           skipped++;
           continue;
         }
-        lines.push(manifest(dir, libDir, name === 'corpus' ? 'diagnostics' : name, c, run.length));
+        lines.push(manifest(dir, libDir, name === 'corpus' ? 'diagnostics' : name === 'declarations' ? 'emit' : name, c, run.length));
         expected.push(value);
         run.push(c);
       }

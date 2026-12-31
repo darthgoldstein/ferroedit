@@ -267,10 +267,10 @@ class RustTypeScriptWorker {
     return this._ask(fileName, undefined, (service) => parse(service.renameInfo(fileName, position)));
   }
 
-  getEmitOutput(fileName) {
+  getEmitOutput(fileName, emitOnlyDtsFiles, forceDtsEmit) {
     const skipped = { outputFiles: [], emitSkipped: true };
     if (fileNameIsLib(fileName)) return Promise.resolve(skipped);
-    return this._ask(fileName, skipped, (service) => parse(service.emitOutput(fileName)) ?? skipped);
+    return this._ask(fileName, skipped, (service) => parse(service.emitOutput(fileName, !!emitOnlyDtsFiles, !!forceDtsEmit)) ?? skipped);
   }
 
   getCodeFixesAtPosition(fileName, start, end, errorCodes, formatOptions) {

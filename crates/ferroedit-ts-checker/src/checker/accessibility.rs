@@ -477,10 +477,31 @@ impl<'p> Checker<'p> {
     }
 
     pub(crate) fn symbol_chain(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<SymbolId> {
+        self.track(symbol, meaning);
         if self.symbol(symbol).flags & sf::TYPE_PARAMETER != 0 || enclosing.is_none() {
             return vec![symbol];
         }
         self.symbol_chain_of(symbol, enclosing, meaning, true, 0).unwrap_or_else(|| vec![symbol])
+    }
+
+    /// `trackSymbol`, while a declaration file writes a type.
+    pub(crate) fn track(&mut self, symbol: SymbolId, meaning: u32) {
+        if self.tracked_symbols.is_none() || self.symbol(symbol).flags & sf::TYPE_PARAMETER != 0 {
+            return;
+        }
+        if let Some(tracked) = self.tracked_symbols.as_mut() {
+            if !tracked.contains(&(symbol, meaning)) {
+                tracked.push((symbol, meaning));
+            }
+        }
+    }
+
+    /// What a declaration file cannot say was written (`reportInaccessibleUniqueSymbolError` and
+    /// its like).
+    pub(crate) fn cannot_be_declared(&mut self) {
+        if let Some(tracked) = self.tracked_symbols.as_mut() {
+            tracked.push((0, 0));
+        }
     }
 
     /// `symbol_chain` for a type that is written as a node, where the module a symbol is

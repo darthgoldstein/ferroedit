@@ -12,6 +12,7 @@ mod install_fix;
 mod small_fixes;
 mod async_function;
 mod jsdoc;
+mod declaration_emit;
 pub mod emit;
 mod class_conversion;
 mod es_module;
@@ -184,6 +185,12 @@ pub struct Checker<'p> {
     pub(crate) external_aliases_only: bool,
     /// Whether a symbol chain keeps the module at its head (`yieldModuleSymbol`).
     pub(crate) yield_modules: bool,
+    /// While a declaration file writes a type, the symbols it names and what each stands for
+    /// there (`trackSymbol`).
+    pub(crate) tracked_symbols: Option<Vec<(SymbolId, u32)>>,
+    /// The declarations that a declaration file writes because something names them
+    /// (`links.isVisible`).
+    pub(crate) made_visible: HashSet<Node>,
     /// While a code fix writes a type, the symbols it names by their module's export, which
     /// are then imported (`tryGetAutoImportableReferenceFromTypeNode`).
     pub(crate) auto_imports: Option<Vec<SymbolId>>,
@@ -399,6 +406,8 @@ impl<'p> Checker<'p> {
             without_container_arguments: false,
             external_aliases_only: false,
             yield_modules: false,
+            tracked_symbols: None,
+            made_visible: HashSet::default(),
             auto_imports: None,
             pending_imports: Vec::new(),
             candidates_wanted: Node::NONE,

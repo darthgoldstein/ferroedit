@@ -4,7 +4,7 @@
 
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
-use ferroedit_ts_syntax::chars::{is_identifier_start, is_identifier_text};
+use ferroedit_ts_syntax::chars::{is_identifier_start, is_identifier_text, leading_comment_ranges};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::scanner::number_to_string;
 use ferroedit_ts_syntax::schema::F;
@@ -30,6 +30,9 @@ mod flags {
 
 pub(crate) const MAXIMUM_TRUNCATION_LENGTH: usize = 160;
 const NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH: usize = 1_000_000;
+use crate::generated::flags::node_builder_flags::{
+    USE_STRUCTURAL_FALLBACK, USE_TYPE_OF_FUNCTION, WRITE_CLASS_EXPRESSION_AS_TYPE_LITERAL as WRITE_CLASS_AS_LITERAL,
+};
 /// `defaultHoverMaximumTruncationLength`
 pub(crate) const HOVER_TRUNCATION_LENGTH: usize = 500;
 
@@ -307,6 +310,51 @@ impl<'p> Checker<'p> {
             reverse_mapped: Vec::new(),
             reusing: Vec::new(),
         }
+    }
+
+    /// The builder of a declaration file's types (`declarationEmitNodeBuilderFlags`): written
+    /// at `enclosing`, whole, with object types on several lines.
+    fn declaration_builder(&self, enclosing: Node) -> Builder {
+        let mut builder = self.display_builder(enclosing);
+        builder.flags = flags::NO_TRUNCATION | USE_STRUCTURAL_FALLBACK | WRITE_CLASS_AS_LITERAL | USE_TYPE_OF_FUNCTION;
+        builder.limit = NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH;
+        builder
+    }
+
+    /// The type of a declaration as its declaration file writes it.
+    pub(crate) fn declaration_type_text(&mut self, t: TypeId, enclosing: Node, unique: bool) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        if unique {
+            builder.flags |= tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE;
+        }
+        self.print_type(t, &mut builder).text
+    }
+
+    /// The return type, or type predicate, of a signature as a declaration file writes it.
+    pub(crate) fn declaration_return_text(&mut self, signature: SignatureId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        match self.get_type_predicate_of_signature(signature) {
+            Some(predicate) => {
+                let asserts = if matches!(predicate.kind, 2 | 3) { "asserts " } else { "" };
+                let subject = if matches!(predicate.kind, 1 | 3) { self.atoms.get(predicate.parameter_name).to_vec() } else { utf16("this") };
+                let mut text = concat(&[&utf16(asserts), &subject]);
+                if let Some(t) = predicate.type_ {
+                    text.extend(utf16(" is "));
+                    text.extend(self.print_type(t, &mut builder).text);
+                }
+                text
+            }
+            None => {
+                let returned = self.get_return_type_of_signature(signature);
+                self.print_type(returned, &mut builder).text
+            }
+        }
+    }
+
+    /// A written type node kept as it is, where it can stand at `enclosing`.
+    pub(crate) fn declaration_reused_text(&mut self, node: Node, enclosing: Node) -> Option<Vec<u16>> {
+        let mut builder = self.declaration_builder(enclosing);
+        self.try_reuse_type_node(node, &mut builder).map(|p| p.text)
     }
 
     /// `typeToDisplayParts`, as text.
@@ -665,6 +713,7 @@ impl<'p> Checker<'p> {
                     builder.length += 6;
                     return self.print_symbol(symbol, builder, sf::VALUE, None);
                 }
+                self.cannot_be_declared();
             }
             builder.length += 13;
             return Printed::of(Shape::Operator, utf16("unique symbol"));
@@ -688,6 +737,9 @@ impl<'p> Checker<'p> {
             return keyword(builder, "object", 6);
         }
         if type_flags & tf::TYPE_PARAMETER != 0 && self.type_parameter(t).is_this_type {
+            if builder.flags & (1 << 22) != 0 {
+                self.cannot_be_declared();
+            }
             return keyword(builder, "this", 4);
         }
         if type_flags & tf::TYPE_PARAMETER != 0 && builder.infer_parameters.contains(&t) {
@@ -704,6 +756,9 @@ impl<'p> Checker<'p> {
         }
         let object_flags_ = self.object_flags(t);
         if object_flags_ & of::REFERENCE != 0 {
+            if builder.flags & WRITE_CLASS_AS_LITERAL != 0 && self.is_hidden_class(self.ty(t).symbol, builder.enclosing) {
+                return self.print_anonymous_type(t, builder);
+            }
             if self.object(t).node.is_some() {
                 return self.visit_and_transform(t, builder, |c, t, b| c.print_type_reference(t, b));
             }
@@ -931,7 +986,8 @@ impl<'p> Checker<'p> {
             builder.flags | if self.external_aliases_only { crate::generated::flags::node_builder_flags::USE_ONLY_EXTERNAL_ALIASING } else { 0 },
             builder.multiline,
         ));
-        if let Some((printed, truncating, added)) = key.and_then(|key| self.serialized_types.get(&key)) {
+        let kept = key.filter(|_| self.tracked_symbols.is_none());
+        if let Some((printed, truncating, added)) = kept.and_then(|key| self.serialized_types.get(&key)) {
             let printed = printed.clone();
             builder.truncating |= *truncating;
             builder.length += *added;
@@ -1138,7 +1194,8 @@ impl<'p> Checker<'p> {
         let instance = self.is_class_instance_side(t);
         let meaning = if instance { sf::TYPE } else { sf::VALUE };
         let flags_ = self.symbol(symbol).flags;
-        let as_name = flags_ & sf::CLASS != 0 && self.get_base_type_variable_of_class(symbol) == 0
+        let written_out = builder.flags & WRITE_CLASS_AS_LITERAL != 0 && self.is_class_written_out(symbol, meaning, builder.enclosing);
+        let as_name = flags_ & sf::CLASS != 0 && self.get_base_type_variable_of_class(symbol) == 0 && !written_out
             || flags_ & (sf::ENUM | sf::VALUE_MODULE) != 0
             || self.writes_type_of_function_symbol(t, symbol, builder);
         if as_name {
@@ -1169,8 +1226,28 @@ impl<'p> Checker<'p> {
         let non_local = flags_ & sf::FUNCTION != 0
             && (self.symbol(symbol).parent != 0
                 || declarations.iter().any(|&d| matches!(self.kind(self.parent(d)), k::SOURCE_FILE | k::MODULE_BLOCK)));
-        // Only a function that refers to itself is written by name.
-        (static_method || non_local) && builder.visited.contains(&t)
+        // Only a function that refers to itself is written by name, but in declarations.
+        (static_method || non_local)
+            && (builder.flags & USE_TYPE_OF_FUNCTION != 0 || builder.visited.contains(&t))
+            && (builder.flags & USE_STRUCTURAL_FALLBACK == 0 || self.is_value_symbol_accessible(symbol, builder.enclosing, 0))
+    }
+
+    /// Whether a class cannot be named at `enclosing`, so that a declaration file writes the
+    /// type of its instances out.
+    fn is_hidden_class(&mut self, symbol: SymbolId, enclosing: Node) -> bool {
+        symbol != 0
+            && self.symbol(symbol).flags & sf::CLASS != 0
+            && self.symbol(symbol).value_declaration.is_some()
+            && self.symbol_accessibility(symbol, enclosing, sf::VALUE, false).is_none()
+    }
+
+    /// The same for the class itself: an expression has no name to write.
+    fn is_class_written_out(&mut self, symbol: SymbolId, meaning: u32, enclosing: Node) -> bool {
+        let declaration = self.symbol(symbol).value_declaration;
+        declaration.is_some()
+            && matches!(self.kind(declaration), k::CLASS_DECLARATION | k::CLASS_EXPRESSION)
+            && (self.kind(declaration) != k::CLASS_DECLARATION
+                || self.symbol_accessibility(symbol, enclosing, meaning, false).is_none())
     }
 
     fn type_alias_of_type_literal(&mut self, t: TypeId) -> SymbolId {
@@ -1270,6 +1347,15 @@ impl<'p> Checker<'p> {
         let properties = resolved.properties.clone();
         for (index, &property) in properties.iter().enumerate() {
             let i = index + 1;
+            if builder.flags & WRITE_CLASS_AS_LITERAL != 0 {
+                if self.symbol(property).flags & sf::PROTOTYPE != 0 {
+                    continue;
+                }
+                // A class written out cannot keep a member to itself.
+                if self.get_declaration_modifier_flags_from_symbol(property, false) & (mf::PRIVATE | mf::PROTECTED) != 0 {
+                    self.cannot_be_declared();
+                }
+            }
             if self.truncation_reached(builder) && i + 2 < properties.len() - 1 {
                 members.push(utf16(&format!("... {} more ...;", properties.len() - i)));
                 self.print_property(properties[properties.len() - 1], builder, &mut members);
@@ -1408,6 +1494,51 @@ impl<'p> Checker<'p> {
         concat(&[&utf16(readonly), &utf16("["), &name, &utf16(": "), &key, &utf16("]: "), &value, &utf16(";")])
     }
 
+    /// A member of a declaration file's object type, with the documentation comments of the
+    /// declaration it comes from (`preserveCommentsOn`).
+    fn with_comments(&mut self, declaration: Node, member: Vec<u16>, builder: &Builder) -> Vec<u16> {
+        if builder.flags & WRITE_CLASS_AS_LITERAL == 0
+            || declaration.is_none()
+            || builder.enclosing.is_none()
+            || declaration.file != builder.enclosing.file
+            || self.program.options.written.get("removeComments").is_some_and(|v| v == "true")
+        {
+            return member;
+        }
+        let text = &self.program.files[declaration.file as usize].text;
+        let is = |i: usize, c: u8| text.get(i) == Some(&u16::from(c));
+        // The columns of the blanks from the start of a line.
+        let columns = |from: usize, to: usize| {
+            text[from..to].iter().take_while(|&&c| c == 9 || c == 32).fold(0usize, |n, &c| n + if c == 9 { 4 - n % 4 } else { 1 })
+        };
+        let mut out = Vec::new();
+        for range in leading_comment_ranges(text, self.pos(declaration) as usize) {
+            let p = range.pos;
+            if !(is(p, b'/') && is(p + 1, b'*') && (is(p + 2, b'*') && !is(p + 3, b'/') || is(p + 2, b'!'))) {
+                continue;
+            }
+            let line_start = text[..p].iter().rposition(|&c| c == 10).map_or(0, |i| i + 1);
+            let first = columns(line_start, text.len());
+            let mut at = p;
+            for (index, line) in text[p..range.end].split(|&c| c == 10).enumerate() {
+                let blanks = line.iter().take_while(|&&c| c == 9 || c == 32).count();
+                let end = line.iter().rposition(|&c| !matches!(c, 9 | 13 | 32)).map_or(blanks, |i| i + 1);
+                if index > 0 {
+                    out.push(10);
+                    if blanks < end {
+                        out.extend(std::iter::repeat_n(32u16, columns(at, at + line.len()).saturating_sub(first)));
+                    }
+                }
+                out.extend_from_slice(&line[blanks.min(end)..end]);
+                at += line.len() + 1;
+            }
+            let broken = text[range.end..].iter().find(|&&c| !matches!(c, 9 | 13 | 32)) == Some(&10);
+            out.push(if broken { 10 } else { 32 });
+        }
+        out.extend(member);
+        out
+    }
+
     fn print_property(&mut self, property: SymbolId, builder: &mut Builder, members: &mut Vec<Vec<u16>>) {
         let reverse_mapped = self.get_check_flags(property) & cf::REVERSE_MAPPED != 0;
         let placeholder = reverse_mapped && self.uses_placeholder(property, builder);
@@ -1462,7 +1593,12 @@ impl<'p> Checker<'p> {
             let signatures = self.get_signatures_of_type(called, false);
             for &signature in signatures.iter() {
                 let printed = self.print_signature(signature, SignatureShape::Method(concat(&[&name, &utf16(optional)])), builder);
-                members.push(printed.text);
+                let declaration = match self.signatures[signature as usize].declaration {
+                    Node::NONE => self.symbol(property).value_declaration,
+                    declaration => declaration,
+                };
+                let member = self.with_comments(declaration, printed.text, builder);
+                members.push(member);
             }
             if !signatures.is_empty() || optional.is_empty() {
                 return;
@@ -1530,7 +1666,10 @@ impl<'p> Checker<'p> {
             builder.length += 9;
         }
         let readonly = if readonly { "readonly " } else { "" };
-        members.push(concat(&[&utf16(readonly), &name, &utf16(optional), &utf16(": "), &type_text, &utf16(";")]));
+        let member = concat(&[&utf16(readonly), &name, &utf16(optional), &utf16(": "), &type_text, &utf16(";")]);
+        let declared = self.symbol(property).value_declaration;
+        let member = self.with_comments(declared, member, builder);
+        members.push(member);
     }
 
     /// Whether a reverse mapped property is written as `...`, to end what would not end.

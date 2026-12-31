@@ -19,11 +19,14 @@ pub struct PrinterOptions {
     /// The `ScriptTarget` compiled for, 0 where the printer is not told.
     pub target: u32,
     pub never_ascii_escape: bool,
+    /// A declaration file: only `/**` and `/*!` comments are written (`onlyPrintJsDocStyle`)
+    /// and braces are not mapped (`omitBraceSourceMapPositions`).
+    pub declaration_file: bool,
 }
 
 impl Default for PrinterOptions {
     fn default() -> PrinterOptions {
-        PrinterOptions { crlf: false, remove_comments: false, target: 0, never_ascii_escape: false }
+        PrinterOptions { crlf: false, remove_comments: false, target: 0, never_ascii_escape: false, declaration_file: false }
     }
 }
 
@@ -85,7 +88,7 @@ fn is_blank(c: u16) -> bool {
     ferroedit_ts_syntax::chars::is_white_space_like(i32::from(c))
 }
 
-fn line_starts(text: &[u16]) -> Vec<usize> {
+pub(crate) fn line_starts(text: &[u16]) -> Vec<usize> {
     let mut starts = vec![0];
     let mut i = 0;
     while i < text.len() {
@@ -457,7 +460,7 @@ impl<'a> Printer<'a> {
             }
         }
         // Of the tokens written with comments, only braces are mapped.
-        pos = if matches!(token, k::OPEN_BRACE_TOKEN | k::CLOSE_BRACE_TOKEN) {
+        pos = if matches!(token, k::OPEN_BRACE_TOKEN | k::CLOSE_BRACE_TOKEN) && !self.options.declaration_file {
             self.mapped_token(token, pos, context)
         } else {
             self.token_text(token, pos)
@@ -1549,7 +1552,15 @@ impl<'a> Printer<'a> {
             // `idText`: an escaped name that begins with three underscores has one too many.
             let text = self.tree.text(n);
             let text = if text.starts_with(&[95, 95, 95]) { &text[1..] } else { text };
-            self.writer.write(text);
+            // A written type stands in a declaration file as one name, with its lines.
+            let mut lines = text.split(|&c| c == 10);
+            if let Some(first) = lines.next() {
+                self.writer.write(first);
+            }
+            for line in lines {
+                self.writer.write_line(false);
+                self.writer.write(line);
+            }
         }
     }
 
@@ -2559,6 +2570,14 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// `shouldWriteComment`
+    fn should_write_comment(&self, pos: usize) -> bool {
+        let at = |i: usize| self.text.get(pos + i).copied().unwrap_or(0);
+        let block = at(0) == u16::from(b'/') && at(1) == u16::from(b'*');
+        !self.options.declaration_file
+            || block && (at(2) == u16::from(b'*') && at(3) != u16::from(b'/') || at(2) == u16::from(b'!'))
+    }
+
     fn is_triple_slash(&self, range: &CommentRange) -> bool {
         let text = String::from_utf16_lossy(&self.text[range.pos..range.end]);
         let Some(rest) = text.strip_prefix("///") else { return false };
@@ -2591,7 +2610,7 @@ impl<'a> Printer<'a> {
             }
         }
         for range in leading_comment_ranges(self.text, from as usize) {
-            if filter.is_some_and(|want| self.is_triple_slash(&range) != want) {
+            if filter.is_some_and(|want| self.is_triple_slash(&range) != want) || !self.should_write_comment(range.pos) {
                 continue;
             }
             if !self.has_written_comment {
@@ -2624,6 +2643,9 @@ impl<'a> Printer<'a> {
 
     fn trailing_comments(&mut self, pos: i64) {
         for range in self.trailing_ranges(pos) {
+            if !self.should_write_comment(range.pos) {
+                continue;
+            }
             if !self.writer.is_at_start_of_line() {
                 self.space();
             }
@@ -2738,7 +2760,9 @@ impl<'a> Printer<'a> {
                 self.space();
                 separate = false;
             }
-            self.write_comment_range(comment.pos, comment.end);
+            if self.should_write_comment(comment.pos) {
+                self.write_comment_range(comment.pos, comment.end);
+            }
             if self.has_trailing_new_line(comment, false) {
                 self.line();
             } else {

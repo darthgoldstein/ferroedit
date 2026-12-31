@@ -404,9 +404,9 @@ impl Service {
 
     /// The JavaScript of a file: `getEmitOutput`.
     #[wasm_bindgen(js_name = emitOutput)]
-    pub fn emit_output(&mut self, file_name: &str) -> Option<String> {
+    pub fn emit_output(&mut self, file_name: &str, only_dts: bool, force_dts: bool) -> Option<String> {
         let (checker, file) = self.at(file_name)?;
-        let written = checker.emit_output(file);
+        let written = checker.emit_output(file, only_dts, force_dts);
         let mut out = String::from("{\"outputFiles\":");
         json::array(&written.files, &mut out, |(name, content), out| {
             out.push_str("{\"name\":");

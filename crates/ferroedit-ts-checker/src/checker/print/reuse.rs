@@ -284,6 +284,9 @@ impl<'p> Checker<'p> {
         if here != 0 && self.symbol(here).flags & sf::ALIAS != 0 && self.is_imported_by_a_comment(here) {
             return false;
         }
+        if here != 0 {
+            self.track(here, meaning);
+        }
         written == 0 || {
             // `getSymbolIfSameReference`: two names of one thing.
             let a = self.get_export_symbol_of_value_symbol_if_exported(here);

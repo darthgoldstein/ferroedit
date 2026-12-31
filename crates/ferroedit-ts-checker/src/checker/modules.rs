@@ -1323,7 +1323,7 @@ impl<'p> Checker<'p> {
         resolved
     }
 
-    fn get_target_of_export_specifier(&mut self, node: Node, meaning: u32, dont_resolve_alias: bool) -> SymbolId {
+    pub(crate) fn get_target_of_export_specifier(&mut self, node: Node, meaning: u32, dont_resolve_alias: bool) -> SymbolId {
         let property = self.child(node, F::PropertyName);
         let name = if property.is_some() { property } else { self.name(node) };
         if self.text_u16(name) == utf16("default").as_slice() {

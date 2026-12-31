@@ -1179,7 +1179,7 @@ impl<'p> Checker<'p> {
         display
     }
 
-    fn is_implementation_of_overload(&mut self, declaration: Node) -> bool {
+    pub(crate) fn is_implementation_of_overload(&mut self, declaration: Node) -> bool {
         let body = self.body(declaration);
         if body.is_none() || self.pos(body) == self.end(body) {
             return false;

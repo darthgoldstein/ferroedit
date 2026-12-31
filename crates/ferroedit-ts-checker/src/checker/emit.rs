@@ -964,6 +964,7 @@ impl Checker<'_> {
         printer.substitutions = Some(&out.substitutions);
         if options.text("noEmitHelpers").is_none() {
             printer.helpers = &out.helpers;
+            printer.block_helpers = Some(&out.block_helpers);
         }
         let mut generator = mapped.then(Generator::default);
         printer.source_map = generator.as_mut();

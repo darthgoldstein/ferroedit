@@ -1,5 +1,6 @@
 //! `createPrinter`. Positions are `i64` here, with -1 for a made node, as TypeScript has them.
 
+use ferroedit_ts_syntax::hash::HashMap;
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, Tree};
 use ferroedit_ts_syntax::chars::{leading_comment_ranges, shebang_end, skip_trivia_ex, trailing_comment_ranges, CommentRange};
 use ferroedit_ts_syntax::kind as k;
@@ -62,6 +63,8 @@ pub struct Printer<'a> {
     /// Set by the transforms.
     /// The helper functions written ahead of the statements.
     pub helpers: &'a [&'static str],
+    /// Those written at the start of a function body.
+    pub block_helpers: Option<&'a HashMap<NodeId, String>>,
     /// Whether the next list is of expressions, where names are substituted.
     expression_list: bool,
     pub substitutions: Option<&'a Substitutions>,
@@ -122,6 +125,7 @@ impl<'a> Printer<'a> {
             substitutions: None,
             expression_list: false,
             helpers: &[],
+            block_helpers: None,
             source_map: None,
             mappings_disabled: false,
         }
@@ -1844,7 +1848,14 @@ impl<'a> Printer<'a> {
                 offset += 1;
             }
         }
-        if offset == 0 && single {
+        let helper = self.block_helpers.and_then(|h| h.get(&body));
+        if let Some(helper) = helper {
+            for line in helper.split('\n').filter(|l| !l.is_empty()) {
+                self.writer.write_line(false);
+                self.writer.write(&units(line));
+            }
+        }
+        if offset == 0 && single && helper.is_none() {
             self.writer.decrease_indent();
             self.node_list(body, statements, lf::SINGLE_LINE_FUNCTION_BODY);
             self.writer.increase_indent();

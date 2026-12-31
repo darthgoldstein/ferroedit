@@ -16,6 +16,15 @@ use crate::node::emit as ef;
 #[path = "destructuring.rs"]
 mod destructuring;
 
+/// What the `async` code of a method reads and writes of `super`.
+#[derive(Default)]
+struct SuperAccess {
+    found: bool,
+    assigns: bool,
+    element: bool,
+    names: Vec<Vec<u16>>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Pass {
     ClassFields,
@@ -49,6 +58,13 @@ struct Down<'a> {
     this_alias: Option<(NodeId, bool)>,
     /// Inside a `static` block, where the replacement is not mapped.
     in_static_block: bool,
+    /// The names that read `arguments` of an `async` function, by what they are read as.
+    argument_aliases: HashMap<NodeId, NodeId>,
+    /// The `super` accesses of the method being visited, where `async` code in it has any.
+    super_access: Option<SuperAccess>,
+    /// `_super` and `_superIndex`, or what stands in where the file has those names.
+    super_object: String,
+    super_index: String,
     /// The expressions whose value nothing reads.
     unused: HashSet<NodeId>,
     /// Inside the declarations of an exported variable statement.
@@ -95,6 +111,12 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     if target < 3 {
         passes.push(Pass::Power);
     }
+    // Names that are free before anything is made.
+    let free = |base: &str| {
+        let taken = |name: &str| f.tree.atoms.find(&units(name)).is_some();
+        if !taken(base) { base.to_string() } else { (1..).map(|i| format!("{base}_{i}")).find(|n| !taken(n)).unwrap_or_default() }
+    };
+    let (super_object, super_index) = (free("_super"), free("_superIndex"));
     let mut ok = true;
     if target < 99 {
         ok &= !needs_more(f, options, f.tree.root);
@@ -109,7 +131,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
             || f.tree.elements(f.tree.root, F::Statements).first().is_some_and(|&s| {
                 f.tree.kind(s) == k::EXPRESSION_STATEMENT && f.tree.text(f.tree.child(s, F::Expression)) == units("use strict").as_slice()
             });
-        let mut t = Down { f, unused: HashSet::default(), exported_variables: false, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
+        let mut t = Down { f, argument_aliases: HashMap::default(), super_access: None, super_object: super_object.clone(), super_index: super_index.clone(), unused: HashSet::default(), exported_variables: false, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
         let root = t.f.tree.root;
         let new = visit_each_child(&mut t, root);
         t.f.tree.root = new;
@@ -207,7 +229,24 @@ impl Visitor for Down<'_> {
             }
             Pass::ObjectRest => self.object_rest(n),
             Pass::Spread => Visited::One(self.spread(n)),
-            Pass::Async => Visited::One(self.await_expression(n)),
+            Pass::Async => {
+                if let Some(&alias) = self.argument_aliases.get(&n) {
+                    return Visited::One(alias);
+                }
+                match kind {
+                    k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION | k::CALL_EXPRESSION if self.super_access.is_some() => {
+                        Visited::One(self.super_expression(n))
+                    }
+                    // A class's own methods have their own `super`.
+                    k::CLASS_DECLARATION | k::CLASS_EXPRESSION => {
+                        let outer = self.super_access.take();
+                        let new = visit_each_child(self, n);
+                        self.super_access = outer;
+                        Visited::One(new)
+                    }
+                    _ => Visited::One(self.await_expression(n)),
+                }
+            }
             Pass::Power => Visited::One(self.power(n)),
         }
     }
@@ -312,6 +351,35 @@ impl Down<'_> {
             self.has_this = true;
             self.this_alias = None;
         }
+        // An `async` function that reads `arguments` keeps them in a variable for its body.
+        let mut captured = None;
+        let mut container = None;
+        if self.pass == Pass::Async {
+            if asynchronous && self.child(n, F::AsteriskToken) == 0 {
+                let mut references = Vec::new();
+                self.argument_references(self.child(n, F::Body), &mut references);
+                references.retain(|r| !self.argument_aliases.contains_key(r));
+                if !references.is_empty() {
+                    // `createUniqueName`, which no two functions of the file share.
+                    let text = self.f.unique_name("arguments");
+                    let name = self.f.identifier(&text);
+                    for reference in references {
+                        self.argument_aliases.insert(reference, name);
+                    }
+                    captured = Some(name);
+                }
+            }
+            if matches!(kind, k::METHOD_DECLARATION | k::CONSTRUCTOR | k::GET_ACCESSOR | k::SET_ACCESSOR) {
+                let mut access = SuperAccess::default();
+                self.async_super(self.child(n, F::Body), asynchronous, &mut access);
+                if asynchronous && self.child(n, F::AsteriskToken) != 0 {
+                    access.found = false;
+                }
+                container = Some(std::mem::replace(&mut self.super_access, access.found.then_some(access)));
+            } else if kind != k::ARROW_FUNCTION {
+                container = Some(self.super_access.take());
+            }
+        }
         self.hoisted.push(Vec::new());
         let mut new = visit_each_child(self, n);
         let hoisted = self.hoisted.pop().unwrap_or_default();
@@ -334,7 +402,222 @@ impl Down<'_> {
         if self.pass == Pass::Async && asynchronous && self.child(n, F::AsteriskToken) == 0 {
             new = self.awaiter(new, n, this);
         }
+        let access = match container {
+            Some(outer) => std::mem::replace(&mut self.super_access, outer),
+            None => None,
+        };
+        // The statements that stand ahead of the body: `var arguments_1 = arguments;` and
+        // `const _super = …`.
+        let mut ahead = Vec::new();
+        if let Some(name) = captured {
+            let value = self.identifier("arguments");
+            let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, name), (F::Initializer, value)]);
+            let declarations = self.f.list(vec![declaration]);
+            let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+            let statement = self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]);
+            self.f.info(statement).starts_on_new_line = Some(true);
+            self.f.custom_prologue.insert(statement);
+            ahead.push(statement);
+        }
+        let access = access.filter(|_| kind != k::ARROW_FUNCTION);
+        if let Some(access) = &access {
+            if !access.names.is_empty() {
+                ahead.push(self.super_variable(access));
+            }
+        }
+        let element = access.filter(|a| a.element);
+        if !ahead.is_empty() || element.is_some() {
+            let body = self.child(new, F::Body);
+            let concise = self.kind(body) != k::BLOCK;
+            let body = if concise { self.f.return_block(body) } else { body };
+            let mut statements = self.elements(body, F::Statements);
+            let prologue = statements
+                .iter()
+                .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
+                .count();
+            statements.splice(prologue..prologue, ahead);
+            // A list of its own, which has no place in the source.
+            let slot = self.f.list(statements);
+            let block = self.f.update(body, &[(F::Statements, slot)]);
+            if let Some(access) = element {
+                let index = self.super_index.clone();
+                let text = if access.assigns {
+                    format!(
+                        "const {index} = (function (geti, seti) {{\n    const cache = Object.create(null);\n    return name => cache[name] || (cache[name] = {{ get value() {{ return geti(name); }}, set value(v) {{ seti(name, v); }} }});\n}})(name => super[name], (name, value) => super[name] = value);"
+                    )
+                } else {
+                    format!("const {index} = name => super[name];")
+                };
+                self.f.block_helpers.insert(block, text);
+            }
+            new = self.f.update(new, &[(F::Body, block)]);
+        }
         new
+    }
+
+    /// The reads of the surrounding function's `arguments` in `n`.
+    fn argument_references(&self, n: NodeId, out: &mut Vec<NodeId>) {
+        let kind = self.kind(n);
+        if kind == k::IDENTIFIER {
+            if self.f.tree.text(n) == units("arguments").as_slice() {
+                out.push(n);
+            }
+            return;
+        }
+        if u::is_function_like_kind(kind) && kind != k::ARROW_FUNCTION {
+            return;
+        }
+        // Names that only name.
+        let name = match kind {
+            k::PROPERTY_ACCESS_EXPRESSION | k::PROPERTY_ASSIGNMENT | k::PROPERTY_DECLARATION => self.child(n, F::Name),
+            _ => 0,
+        };
+        self.f.tree.for_each_child(n, &mut |c| {
+            if c != name {
+                self.argument_references(c, out);
+            }
+            false
+        });
+    }
+
+    fn is_super_access(&self, n: NodeId) -> bool {
+        matches!(self.kind(n), k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION) && self.kind(self.child(n, F::Expression)) == k::SUPER_KEYWORD
+    }
+
+    /// Whether `async` code below `n` reads or writes `super`, and how.
+    fn async_super(&self, n: NodeId, asynchronous: bool, access: &mut SuperAccess) {
+        let kind = self.kind(n);
+        if matches!(kind, k::CLASS_DECLARATION | k::CLASS_EXPRESSION) || u::is_function_like_kind(kind) && kind != k::ARROW_FUNCTION {
+            return;
+        }
+        let asynchronous = asynchronous || kind == k::ARROW_FUNCTION && self.has_modifier(n, k::ASYNC_KEYWORD);
+        if asynchronous {
+            if self.is_super_access(n) {
+                access.found = true;
+            }
+            let target = match kind {
+                k::BINARY_EXPRESSION => {
+                    let operator = self.kind(self.child(n, F::OperatorToken));
+                    if (k::EQUALS_TOKEN..=k::CARET_EQUALS_TOKEN).contains(&operator) { self.child(n, F::Left) } else { 0 }
+                }
+                k::PREFIX_UNARY_EXPRESSION | k::POSTFIX_UNARY_EXPRESSION
+                    if matches!(self.f.tree.node(n).aux as u16, k::PLUS_PLUS_TOKEN | k::MINUS_MINUS_TOKEN) =>
+                {
+                    self.child(n, F::Operand)
+                }
+                _ => 0,
+            };
+            if target != 0 && self.is_super_access(self.skip_parentheses(target)) {
+                access.assigns = true;
+            }
+        }
+        self.f.tree.for_each_child(n, &mut |c| {
+            self.async_super(c, asynchronous, access);
+            false
+        });
+    }
+
+    fn super_name(&mut self, text: &[u16]) {
+        if let Some(access) = &mut self.super_access {
+            if !access.names.iter().any(|n| n == text) {
+                access.names.push(text.to_vec());
+            }
+        }
+    }
+
+    /// `super.x` as `_super.x`, `super[x]` as `_superIndex(x)`, and calls of either with `this`.
+    fn super_expression(&mut self, n: NodeId) -> NodeId {
+        match self.kind(n) {
+            k::CALL_EXPRESSION => {
+                let callee = self.child(n, F::Expression);
+                if !self.is_super_access(callee) {
+                    return self.await_expression(n);
+                }
+                let callee = self.super_expression(callee);
+                let name = self.identifier("call");
+                let callee = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, callee), (F::Name, name)]);
+                let mut arguments = vec![self.f.token(k::THIS_KEYWORD)];
+                for argument in self.elements(n, F::Arguments) {
+                    arguments.push(self.one(argument));
+                }
+                self.call(callee, arguments)
+            }
+            _ if !self.is_super_access(n) => self.await_expression(n),
+            k::PROPERTY_ACCESS_EXPRESSION => {
+                let written = self.child(n, F::Name);
+                let text = self.f.tree.text(written).to_vec();
+                self.super_name(&text);
+                let object = self.super_object.clone();
+                let object = self.identifier(&object);
+                let access = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, written)]);
+                self.f.range_of(access, n);
+                access
+            }
+            _ => {
+                let mut assigns = false;
+                if let Some(access) = &mut self.super_access {
+                    access.element = true;
+                    assigns = access.assigns;
+                }
+                let argument = self.child(n, F::ArgumentExpression);
+                let argument = self.one(argument);
+                let index = self.super_index.clone();
+                let callee = self.identifier(&index);
+                let mut access = self.call(callee, vec![argument]);
+                if assigns {
+                    let name = self.identifier("value");
+                    access = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, access), (F::Name, name)]);
+                }
+                self.f.range_of(access, n);
+                access
+            }
+        }
+    }
+
+    /// `const _super = Object.create(null, { x: { get: () => super.x } });`
+    fn super_variable(&mut self, access: &SuperAccess) -> NodeId {
+        let mut properties = Vec::new();
+        for text in &access.names {
+            let read = |t: &mut Self| {
+                let object = t.f.token(k::SUPER_KEYWORD);
+                let name = t.f.identifier(text);
+                t.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, name)])
+            };
+            let parameters = self.f.list(Vec::new());
+            let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
+            let value = read(self);
+            let getter = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, value)]);
+            let get = self.identifier("get");
+            let mut accessors = vec![self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, get), (F::Initializer, getter)])];
+            if access.assigns {
+                let name = self.identifier("v");
+                let parameter = self.f.make(k::PARAMETER, &[(F::Name, name)]);
+                let parameters = self.f.list(vec![parameter]);
+                let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
+                let target = read(self);
+                let value = self.identifier("v");
+                let value = self.assign(target, value);
+                let setter = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, value)]);
+                let set = self.identifier("set");
+                accessors.push(self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, set), (F::Initializer, setter)]));
+            }
+            let accessors = self.f.list(accessors);
+            let accessors = self.f.make(k::OBJECT_LITERAL_EXPRESSION, &[(F::Properties, accessors)]);
+            let name = self.f.identifier(text);
+            properties.push(self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, name), (F::Initializer, accessors)]));
+        }
+        let properties = self.f.list(properties);
+        let properties = self.f.make(k::OBJECT_LITERAL_EXPRESSION, &[(F::Properties, properties)]);
+        self.f.tree.node_mut(properties).bits |= bits::MULTI_LINE;
+        let null = self.f.token(k::NULL_KEYWORD);
+        let create = self.method_call("Object", "create", vec![null, properties]);
+        let object = self.super_object.clone();
+        let name = self.identifier(&object);
+        let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, name), (F::Initializer, create)]);
+        let declarations = self.f.list(vec![declaration]);
+        let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+        self.f.tree.node_mut(list).flags |= flags::CONST;
+        self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)])
     }
 
     /// `__awaiter(this, void 0, void 0, function* () { ... })`
@@ -342,10 +625,6 @@ impl Down<'_> {
         let simple = self.f.tree.elements(original, F::Parameters).iter().all(|&p| {
             self.kind(self.child(p, F::Name)) == k::IDENTIFIER && self.child(p, F::Initializer) == 0
         });
-        if self.uses_arguments_or_super(original) {
-            self.unsupported = true;
-            return n;
-        }
         self.f.helper(AWAITER_PRIORITY, AWAITER);
         let arrow = self.kind(n) == k::ARROW_FUNCTION;
         let body = self.child(n, F::Body);
@@ -425,24 +704,6 @@ impl Down<'_> {
         }
         let range = self.f.tree.list(function, F::Parameters).map_or((-1, -1), |l| (l.pos, l.end));
         (self.f.list_at(parameters, range.0, range.1), names)
-    }
-
-    fn uses_arguments_or_super(&self, function: NodeId) -> bool {
-        let mut stack = vec![self.child(function, F::Body)];
-        while let Some(n) = stack.pop() {
-            let kind = self.kind(n);
-            if kind == k::SUPER_KEYWORD || kind == k::IDENTIFIER && self.f.tree.text(n) == units("arguments").as_slice() {
-                return true;
-            }
-            if u::is_function_like_kind(kind) && kind != k::ARROW_FUNCTION {
-                continue;
-            }
-            self.f.tree.for_each_child(n, &mut |c| {
-                stack.push(c);
-                false
-            });
-        }
-        false
     }
 
     fn await_expression(&mut self, n: NodeId) -> NodeId {

@@ -245,6 +245,18 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
   for (const [name, options] of [['es2018-commonjs', { target: 5, module: 1 }], ['es2022-amd', { target: 9, module: 2, sourceMap: true }], ['es2018-helpers', { target: 5, module: 1, importHelpers: true }]]) {
     cases.push(one(`object-rest-export-${name}`, 'declare const o: any;\nexport const { a, ...r } = o;\nexport let { b: { c, ...d }, "e f": g, ...h } = o.p;\n', options));
   }
+  // `arguments` and `super` in `async` code before ES2017.
+  for (const [name, source] of [
+    ['arguments', 'export async function f(a: any) { return arguments.length; }\nexport function g() { return async () => arguments[0]; }\nexport async function h(x = 1) { const k = () => [arguments, { arguments: 1 }.arguments]; async function m() { return arguments; } return k(); }\nexport const o = { async m() { return async () => { await arguments; }; } };\n'],
+    ['super', 'class B { m(..._: any[]) { return 1; } p: any; static s() { } }\nexport class C extends B {\n  async a() { super.m(); await super.m(1, 2); return super.p; }\n  async b() { const q = () => super.m; return q; }\n  c() { return async () => { super.m(); }; }\n  static async d() { super.s(); }\n  async e() { return 1; }\n}\n'],
+    ['element', 'class B { m() { return 1; } }\nexport class C extends B {\n  async a(k: "m") { super[k](); return super["m"]; }\n  async b() { super.m(); }\n}\n'],
+    ['assigned', 'class B { p: any; }\nexport class C extends B {\n  async a() { super.p = 1; super.p += 2; super.p++; }\n  async b(k: "p") { super[k] = 1; return super[k]; }\n}\n'],
+    ['taken', 'const _super = 1;\nclass B { m() { } }\nexport class C extends B { async a(k: "m") { super.m(); super[k](); } }\n'],
+  ]) {
+    for (const [suffix, options] of [['', { target: 3 }], ['-mapped', { target: 2, sourceMap: true }], ['-commonjs', { target: 3, module: 1 }], ['-es2015-defined', { target: 2, useDefineForClassFields: false }]]) {
+      cases.push(one(`async-${name}${suffix}`, source, options));
+    }
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

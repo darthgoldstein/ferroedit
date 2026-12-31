@@ -12,6 +12,7 @@ mod metadata;
 mod typescript;
 
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
+use ferroedit_ts_syntax::hash::HashMap;
 
 use crate::factory::Factory;
 use crate::node::{EmitNodes, Substitutions};
@@ -86,6 +87,8 @@ pub struct Transformed {
     pub substitutions: Substitutions,
     /// The helper functions the file calls, in the order they are written in.
     pub helpers: Vec<&'static str>,
+    /// The helpers that function bodies define ahead of their statements.
+    pub block_helpers: HashMap<NodeId, String>,
     /// Whether the file holds something that is not ported: its output is then not to be used.
     pub unsupported: bool,
 }
@@ -102,5 +105,5 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     factory.name_temporaries();
     factory.helpers.sort_by_key(|h| h.0);
     let helpers = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.1).collect() };
-    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, unsupported: !complete }
+    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, block_helpers: factory.block_helpers, unsupported: !complete }
 }

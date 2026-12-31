@@ -212,6 +212,20 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push(one(`class-fields-${name}${suffix}`, source, options));
     }
   }
+  // Static members before ES2022.
+  for (const [name, source] of [
+    ['expression', 'export const A = class { static s = 1; static t = [A]; };\n'],
+    ['named', 'export const A = class B { static s = 1; m() { return B; } };\nexport let c = class { static s = 2; };\n'],
+    ['positions', 'export const o = { k: class { static s = 1; }, "l m": class { static s = 1; } };\nexport let v; v = class { static s = 1; };\nexport default class {}\nfoo(class { static s = 1; });\nexport const p = (class { static s = 1; });\nexport function f() { return class { static s = 1; }; }\n'],
+    ['blocks', 'export class A {\n  static s = 1;\n  static {\n    const x = A.s; // trailing\n    A.s = x + 1;\n  }\n  // second\n  static { }\n  static t = 2;\n}\nexport const B = class { static { let y = 1; y ??= 2; } };\n'],
+    ['this', 'export class A {\n  static s = 1;\n  static t = this.s + 1;\n  static f = () => this.t;\n  static g = function () { return this; };\n  static { this.s = 3; }\n}\nexport const B = class { static s = 1; static t = this.s; };\n'],
+    ['decorated', 'declare function d(x: any): any;\n@d export class A { static s = 1; static t = 2; }\n@d class B { static { } }\nexport default @d class C { static s = 3; }\n'],
+    ['instance', 'export const A = class { p = 1; static s = 2; constructor() {} };\n'],
+  ]) {
+    for (const [suffix, options] of [['-es2016', { target: 3 }], ['-es2021', { target: 8, sourceMap: true }], ['-commonjs', { target: 8, module: 1 }], ['-define', { target: 8, useDefineForClassFields: true }], ['-es2022-assigned', { target: 9, useDefineForClassFields: false, sourceMap: true }]]) {
+      cases.push(one(`class-statics-${name}${suffix}`, source, { experimentalDecorators: true, ...options }));
+    }
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

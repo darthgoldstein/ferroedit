@@ -96,7 +96,7 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     typescript::transform(&mut factory, &mut substitutions, text, resolver, options);
     decorators::transform(&mut factory, &mut substitutions, resolver, options);
     jsx::transform(&mut factory, text, resolver, options);
-    let lowered = downlevel::transform(&mut factory, options);
+    let lowered = downlevel::transform(&mut factory, resolver, options);
     esm::transform(&mut factory, &mut substitutions, tree, options);
     let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered;
     factory.name_temporaries();

@@ -16,7 +16,7 @@ use crate::diagnostics::{Diagnostic, MessageChain};
 use crate::program::{combine_paths, directory_path, normalize_path, root_length, Program};
 use crate::options::{CompilerOptions, TARGET_ES2015};
 use super::{Checker, LiteralValue};
-use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
+use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf, type_flags as tf};
 
 fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -187,6 +187,9 @@ impl FileResolver<'_, '_> {
             return;
         }
         if c.node_flags(node) & node_flags::AMBIENT == 0 {
+            if c.program.options.emit_decorator_metadata && c.program.options.experimental_decorators {
+                self.mark_decorated(node);
+            }
             match kind {
                 k::IDENTIFIER => self.mark_identifier(node),
                 k::PROPERTY_ACCESS_EXPRESSION | k::QUALIFIED_NAME => self.mark_property(node),
@@ -205,6 +208,141 @@ impl FileResolver<'_, '_> {
         for child in children {
             self.mark_references(child);
         }
+    }
+
+    /// `markDecoratorAliasReferenced`
+    fn mark_decorated(&mut self, node: Node) {
+        let c = &mut *self.checker;
+        let kind = c.kind(node);
+        if !matches!(kind, k::CLASS_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR | k::METHOD_DECLARATION | k::PROPERTY_DECLARATION | k::PARAMETER)
+            || !c.elements(node, F::Modifiers).into_iter().any(|m| c.kind(m) == k::DECORATOR)
+        {
+            return;
+        }
+        let mut written = Vec::new();
+        let parameters = |c: &mut Checker<'_>, signature: Node, written: &mut Vec<Node>| {
+            for parameter in c.elements(signature, F::Parameters) {
+                let mut t = c.child(parameter, F::Type);
+                if t.is_some() && c.child(parameter, F::DotDotDotToken).is_some() {
+                    t = match c.kind(t) {
+                        k::ARRAY_TYPE => c.child(t, F::ElementType),
+                        k::TYPE_REFERENCE => match c.elements(t, F::TypeArguments)[..] {
+                            [only] => only,
+                            _ => Node::NONE,
+                        },
+                        _ => Node::NONE,
+                    };
+                }
+                written.push(t);
+            }
+        };
+        match kind {
+            k::CLASS_DECLARATION => {
+                let constructor = c.elements(node, F::Members).into_iter().find(|&m| c.kind(m) == k::CONSTRUCTOR && c.body(m).is_some());
+                if let Some(constructor) = constructor {
+                    parameters(c, constructor, &mut written);
+                }
+            }
+            k::GET_ACCESSOR | k::SET_ACCESSOR => {
+                let symbol = c.get_symbol_of_declaration(node);
+                let declarations = if symbol != 0 { c.symbol(symbol).declarations.clone() } else { Default::default() };
+                let annotation = |c: &mut Checker<'_>, accessor: Node| {
+                    if c.kind(accessor) == k::GET_ACCESSOR {
+                        c.child(accessor, F::Type)
+                    } else {
+                        c.elements(accessor, F::Parameters).first().map_or(Node::NONE, |&p| c.child(p, F::Type))
+                    }
+                };
+                let mut found = annotation(c, node);
+                if found.is_none() {
+                    let other = if kind == k::GET_ACCESSOR { k::SET_ACCESSOR } else { k::GET_ACCESSOR };
+                    if let Some(&other) = declarations.iter().find(|&&d| c.kind(d) == other) {
+                        found = annotation(c, other);
+                    }
+                }
+                written.push(found);
+            }
+            k::METHOD_DECLARATION => {
+                parameters(c, node, &mut written);
+                written.push(c.child(node, F::Type));
+            }
+            k::PROPERTY_DECLARATION => written.push(c.child(node, F::Type)),
+            _ => {
+                let signature = c.parent(node);
+                parameters(c, signature, &mut written);
+                written.push(c.child(signature, F::Type));
+            }
+        }
+        for t in written {
+            self.mark_type_name(t);
+        }
+    }
+
+    /// `markDecoratorMedataDataTypeNodeAsReferenced`
+    fn mark_type_name(&mut self, written: Node) {
+        let Some(mut name) = self.metadata_name(written) else { return };
+        let c = &mut *self.checker;
+        let qualified = c.kind(name) == k::QUALIFIED_NAME;
+        while c.kind(name) == k::QUALIFIED_NAME {
+            name = c.child(name, F::Left);
+        }
+        let meaning = if qualified { sf::NAMESPACE } else { sf::TYPE };
+        let text = c.text(name);
+        let symbol = c.resolve_name(name, text, meaning | sf::ALIAS, None, true, false);
+        if symbol == 0 || c.symbol(symbol).flags & sf::ALIAS == 0 {
+            return;
+        }
+        let target = c.resolve_alias(symbol);
+        if c.get_symbol_flags(symbol) & sf::VALUE != 0 && !self.is_const_enum_only(target) && self.checker.get_type_only_alias_declaration(symbol, !0).is_none() {
+            self.mark_alias_symbol(symbol);
+        }
+    }
+
+    /// `getEntityNameForDecoratorMetadata`
+    fn metadata_name(&mut self, written: Node) -> Option<Node> {
+        if written.is_none() {
+            return None;
+        }
+        let c = &mut *self.checker;
+        let types = match c.kind(written) {
+            k::INTERSECTION_TYPE | k::UNION_TYPE => c.elements(written, F::Types),
+            k::CONDITIONAL_TYPE => vec![c.child(written, F::TrueType), c.child(written, F::FalseType)],
+            k::PARENTHESIZED_TYPE | k::NAMED_TUPLE_MEMBER => {
+                let inner = c.child(written, F::Type);
+                return self.metadata_name(inner);
+            }
+            k::TYPE_REFERENCE => return Some(c.child(written, F::TypeName)),
+            _ => return None,
+        };
+        let strict = c.strict_null_checks();
+        let mut common: Option<Node> = None;
+        for mut t in types {
+            let c = &mut *self.checker;
+            while matches!(c.kind(t), k::PARENTHESIZED_TYPE | k::NAMED_TUPLE_MEMBER) {
+                t = c.child(t, F::Type);
+            }
+            if c.kind(t) == k::NEVER_KEYWORD {
+                continue;
+            }
+            let null = c.kind(t) == k::LITERAL_TYPE && {
+                let literal = c.child(t, F::Literal);
+                c.kind(literal) == k::NULL_KEYWORD
+            };
+            if !strict && (null || c.kind(t) == k::UNDEFINED_KEYWORD) {
+                continue;
+            }
+            let name = self.metadata_name(t)?;
+            let c = &mut *self.checker;
+            match common {
+                Some(first) => {
+                    if c.kind(first) != k::IDENTIFIER || c.kind(name) != k::IDENTIFIER || c.text(first) != c.text(name) {
+                        return None;
+                    }
+                }
+                None => common = Some(name),
+            }
+        }
+        common
     }
 
     /// The classic runtime uses the name its factory is reached by.
@@ -454,6 +592,71 @@ impl Resolver for FileResolver<'_, '_> {
         (constant, value.syntactically_string)
     }
 
+    fn type_serialization_kind(&mut self, type_name: u32, class: u32) -> u32 {
+        let (name, class) = (self.at(type_name), self.at(class));
+        let c = &mut *self.checker;
+        let mut type_only = false;
+        if c.kind(name) == k::QUALIFIED_NAME {
+            let mut first = name;
+            while c.kind(first) == k::QUALIFIED_NAME {
+                first = c.child(first, F::Left);
+            }
+            let root = c.resolve_entity_name(first, sf::VALUE, true, true, class);
+            type_only = root != 0 && {
+                let declarations = c.symbol(root).declarations.clone();
+                declarations.iter().all(|&d| c.is_type_only_import_or_export_declaration(d))
+            };
+        }
+        let value = c.resolve_entity_name(name, sf::VALUE, true, true, class);
+        let resolved_value = if value != 0 && c.symbol(value).flags & sf::ALIAS != 0 { c.resolve_alias(value) } else { value };
+        type_only |= value != 0 && c.get_type_only_alias_declaration(value, sf::VALUE).is_some();
+        let declared = c.resolve_entity_name(name, sf::TYPE, true, true, class);
+        let resolved_type = if declared != 0 && c.symbol(declared).flags & sf::ALIAS != 0 { c.resolve_alias(declared) } else { declared };
+        if value == 0 {
+            type_only |= declared != 0 && c.get_type_only_alias_declaration(declared, sf::TYPE).is_some();
+        }
+        if resolved_value != 0 && resolved_value == resolved_type {
+            let promise = c.get_global_symbol("Promise", sf::VALUE, false);
+            if promise != 0 && resolved_value == promise {
+                return 9;
+            }
+            let constructor = c.get_type_of_symbol(resolved_value);
+            if c.is_constructor_type(constructor) {
+                return if type_only { 10 } else { 1 };
+            }
+        }
+        let unknown = if type_only { 11 } else { 0 };
+        if resolved_type == 0 {
+            return unknown;
+        }
+        let t = c.get_declared_type_of_symbol(resolved_type);
+        if c.is_error_type(t) {
+            unknown
+        } else if c.flags(t) & tf::ANY_OR_UNKNOWN != 0 {
+            11
+        } else if c.is_type_assignable_to_kind(t, tf::VOID | tf::NULLABLE | tf::NEVER) {
+            2
+        } else if c.is_type_assignable_to_kind(t, tf::BOOLEAN_LIKE) {
+            6
+        } else if c.is_type_assignable_to_kind(t, tf::NUMBER_LIKE) {
+            3
+        } else if c.is_type_assignable_to_kind(t, tf::BIG_INT_LIKE) {
+            4
+        } else if c.is_type_assignable_to_kind(t, tf::STRING_LIKE) {
+            5
+        } else if c.is_tuple_type(t) {
+            7
+        } else if c.is_type_assignable_to_kind(t, tf::ES_SYMBOL_LIKE) {
+            8
+        } else if c.is_function_type(t) {
+            10
+        } else if c.is_array_type(t) {
+            7
+        } else {
+            11
+        }
+    }
+
     fn constant_value(&mut self, access: u32) -> Option<Constant> {
         let node = self.at(access);
         let resolved = self.checker.node_links(node).resolved_symbol;
@@ -629,7 +832,6 @@ fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
         && (matches!(module, 1..=3 | 5..=7 | 99..=102 | 199 | 200))
-        && !(options.experimental_decorators && options.emit_decorator_metadata)
         && !["declaration", "outFile", "out", "importHelpers", "composite", "rewriteRelativeImportExtensions"]
             .iter()
             .any(|name| options.text(name).is_some())
@@ -733,6 +935,8 @@ impl Checker<'_> {
             file_name: Vec::new(),
             common_js: source.bound.common_js_module_indicator != 0,
             experimental_decorators: options.experimental_decorators,
+            emit_decorator_metadata: options.emit_decorator_metadata,
+            strict_null_checks: self.strict_null_checks(),
             es_module_interop: options.es_module_interop(),
             use_define_for_class_fields: options.use_define_for_class_fields(),
         };

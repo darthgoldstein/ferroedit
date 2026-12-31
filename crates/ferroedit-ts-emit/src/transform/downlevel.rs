@@ -147,10 +147,21 @@ impl Visitor for Down<'_> {
             Pass::ClassFields => match kind {
                 k::CLASS_DECLARATION => self.class(n),
                 k::CLASS_EXPRESSION => {
+                    let mut class = n;
                     if self.has_fields(n) {
-                        self.unsupported = true;
+                        // Without `useDefineForClassFields`, a field that is only declared is
+                        // written as nothing.
+                        let members = self.f.tree.elements(n, F::Members).to_vec();
+                        let kept: Vec<NodeId> = members.iter().copied().filter(|&m| !self.is_field(m) || !self.only_declares(m)).collect();
+                        if kept.iter().any(|&m| self.is_field(m)) {
+                            self.unsupported = true;
+                        } else {
+                            let list = self.f.tree.list(n, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
+                            let slot = self.f.list_at(kept, list.0, list.1);
+                            class = self.f.update(n, &[(F::Members, slot)]);
+                        }
                     }
-                    Visited::One(visit_each_child(self, n))
+                    Visited::One(visit_each_child(self, class))
                 }
                 _ => Visited::One(visit_each_child(self, n)),
             },
@@ -765,6 +776,13 @@ impl Down<'_> {
 
     fn is_field(&self, member: NodeId) -> bool {
         self.kind(member) == k::PROPERTY_DECLARATION
+    }
+
+    fn only_declares(&self, field: NodeId) -> bool {
+        let name = self.f.tree.child(field, F::Name);
+        !self.options.use_define_for_class_fields
+            && self.f.tree.child(field, F::Initializer) == 0
+            && !matches!(self.f.tree.kind(name), k::COMPUTED_PROPERTY_NAME | k::PRIVATE_IDENTIFIER)
     }
 
     fn has_fields(&self, class: NodeId) -> bool {

@@ -237,7 +237,9 @@ impl CommonJs<'_> {
     }
 
     fn module_name(&mut self, declaration: NodeId) -> Vec<u16> {
-        if let Some(name) = self.module_names.get(&declaration) {
+        // A declaration that lost some of its names keeps the name it has as written.
+        let key = self.f.original(declaration);
+        if let Some(name) = self.module_names.get(&key) {
             return name.clone();
         }
         let specifier = self.specifier_of(declaration);
@@ -248,7 +250,7 @@ impl CommonJs<'_> {
             base.insert(0, '_');
         }
         let name = self.unique(&base);
-        self.module_names.insert(declaration, name.clone());
+        self.module_names.insert(key, name.clone());
         name
     }
 

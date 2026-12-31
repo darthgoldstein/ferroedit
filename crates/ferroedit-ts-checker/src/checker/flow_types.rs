@@ -1750,7 +1750,7 @@ impl<'p> Checker<'p> {
         (self.flags(reduced) & tf::NEVER != 0).then_some(true_type)
     }
 
-    fn is_function_type(&mut self, t: TypeId) -> bool {
+    pub(crate) fn is_function_type(&mut self, t: TypeId) -> bool {
         self.flags(t) & tf::OBJECT != 0 && !self.get_signatures_of_type(t, false).is_empty()
     }
 }

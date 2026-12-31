@@ -8,6 +8,7 @@ mod entities;
 mod esm;
 mod helpers;
 mod jsx;
+mod metadata;
 mod typescript;
 
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
@@ -29,6 +30,8 @@ pub trait Resolver {
     fn is_top_level_value_import_equals(&mut self, node: NodeId) -> bool;
     /// The value, and whether the initializer is a string by its syntax.
     fn enum_member_value(&mut self, member: NodeId) -> (Option<Constant>, bool);
+    /// `getTypeReferenceSerializationKind` of the name of a type, seen from a class.
+    fn type_serialization_kind(&mut self, type_name: NodeId, class: NodeId) -> u32;
     /// The value of an access to a `const` enum member.
     fn constant_value(&mut self, access: NodeId) -> Option<Constant>;
     /// The namespace or enum whose export a name refers to from within it, or 0.
@@ -64,6 +67,8 @@ pub struct Options {
     /// Whether the file is a CommonJS module by what it assigns.
     pub common_js: bool,
     pub experimental_decorators: bool,
+    pub emit_decorator_metadata: bool,
+    pub strict_null_checks: bool,
     pub es_module_interop: bool,
     pub use_define_for_class_fields: bool,
     pub always_strict: bool,

@@ -135,6 +135,55 @@ module.exports = () => {
   }
   cases.push(one('no-emit-on-error-options', 'export const a = 1;\n', { noEmitOnError: true, mapRoot: 'maps' }));
   cases.push(one('declaration-only', 'export const a = 1;\n', { emitDeclarationOnly: true }));
+  // `emitDecoratorMetadata`: the `design:` types of what is decorated.
+  const typed = `declare function d(...x: any[]): any;
+import { C, I, Alias } from "./types";
+import type { T } from "./types";
+import * as ns from "./types";
+class Local {}
+interface Face {}
+type Text = "a" | "b";
+enum Num { a }
+enum Str { a = "a" }
+declare class Box<X> {}
+declare namespace Deep { namespace Er { class K {} } interface Only {} }
+`;
+  const types = ['string', 'number', 'boolean', 'bigint', 'symbol', 'object', 'any', 'unknown', 'never', 'void', 'undefined', 'null', '() => void', 'new () => Local',
+    'string[]', '[number, string]', 'readonly number[]', 'Array<string>', 'ReadonlyArray<string>', 'Promise<number>', 'Function', 'Object', 'Date', 'RegExp', 'Symbol', 'BigInt', 'String',
+    'Local', 'Face', 'Text', 'Num', 'Str', 'Box<string>', 'Deep.Er.K', 'Deep.Only', 'Missing', 'Missing.Deeper.Still', 'C', 'I', 'Alias', 'T', 'ns.C', 'ns.I', 'ns.Nope',
+    '"x"', '1', '-1', '1n', 'true', '`a${string}`', 'string | null', 'string | undefined', 'string | number', 'C | null', 'C | Local', 'Local | Local', 'string & { a: 1 }', 'never | C', 'unknown | C', 'any | C',
+    'C extends I ? string : number', 'C extends I ? string : "s"', 'typeof Local', 'keyof C', 'C["p"]', '{ a: 1 }', '{ [K in Text]: K }', 'this', 'import("./types").C', 'asserts this', 'this is C'];
+  const members = types.map((t, i) => (t.startsWith('asserts') || t.startsWith('this is') ? `  @d m${i}(): ${t} {}\n` : `  @d p${i}: ${t};\n`)).join('');
+  const typesFile = ['file:///types.ts', 'export class C { p = 1 }\nexport interface I { a: string }\nexport type Alias = C;\nexport interface T {}\n'];
+  const metadata = {
+    'types': `${typed}export class A {\n${members}}\n`,
+    'methods': `${typed}@d export class A<X> {
+  constructor(a: C, b: string, ...c: number[]) {}
+  @d m(this: A<X>, a: X, b?: I, ...rest: C[]): Promise<void> { return null!; }
+  @d async n(a, b = 1) {}
+  @d *g(...rest: Array<Local>) {}
+  @d get x(): C { return null!; }
+  set x(v: Local) {}
+  get y() { return 1; }
+  @d set y(v: ns.C) {}
+  @d static get z(): Deep.Er.K { return null!; }
+  o(@d p: C, q: I) {}
+  @d [Symbol.iterator](...a) {}
+}\n`,
+    'parameters-only': `${typed}export default class A { constructor(@d a: C, @d() private b?: Alias, c?) {} }\n`,
+    'undecorated-constructor': `${typed}@d class A { p: C; }\n@d class B extends A { m(a: I) {} }\n`,
+  };
+  for (const [name, source] of Object.entries(metadata)) {
+    for (const [suffix, options] of [['', {}], ['-loose', { strict: false }], ['-strict', { strict: true }], ['-commonjs', { module: 1 }], ['-old', { target: 2, module: 1 }], ['-isolated', { isolatedModules: true }]]) {
+      cases.push({ name: `metadata-${name}${suffix}`, files: [['file:///main.ts', source], typesFile], options: { experimentalDecorators: true, emitDecoratorMetadata: true, ...options } });
+    }
+  }
+  // The export of a decorated class is mapped to its name.
+  for (const [name, source] of [['method', '@d export class A { @d m() {} }\n'], ['constructor', '@d export class A<X> { constructor() {} }\n'], ['default', '@d export default class A {}\n']]) {
+    for (const [suffix, options] of [['', {}], ['-commonjs', { module: 1 }], ['-system-like', { module: 2 }]]) {
+      cases.push(one(`decorated-export-${name}${suffix}`, `declare function d(...x: any[]): any;\n${source}`, { experimentalDecorators: true, sourceMap: true, ...options }));
+    }
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

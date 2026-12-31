@@ -1,6 +1,7 @@
 //! `transformLegacyDecorators`: `experimentalDecorators` written as calls of `__decorate`.
 
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId};
+use ferroedit_ts_syntax::hash::HashSet;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
@@ -8,30 +9,34 @@ use super::{Options, Resolver};
 use crate::factory::{visit_each_child, Factory, Visited, Visitor};
 use crate::node::{emit as ef, Substitutions, SYNTHESIZED};
 
-struct Decorators<'a> {
-    f: &'a mut Factory,
+pub(super) struct Decorators<'a> {
+    pub(super) f: &'a mut Factory,
+    pub(super) options: &'a Options,
+    /// The references to the temporaries the metadata is written with.
+    pub(super) temporary_names: HashSet<NodeId>,
     substitutions: &'a mut Substitutions,
-    resolver: &'a mut dyn Resolver,
+    pub(super) resolver: &'a mut dyn Resolver,
     /// The variables to declare at the top of each function or file being visited.
     hoisted: Vec<Vec<NodeId>>,
     temporaries: u32,
 }
 
-fn units(s: &str) -> Vec<u16> {
+pub(super) fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-pub fn transform(f: &mut Factory, substitutions: &mut Substitutions, resolver: &mut dyn Resolver, options: &Options) {
+pub fn transform<'a>(f: &'a mut Factory, substitutions: &'a mut Substitutions, resolver: &'a mut dyn Resolver, options: &'a Options) {
     if !options.experimental_decorators || f.tree.is_declaration_file {
         return;
     }
-    let mut t = Decorators { f, substitutions, resolver, hoisted: vec![Vec::new()], temporaries: 0 };
+    let mut t = Decorators { f, substitutions, resolver, options, temporary_names: HashSet::default(), hoisted: vec![Vec::new()], temporaries: 0 };
     let root = t.f.tree.root;
     let new = visit_each_child(&mut t, root);
     t.f.tree.root = new;
     let hoisted = t.hoisted.pop().unwrap_or_default();
     if !hoisted.is_empty() {
         let statement = t.declarations(hoisted);
+        t.f.custom_prologue.insert(statement);
         let mut statements = t.elements(new, F::Statements);
         let prologue = statements
             .iter()
@@ -91,14 +96,31 @@ impl Decorators<'_> {
         self.f.tree.elements(n, field).to_vec()
     }
 
-    fn has_modifier(&self, n: NodeId, kind: u16) -> bool {
+    pub(super) fn has_modifier(&self, n: NodeId, kind: u16) -> bool {
         self.f.tree.elements(n, F::Modifiers).iter().any(|&m| self.kind(m) == kind)
     }
 
     /// `moveRangePastModifiers`
     fn past_modifiers(&self, n: NodeId) -> (u32, u32) {
-        let last = self.f.tree.elements(n, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
-        (last.filter(|&e| e != SYNTHESIZED).unwrap_or(self.f.tree.node(n).pos), self.f.tree.node(n).end)
+        let tree = &self.f.tree;
+        let (pos, end) = (tree.node(n).pos, tree.node(n).end);
+        let kind = self.kind(n);
+        if matches!(kind, k::PROPERTY_DECLARATION | k::METHOD_DECLARATION) {
+            return (tree.node(self.child(n, F::Name)).pos, end);
+        }
+        let mut modifiers = tree.elements(n, F::Modifiers).to_vec();
+        // Metadata is added to the decorators, with no place in the source. After it only what
+        // followed a decorator counts.
+        let typed = self.options.emit_decorator_metadata
+            && (matches!(kind, k::GET_ACCESSOR | k::SET_ACCESSOR)
+                || matches!(kind, k::CLASS_DECLARATION | k::CLASS_EXPRESSION) && self.constructor_with_body(n) != 0 && self.class_is_decorated(n));
+        if typed {
+            let leading = modifiers.iter().take_while(|&&m| matches!(self.kind(m), k::EXPORT_KEYWORD | k::DEFAULT_KEYWORD)).count();
+            modifiers.drain(..leading);
+            modifiers.retain(|&m| self.kind(m) != k::DECORATOR);
+        }
+        let last = modifiers.last().map(|&m| tree.node(m).end);
+        (last.filter(|&e| e != SYNTHESIZED).unwrap_or(pos), end)
     }
 
     fn decorators(&self, n: NodeId) -> Vec<NodeId> {
@@ -128,6 +150,13 @@ impl Decorators<'_> {
             }
             i += 1;
         }
+    }
+
+    /// A temporary declared at the top of the function or file being visited.
+    pub(super) fn hoisted_temporary(&mut self) -> Vec<u16> {
+        let name = self.temporary();
+        self.hoist(&name);
+        name
     }
 
     fn temporary(&mut self) -> Vec<u16> {
@@ -160,7 +189,7 @@ impl Decorators<'_> {
     }
 
     /// The expressions of `__decorate` for the decorators of a declaration and of its parameters.
-    fn expressions(&mut self, decorators: &[NodeId], parameters: &[NodeId]) -> Vec<NodeId> {
+    fn expressions(&mut self, decorators: &[NodeId], parameters: &[NodeId], metadata: Vec<NodeId>) -> Vec<NodeId> {
         let mut out = Vec::new();
         for &decorator in decorators {
             let expression = self.child(decorator, F::Expression);
@@ -192,6 +221,7 @@ impl Decorators<'_> {
             }
             index += 1;
         }
+        out.extend(metadata);
         out
     }
 
@@ -247,7 +277,8 @@ impl Decorators<'_> {
                 if decorators.is_empty() && parameters.iter().all(|&p| self.decorators(p).is_empty()) {
                     continue;
                 }
-                let expressions = self.expressions(&decorators, &parameters);
+                let metadata = self.metadata(member, class);
+                let expressions = self.expressions(&decorators, &parameters, metadata);
                 let class = self.f.identifier(class_name);
                 let prefix = if statics {
                     class
@@ -369,9 +400,8 @@ impl Decorators<'_> {
             .into_iter()
             .filter(|&m| !matches!(self.kind(m), k::EXPORT_KEYWORD | k::DEFAULT_KEYWORD | k::DECORATOR))
             .collect();
-        let end_of_modifiers = self.elements(n, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
         let range = (self.f.tree.node(n).pos, self.f.tree.node(n).end);
-        let location = (end_of_modifiers.filter(|&e| e != SYNTHESIZED).unwrap_or(range.0), range.1);
+        let location = self.past_modifiers(n);
         let heritage = self.f.tree.slot(visited, F::HeritageClauses);
         let members = self.f.tree.slot(visited, F::Members);
         let modifiers = if modifiers.is_empty() { 0 } else { self.f.list(modifiers) };
@@ -411,7 +441,8 @@ impl Decorators<'_> {
         // `C = __decorate([...], C);`
         let decorators = self.decorators(n);
         let parameters = if constructor != 0 { self.elements(constructor, F::Parameters) } else { Vec::new() };
-        let expressions = self.expressions(&decorators, &parameters);
+        let metadata = self.metadata(n, n);
+        let expressions = self.expressions(&decorators, &parameters, metadata);
         if !expressions.is_empty() {
             let target = self.f.identifier(&class_name);
             if written != 0 {
@@ -441,9 +472,13 @@ impl Decorators<'_> {
         }
         if export {
             let exported = self.f.identifier(&class_name);
-            if default && written != 0 {
+            // The module transform maps what it writes for the export to the class's name.
+            if written != 0 {
                 self.f.range_of(exported, written);
                 self.f.add_emit_flags(exported, ef::NO_COMMENTS);
+                if !default {
+                    self.f.add_emit_flags(exported, ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
+                }
             }
             let statement = if default {
                 self.f.make(k::EXPORT_ASSIGNMENT, &[(F::Expression, exported)])

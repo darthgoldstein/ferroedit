@@ -2,7 +2,7 @@
 //! file's JavaScript.
 
 use ferroedit_ts_emit::source_map::Generator;
-use ferroedit_ts_emit::transform::{declarations, transform, Constant, DeclarationOptions, Options, Resolver, Transformed};
+use ferroedit_ts_emit::transform::{Reported, declarations, transform, Constant, DeclarationOptions, Options, Resolver, Transformed};
 use ferroedit_ts_emit::{print_bundle, BundleFile, Printer, PrinterOptions};
 use ferroedit_ts_syntax::ast::flags as node_flags;
 use ferroedit_ts_syntax::hash::HashSet;
@@ -13,7 +13,7 @@ use ferroedit_ts_syntax::schema::F;
 use super::data::Node;
 use super::declaration_emit::DeclarationFile;
 use super::option_diagnostics::{emitted_files, source_directory};
-use crate::diagnostics::{Diagnostic, MessageChain};
+use crate::diagnostics::{sort_and_deduplicate, Diagnostic, MessageChain};
 use crate::program::{combine_paths, directory_path, normalize_path, root_length, Program};
 use crate::options::{CompilerOptions, TARGET_ES5};
 use super::{Checker, LiteralValue};
@@ -422,7 +422,14 @@ impl FileResolver<'_, '_> {
         let parent = c.parent(node);
         let value = u::is_expression_node(c.tree(node), node.id)
             || c.kind(parent) == k::SHORTHAND_PROPERTY_ASSIGNMENT && c.name(parent) == node;
-        if !value || c.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION && c.expression(parent) == node {
+        // What a property is read from is marked with the property, the name after the dot is
+        // no reference, and neither is the name of an intrinsic element.
+        if !value || c.kind(parent) == k::PROPERTY_ACCESS_EXPRESSION {
+            return;
+        }
+        if matches!(c.kind(parent), k::JSX_OPENING_ELEMENT | k::JSX_CLOSING_ELEMENT | k::JSX_SELF_CLOSING_ELEMENT)
+            && c.is_jsx_intrinsic_tag(node)
+        {
             return;
         }
         let symbol = c.get_resolved_symbol(node);
@@ -1034,6 +1041,9 @@ fn module_format(module: u32, name: &str) -> u32 {
     }
 }
 
+/// The declaration files written, whether something stood in the way, and what it was.
+type Declarations = (Vec<(String, Vec<u16>)>, bool, Vec<Diagnostic>);
+
 impl Checker<'_> {
     /// `getEmitOutput`: `only_dts` writes the declarations alone, and `force` writes them
     /// whatever stands in the way (`forceDtsEmit`).
@@ -1052,6 +1062,11 @@ impl Checker<'_> {
             parsed.sort_by_key(|d| (d.start, d.length, d.code()));
             diagnostics.extend(parsed);
             diagnostics.extend(self.semantic_diagnostics(file));
+            if diagnostics.is_empty() && emits_declarations(options) {
+                diagnostics = self.declaration_diagnostics(file);
+                let names: Vec<&str> = program.files.iter().map(|f| f.file_name.as_str()).collect();
+                diagnostics = sort_and_deduplicate(diagnostics, &names);
+            }
             if !diagnostics.is_empty() {
                 return EmitOutput { diagnostics, ..EmitOutput::nothing(true) };
             }
@@ -1073,7 +1088,9 @@ impl Checker<'_> {
             }
             let mut written = if declarations_only { EmitOutput::nothing(false) } else { self.emit_bundle(out_file) };
             if declarations {
-                let (files, blocked) = self.emit_bundled_declarations(out_file, force);
+                let (files, blocked, diagnostics) = self.emit_bundled_declarations(out_file, force);
+                let names: Vec<&str> = program.files.iter().map(|f| f.file_name.as_str()).collect();
+                written.diagnostics = sort_and_deduplicate(diagnostics, &names);
                 written.files.extend(files);
                 written.skipped |= blocked || no_emit;
                 written.byte_order_mark = options.text("emitBOM") == Some("true");
@@ -1089,6 +1106,7 @@ impl Checker<'_> {
         }
         let mut files = Vec::new();
         let mut skipped = no_emit;
+        let mut diagnostics = Vec::new();
         if !declarations_only {
             let inline = options.text("inlineSourceMap").is_some();
             // A `.json` file written on its own has no source map.
@@ -1109,23 +1127,25 @@ impl Checker<'_> {
             files.push((output, text));
         }
         if declarations && !name.to_ascii_lowercase().ends_with(".json") {
-            let (written, blocked) = self.emit_declarations(file, force);
+            let (written, blocked, said) = self.emit_declarations(file, force);
             files.extend(written);
             skipped |= blocked;
+            let names: Vec<&str> = program.files.iter().map(|f| f.file_name.as_str()).collect();
+            diagnostics = sort_and_deduplicate(said, &names);
         }
-        EmitOutput { files, byte_order_mark: options.text("emitBOM") == Some("true"), ..EmitOutput::nothing(skipped) }
+        EmitOutput { files, diagnostics, byte_order_mark: options.text("emitBOM") == Some("true"), ..EmitOutput::nothing(skipped) }
     }
 
     /// The declarations of the whole program as one file (`outFile`).
     /// Returns what is written, and whether something stood in the way of it.
-    fn emit_bundled_declarations(&mut self, out_file: &str, force: bool) -> (Vec<(String, Vec<u16>)>, bool) {
+    fn emit_bundled_declarations(&mut self, out_file: &str, force: bool) -> Declarations {
         let program = self.program;
         let options = &program.options;
         let lower = out_file.to_ascii_lowercase();
         let extension = [".js", ".mjs", ".cjs", ".ts", ".jsx"].iter().find(|e| lower.ends_with(*e)).map_or(0, |e| e.len());
         let output = format!("{}.d.ts", &out_file[..out_file.len() - extension]);
         if blocked(program, &output) {
-            return (Vec::new(), true);
+            return (Vec::new(), true, Vec::new());
         }
         // Without modules that one file can hold, only scripts are written beside JavaScript.
         let modules = options.text("emitDeclarationOnly").is_some() || matches!(options.emit_module_kind(), 2 | 4);
@@ -1139,21 +1159,23 @@ impl Checker<'_> {
             })
             .collect();
         if files.is_empty() {
-            return (Vec::new(), false);
+            return (Vec::new(), false, Vec::new());
         }
         let mut incomplete = false;
+        let mut said = Vec::new();
         let mut outputs = Vec::new();
         for &file in &files {
             let source = &program.files[file];
             // Those of JavaScript files are not ported.
             if declaration_name(program, &source.file_name).is_none() {
-                return (Vec::new(), true);
+                return (Vec::new(), true, said);
             }
             let module = source.tree.external_module_indicator != 0;
             let settings = DeclarationOptions {
                 strip_internal: options.text("stripInternal").is_some(),
                 strict_null_checks: self.strict_null_checks(),
                 isolated: options.text("isolatedDeclarations").is_some(),
+                javascript: false,
                 bundled: true,
                 module_name: module_name_of(program, file).filter(|_| module),
             };
@@ -1162,10 +1184,14 @@ impl Checker<'_> {
                 declarations(&source.tree, &source.text, &mut resolver, &settings)
             };
             incomplete |= !out.complete;
-            if out.unsupported || !out.complete && !force {
-                return (Vec::new(), true);
+            if out.unsupported {
+                return (Vec::new(), true, said);
             }
+            said.extend(self.reported(file, &out.diagnostics));
             outputs.push(out);
+        }
+        if incomplete && !force {
+            return (Vec::new(), true, said);
         }
         let (substitutions, block_helpers) = (Default::default(), Default::default());
         let parts: Vec<BundleFile> = files
@@ -1202,31 +1228,33 @@ impl Checker<'_> {
             }
         }
         written.push((output, text));
-        (written, incomplete)
+        (written, incomplete, said)
     }
 
     /// The declaration file and its source map, and whether something stood in the way.
-    fn emit_declarations(&mut self, file: usize, force: bool) -> (Vec<(String, Vec<u16>)>, bool) {
+    fn emit_declarations(&mut self, file: usize, force: bool) -> Declarations {
         self.check_source_file(file as u32);
         let program = self.program;
         let source = &program.files[file];
         let options = &program.options;
         let name = &source.file_name;
         // Those of JavaScript files are not ported.
-        let Some(output) = declaration_name(program, name) else { return (Vec::new(), true) };
+        let Some(output) = declaration_name(program, name) else { return (Vec::new(), true, Vec::new()) };
         if source.tree.is_declaration_file {
-            return (Vec::new(), false);
+            return (Vec::new(), false, Vec::new());
         }
         if blocked(program, &output) {
-            return (Vec::new(), true);
+            return (Vec::new(), true, Vec::new());
         }
         let out = {
-            let settings = DeclarationOptions { strip_internal: options.text("stripInternal").is_some(), strict_null_checks: self.strict_null_checks(), isolated: options.text("isolatedDeclarations").is_some(), bundled: false, module_name: None };
+            let settings = DeclarationOptions { strip_internal: options.text("stripInternal").is_some(), strict_null_checks: self.strict_null_checks(), isolated: options.text("isolatedDeclarations").is_some(),
+                javascript: false, bundled: false, module_name: None };
             let mut resolver = DeclarationFile::new(self, file as u32);
             declarations(&source.tree, &source.text, &mut resolver, &settings)
         };
+        let said = self.reported(file, &out.diagnostics);
         if out.unsupported || !out.complete && !force {
-            return (Vec::new(), true);
+            return (Vec::new(), true, said);
         }
         let inline = options.text("inlineSourceMap").is_some();
         let mapped = inline || options.text("declarationMap").is_some();
@@ -1252,7 +1280,55 @@ impl Checker<'_> {
             }
         }
         files.push((output, text));
-        (files, !out.complete)
+        (files, !out.complete, said)
+    }
+
+    /// What the declaration file of a TypeScript file cannot say (`getDeclarationDiagnostics`),
+    /// in the order met.
+    pub fn declaration_diagnostics(&mut self, file: usize) -> Vec<Diagnostic> {
+        let program = self.program;
+        let source = &program.files[file];
+        let options = &program.options;
+        // Those of JavaScript files are not ported.
+        if source.tree.is_declaration_file || declaration_name(program, &source.file_name).is_none() {
+            return Vec::new();
+        }
+        self.check_source_file(file as u32);
+        let settings = DeclarationOptions {
+            strip_internal: options.text("stripInternal").is_some(),
+            strict_null_checks: self.strict_null_checks(),
+            isolated: options.text("isolatedDeclarations").is_some(),
+                javascript: false,
+            bundled: false,
+            module_name: None,
+        };
+        let out = {
+            let mut resolver = DeclarationFile::new(self, file as u32);
+            declarations(&source.tree, &source.text, &mut resolver, &settings)
+        };
+        self.reported(file, &out.diagnostics)
+    }
+
+    /// `getSemanticDiagnostics` of the language service: those of the declaration file follow,
+    /// where one is asked for.
+    pub fn service_diagnostics(&mut self, file: usize) -> Vec<Diagnostic> {
+        let mut list = self.semantic_diagnostics(file);
+        if emits_declarations(&self.program.options) {
+            list.extend(self.declaration_diagnostics(file));
+        }
+        list
+    }
+
+    fn reported(&mut self, file: usize, reported: &[Reported]) -> Vec<Diagnostic> {
+        reported
+            .iter()
+            .map(|r| {
+                let args: Vec<&[u16]> = r.args.iter().map(Vec::as_slice).collect();
+                let mut made = self.diagnostic_for_node(Node { file: file as u32, id: r.node }, r.message, &args);
+                made.related = self.reported(file, &r.related);
+                made
+            })
+            .collect()
     }
 
     /// The text of the JavaScript that the file is written as.

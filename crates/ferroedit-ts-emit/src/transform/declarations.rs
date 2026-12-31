@@ -9,14 +9,58 @@ use ferroedit_ts_syntax::utilities::{self as u, modifier as mf};
 
 use crate::factory::{visit_each_child, Factory, NameKind, Visited, Visitor};
 use crate::node::emit as ef;
+use ferroedit_ts_syntax::diagnostic::Message;
+use ferroedit_ts_syntax::diagnostics as d;
 
 /// What makes a name usable where the declaration file writes it.
 #[derive(Clone, Debug, Default)]
 pub struct Visibility {
     /// The statements that must be written for it, though they are not exported.
     pub aliases: Vec<NodeId>,
-    /// The name cannot be used there: the file is then not written.
-    pub failed: bool,
+    /// Why a name cannot be written there, in the order met.
+    pub problems: Vec<Problem>,
+}
+
+/// What a declaration file cannot say.
+#[derive(Clone, Debug)]
+pub enum Problem {
+    /// A name that cannot be used where it would be written (`isSymbolAccessible`).
+    Inaccessible {
+        /// It is in another module, which the file has no way to name.
+        cannot_be_named: bool,
+        name: Vec<u16>,
+        module: Option<Vec<u16>>,
+        /// Where to report it, if not at the declaration being written.
+        node: Option<NodeId>,
+    },
+    /// A class written out as a type cannot keep a member to itself.
+    PrivateProperty(Vec<u16>),
+    This,
+    UniqueSymbol,
+    /// A module only reachable through `node_modules`.
+    UnsafeImport(Vec<u16>),
+    Truncation,
+}
+
+/// A diagnostic of the declaration file, at a node of the parsed tree.
+#[derive(Clone, Debug)]
+pub struct Reported {
+    pub node: NodeId,
+    pub message: Message,
+    pub args: Vec<Vec<u16>>,
+    pub related: Vec<Reported>,
+}
+
+/// Which declaration is being written, for what is said about a name it cannot use.
+#[derive(Clone, Copy)]
+enum Context {
+    None,
+    /// `createGetSymbolAccessibilityDiagnosticForNode`
+    Node(NodeId),
+    /// `createGetSymbolAccessibilityDiagnosticForNodeName`
+    Name(NodeId),
+    ClassBase { clause: NodeId, name: NodeId },
+    DefaultExport(NodeId),
 }
 
 /// A type as the checker writes it, and what using it asks of the file.
@@ -61,6 +105,14 @@ pub trait DeclarationResolver {
     /// Whether a module declaration adds to a module declared elsewhere.
     fn is_augmentation(&mut self, declaration: NodeId) -> bool;
     fn can_reuse_type(&mut self, written: NodeId, enclosing: NodeId) -> bool;
+    /// Whether the variable is declared once, as far as other variable declarations go.
+    fn is_only_variable_declaration(&mut self, node: NodeId) -> bool;
+    /// The `get` and `set` accessors of the property the accessor declares.
+    fn accessors(&mut self, accessor: NodeId) -> (NodeId, NodeId);
+    /// Whether the expression is `Symbol.name` of the global `Symbol`.
+    fn is_global_symbol_reference(&mut self, expression: NodeId) -> bool;
+    /// Whether an enum member's value was read from a variable.
+    fn has_external_references(&mut self, member: NodeId) -> bool;
     /// The names assigned to a function, each with the assignment that declares it.
     fn container_function_properties(&mut self, node: NodeId) -> Vec<(Vec<u16>, NodeId)>;
 }
@@ -70,11 +122,15 @@ pub struct DeclarationOptions {
     pub strict_null_checks: bool,
     /// `isolatedDeclarations`: a type that the syntax alone does not give is an error.
     pub isolated: bool,
+    /// Whether the file is a JavaScript one, which that says nothing of.
+    pub javascript: bool,
     /// Whether the program's declarations are written as one file (`outFile`).
     pub bundled: bool,
     /// The name of this file's module in that file, where the file is a module.
     pub module_name: Option<Vec<u16>>,
 }
+
+mod isolated;
 
 struct Declarations<'a> {
     f: &'a mut Factory,
@@ -91,6 +147,13 @@ struct Declarations<'a> {
     late_replacements: HashMap<NodeId, Option<Vec<NodeId>>>,
     failed: bool,
     unsupported: bool,
+    context: Context,
+    /// `errorNameNode` and `errorFallbackNode`
+    name_node: NodeId,
+    fallback_node: NodeId,
+    /// `suppressNewDiagnosticContexts`
+    quiet: bool,
+    diagnostics: Vec<Reported>,
     /// The names of the file's identifiers, for the names made to differ from them.
     made: HashSet<NodeId>,
 }
@@ -183,7 +246,9 @@ impl Declarations<'_> {
     }
 
     fn allow(&mut self, visibility: Visibility) {
-        self.failed |= visibility.failed;
+        for problem in visibility.problems {
+            self.report(problem);
+        }
         for alias in visibility.aliases {
             if !self.late_marked.contains(&alias) {
                 self.late_marked.push(alias);
@@ -386,8 +451,12 @@ impl Declarations<'_> {
         if !self.prints_with_initializer(node) {
             return 0;
         }
-        if self.options.isolated && !self.primitive_literal(self.child(node, F::Initializer)) {
-            self.failed = true;
+        let mut unwrapped = self.child(node, F::Initializer);
+        while self.kind(unwrapped) == k::PARENTHESIZED_EXPRESSION {
+            unwrapped = self.child(unwrapped, F::Expression);
+        }
+        if !self.primitive_literal(unwrapped) {
+            self.fallback(node);
         }
         match self.resolver.literal_const_value(node, self.enclosing) {
             Literal::String(text) => self.f.string(&text),
@@ -424,6 +493,24 @@ impl Declarations<'_> {
                 return self.visit_one(written);
             }
         }
+        let name = self.child(node, F::Name);
+        let outer_name = std::mem::replace(&mut self.name_node, name);
+        let outer = self.context;
+        if !self.quiet && can_produce_diagnostics(kind) {
+            self.context = Context::Node(node);
+        }
+        let made = self.inferred_type(node, kind);
+        self.name_node = outer_name;
+        if !self.quiet {
+            self.context = outer;
+        }
+        made
+    }
+
+    fn inferred_type(&mut self, node: NodeId, kind: u16) -> NodeId {
+        if self.options.isolated {
+            self.isolated_type(node);
+        }
         // What the initializer, or the one expression returned, writes out is kept as written.
         let source = match kind {
             k::EXPORT_ASSIGNMENT => self.child(node, F::Expression),
@@ -444,9 +531,6 @@ impl Declarations<'_> {
             }
             _ => 0,
         };
-        if self.options.isolated && kind != k::ARROW_FUNCTION && kind != k::FUNCTION_EXPRESSION {
-            self.failed |= source == 0 || !self.inferrable(source, false);
-        }
         if source != 0 {
             if let Some(made) = self.from_expression(source) {
                 return made;
@@ -483,62 +567,6 @@ impl Declarations<'_> {
                     || operator == u32::from(k::PLUS_TOKEN) && operand == k::NUMERIC_LITERAL
             }
             _ => false,
-        }
-    }
-
-    /// Whether `typeFromExpression` can write the type from the expression alone. What is in a
-    /// function is looked at where its own types are written.
-    fn inferrable(&mut self, mut expression: NodeId, constant: bool) -> bool {
-        while self.kind(expression) == k::PARENTHESIZED_EXPRESSION {
-            expression = self.child(expression, F::Expression);
-        }
-        match self.kind(expression) {
-            k::NULL_KEYWORD | k::ARROW_FUNCTION | k::FUNCTION_EXPRESSION => true,
-            k::IDENTIFIER => self.resolver.is_undefined(expression),
-            k::AS_EXPRESSION | k::TYPE_ASSERTION_EXPRESSION => {
-                let written = self.child(expression, F::Type);
-                let is_const = self.kind(written) == k::TYPE_REFERENCE && {
-                    let name = self.child(written, F::TypeName);
-                    self.kind(name) == k::IDENTIFIER && self.f.tree.text(name) == wide("const").as_slice()
-                };
-                !is_const || {
-                    let inner = self.child(expression, F::Expression);
-                    self.inferrable(inner, true)
-                }
-            }
-            k::ARRAY_LITERAL_EXPRESSION => {
-                constant
-                    && self.elements(expression, F::Elements).into_iter().all(|e| {
-                        self.kind(e) == k::OMITTED_EXPRESSION || self.kind(e) != k::SPREAD_ELEMENT && self.inferrable(e, true)
-                    })
-            }
-            k::OBJECT_LITERAL_EXPRESSION => self.elements(expression, F::Properties).into_iter().all(|property| {
-                let kind = self.kind(property);
-                if matches!(kind, k::SHORTHAND_PROPERTY_ASSIGNMENT | k::SPREAD_ASSIGNMENT) {
-                    return false;
-                }
-                let name = self.child(property, F::Name);
-                if self.kind(name) == k::PRIVATE_IDENTIFIER
-                    || self.kind(name) == k::COMPUTED_PROPERTY_NAME && !self.primitive_literal(self.child(name, F::Expression))
-                {
-                    return false;
-                }
-                match kind {
-                    k::PROPERTY_ASSIGNMENT => {
-                        let value = self.child(property, F::Initializer);
-                        self.inferrable(value, constant)
-                    }
-                    k::METHOD_DECLARATION => {
-                        self.child(property, F::Type) != 0 || {
-                            let returned = self.single_return(property);
-                            returned != 0 && self.inferrable(returned, false)
-                        }
-                    }
-                    _ => true,
-                }
-            }),
-            k::TEMPLATE_EXPRESSION => !constant,
-            _ => self.primitive_literal(expression),
         }
     }
 
@@ -651,6 +679,18 @@ impl Declarations<'_> {
 
     /// `ensureParameter`
     fn parameter(&mut self, p: NodeId, mask: Option<u32>) -> NodeId {
+        let outer = self.context;
+        if !self.quiet {
+            self.context = Context::Node(p);
+        }
+        let made = self.parameter_worker(p, mask);
+        if !self.quiet {
+            self.context = outer;
+        }
+        made
+    }
+
+    fn parameter_worker(&mut self, p: NodeId, mask: Option<u32>) -> NodeId {
         let flags = self.masked(p, mask.unwrap_or(131071 ^ mf::PUBLIC), 0);
         let modifiers = self.modifiers_of(flags);
         let name = self.child(p, F::Name);
@@ -790,7 +830,9 @@ impl Declarations<'_> {
                 return Some(self.f.update(declaration, &[(F::ModuleReference, reference_made)]));
             }
         } else {
+            let outer = std::mem::replace(&mut self.context, Context::Node(declaration));
             self.check_entity_name(reference, self.enclosing);
+            self.context = outer;
         }
         Some(declaration)
     }
@@ -931,7 +973,22 @@ impl Declarations<'_> {
                 let entity = name != 0
                     && self.kind(name) == k::COMPUTED_PROPERTY_NAME
                     && u::is_entity_name_expression(&self.f.tree, self.child(name, F::Expression));
-                if !self.resolver.is_late_bound(input) || !entity {
+                if self.options.isolated {
+                    let expression = self.child(name, F::Expression);
+                    if name != 0 && !self.resolver.is_global_symbol_reference(expression) {
+                        let parent = self.kind(self.parent(input));
+                        if matches!(parent, k::CLASS_DECLARATION | k::OBJECT_LITERAL_EXPRESSION) {
+                            let message = d::Computed_property_names_on_class_or_object_literals_cannot_be_inferred_with_isolatedDeclarations;
+                            self.say(input, message, Vec::new(), Vec::new());
+                            return Visited::Removed;
+                        }
+                        if matches!(parent, k::INTERFACE_DECLARATION | k::TYPE_LITERAL) && !entity {
+                            let message = d::Computed_properties_must_be_number_or_string_literals_variables_or_dotted_expressions_with_isolatedDeclarations;
+                            self.say(input, message, Vec::new(), Vec::new());
+                            return Visited::Removed;
+                        }
+                    }
+                } else if !self.resolver.is_late_bound(input) || !entity {
                     return Visited::Removed;
                 }
             }
@@ -946,6 +1003,20 @@ impl Declarations<'_> {
         if is_enclosing(kind) {
             self.enclosing = input;
         }
+        let produces = can_produce_diagnostics(kind);
+        let outer = self.context;
+        let was_quiet = self.quiet;
+        if produces && !self.quiet {
+            self.context = Context::Node(input);
+        }
+        // What is written inside a type literal, or a variable's type, is said of what holds it.
+        let parent = self.parent(input);
+        let name = self.child(input, F::Name);
+        if matches!(kind, k::TYPE_LITERAL | k::MAPPED_TYPE) && self.kind(parent) != k::TYPE_ALIAS_DECLARATION
+            || kind == k::VARIABLE_DECLARATION && !matches!(self.kind(name), k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN)
+        {
+            self.quiet = true;
+        }
         let result = self.subtree_worker(input, kind);
         let result = match result {
             Some(node) => {
@@ -953,8 +1024,18 @@ impl Declarations<'_> {
                     let name = self.child(input, F::Name);
                     if name != 0 && self.kind(name) == k::COMPUTED_PROPERTY_NAME {
                         let expression = self.child(name, F::Expression);
-                        if u::is_entity_name_expression(&self.f.tree, expression) {
+                        if produces && u::is_entity_name_expression(&self.f.tree, expression) {
+                            // `checkName`
+                            let before = self.context;
+                            if !self.quiet {
+                                self.context = Context::Name(input);
+                            }
+                            self.name_node = name;
                             self.check_entity_name(expression, self.enclosing);
+                            if !self.quiet {
+                                self.context = before;
+                            }
+                            self.name_node = 0;
                         }
                     }
                 }
@@ -973,6 +1054,10 @@ impl Declarations<'_> {
             }
         };
         self.enclosing = previous;
+        self.quiet = was_quiet;
+        if produces && !self.quiet {
+            self.context = outer;
+        }
         result
     }
 
@@ -1210,7 +1295,10 @@ impl Declarations<'_> {
                 let name = self.f.named("_default", NameKind::OfTheFile);
                 let declared = self.f.ordered_identifier(name);
                 let exported = self.f.ordered_identifier(name);
+                self.context = Context::DefaultExport(input);
+                self.fallback_node = input;
                 let annotation = self.type_of(input, false);
+                self.fallback_node = 0;
                 let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, declared), (F::Type, annotation)]);
                 let declarations = self.f.list(vec![declaration]);
                 let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
@@ -1261,7 +1349,18 @@ impl Declarations<'_> {
             self.enclosing = input;
         }
         let previous_declare = self.needs_declare;
+        let outer = self.context;
+        if can_produce_diagnostics(kind) {
+            self.context = Context::Node(input);
+        }
+        if kind == k::CLASS_DECLARATION {
+            self.name_node = self.child(input, F::Name);
+            self.fallback_node = input;
+        }
         let result = self.top_level_worker(input, kind);
+        self.context = outer;
+        self.name_node = 0;
+        self.fallback_node = 0;
         self.enclosing = previous;
         if kind == k::MODULE_DECLARATION {
             self.needs_declare = previous_declare;
@@ -1306,6 +1405,14 @@ impl Declarations<'_> {
                 for member in self.elements(input, F::Members) {
                     if self.stripped(member) {
                         continue;
+                    }
+                    if self.options.isolated
+                        && self.child(member, F::Initializer) != 0
+                        && self.kind(self.child(member, F::Name)) != k::COMPUTED_PROPERTY_NAME
+                        && self.resolver.has_external_references(member)
+                    {
+                        let message = d::Enum_member_initializers_must_be_computable_without_references_to_external_symbols_with_isolatedDeclarations;
+                        self.say(member, message, Vec::new(), Vec::new());
                     }
                     let initializer = match self.resolver.enum_value(member) {
                         Some(super::Constant::String(text)) => self.f.string(&text),
@@ -1382,6 +1489,9 @@ impl Declarations<'_> {
         if !self.resolver.is_expando_function_declaration(input) || self.child(input, F::Body) == 0 {
             return vec![clean];
         }
+        if self.options.isolated {
+            self.expando_errors(input);
+        }
         let properties = self.resolver.container_function_properties(input);
         let mut declarations = Vec::new();
         let mut exports = Vec::new();
@@ -1389,8 +1499,10 @@ impl Declarations<'_> {
             if !ferroedit_ts_syntax::chars::is_identifier_text(&name, 99) {
                 continue;
             }
+            let outer = std::mem::replace(&mut self.context, Context::Node(assignment));
             let written = self.resolver.type_of_declaration(assignment, input);
             let annotation = self.written(written);
+            self.context = outer;
             let reserved = ferroedit_ts_syntax::scanner::string_to_token(&name).is_some_and(|t| t <= k::WITH_KEYWORD);
             let declared = if reserved {
                 let made = self.f.unique_identifier(&name);
@@ -1587,6 +1699,7 @@ impl Declarations<'_> {
                     continue;
                 }
                 let name = self.child(parameter, F::Name);
+                self.context = Context::Node(parameter);
                 if self.kind(name) == k::IDENTIFIER {
                     let modifiers = self.modifiers(parameter);
                     let question = self.child(parameter, F::QuestionToken);
@@ -1651,8 +1764,13 @@ impl Declarations<'_> {
         let name = self.f.named(&format!("{old}_base"), NameKind::OfTheFile);
         let declared = self.f.ordered_identifier(name);
         let expression = self.child(base, F::Expression);
+        let outer = std::mem::replace(&mut self.context, Context::ClassBase { clause: base, name: class_name });
+        if self.options.isolated {
+            self.isolated_expression(expression, false);
+        }
         let written = self.resolver.type_of_expression(expression, input);
         let annotation = self.written(written);
+        self.context = outer;
         let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, declared), (F::Type, annotation)]);
         let declarations = self.f.list(vec![declaration]);
         let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
@@ -1663,6 +1781,9 @@ impl Declarations<'_> {
         for clause in self.elements(input, F::HeritageClauses) {
             if self.f.tree.node(clause).aux == u32::from(k::EXTENDS_KEYWORD) as _ {
                 let mut types = Vec::new();
+                if let Some(&first) = self.elements(clause, F::Types).first() {
+                    self.context = Context::Node(first);
+                }
                 for t in self.elements(clause, F::Types) {
                     let exported = self.f.ordered_identifier(name);
                     let arguments = self.visit_nodes(t, F::TypeArguments);
@@ -1716,7 +1837,7 @@ pub(super) fn transform(
     text: &[u16],
     line_starts: Vec<usize>,
     options: &DeclarationOptions,
-) -> (bool, bool) {
+) -> (bool, bool, Vec<Reported>) {
     let root = factory.tree.root;
     let external = factory.tree.external_module_indicator != 0;
     let mut t = Declarations {
@@ -1734,6 +1855,11 @@ pub(super) fn transform(
         late_replacements: HashMap::default(),
         failed: false,
         unsupported: false,
+        context: Context::None,
+        name_node: 0,
+        fallback_node: 0,
+        quiet: false,
+        diagnostics: Vec::new(),
         made: HashSet::default(),
     };
     let mut statements = Vec::new();
@@ -1759,7 +1885,430 @@ pub(super) fn transform(
         }
     };
     let new = t.f.update(root, &[(F::Statements, slot)]);
-    let result = (!t.failed, !t.unsupported);
+    let result = (!t.failed, !t.unsupported, std::mem::take(&mut t.diagnostics));
     t.f.tree.root = new;
     result
+}
+
+/// The messages of one kind of declaration: for a private name, a name of a private module, and
+/// a name of an external module that cannot be named.
+type Messages = (Message, Message, Option<Message>);
+
+fn can_produce_diagnostics(kind: u16) -> bool {
+    matches!(
+        kind,
+        k::VARIABLE_DECLARATION
+            | k::PROPERTY_DECLARATION
+            | k::PROPERTY_SIGNATURE
+            | k::BINDING_ELEMENT
+            | k::SET_ACCESSOR
+            | k::GET_ACCESSOR
+            | k::CONSTRUCT_SIGNATURE
+            | k::CALL_SIGNATURE
+            | k::METHOD_DECLARATION
+            | k::METHOD_SIGNATURE
+            | k::FUNCTION_DECLARATION
+            | k::PARAMETER
+            | k::TYPE_PARAMETER
+            | k::EXPRESSION_WITH_TYPE_ARGUMENTS
+            | k::IMPORT_EQUALS_DECLARATION
+            | k::TYPE_ALIAS_DECLARATION
+            | k::CONSTRUCTOR
+            | k::INDEX_SIGNATURE
+            | k::PROPERTY_ACCESS_EXPRESSION
+            | k::ELEMENT_ACCESS_EXPRESSION
+            | k::BINARY_EXPRESSION
+    )
+}
+
+impl Declarations<'_> {
+    fn source_text(&self, node: NodeId) -> Vec<u16> {
+        let n = self.f.tree.node(node);
+        if n.pos == u32::MAX {
+            return self.f.tree.text(node).to_vec();
+        }
+        let start = ferroedit_ts_syntax::chars::skip_trivia(self.text, n.pos as usize);
+        self.text[start..n.end as usize].to_vec()
+    }
+
+    /// `errorDeclarationNameWithFallback`
+    fn declaration_name_of_error(&self) -> Vec<u16> {
+        if self.name_node != 0 {
+            return self.source_text(self.name_node);
+        }
+        let fallback = self.fallback_node;
+        if fallback != 0 {
+            let name = self.child(fallback, F::Name);
+            if name != 0 {
+                return self.source_text(name);
+            }
+            if self.kind(fallback) == k::EXPORT_ASSIGNMENT {
+                let equals = self.f.tree.node(fallback).aux != 0;
+                return wide(if equals { "export=" } else { "default" });
+            }
+        }
+        wide("(Missing)")
+    }
+
+    /// Adds a diagnostic: the file is then not written.
+    fn say(&mut self, node: NodeId, message: Message, args: Vec<Vec<u16>>, related: Vec<Reported>) {
+        self.failed = true;
+        self.diagnostics.push(Reported { node, message, args, related });
+    }
+
+    fn report(&mut self, problem: Problem) {
+        match problem {
+            Problem::Inaccessible { cannot_be_named, name, module, node } => {
+                let Some((messages, error_node, type_name)) = self.accessibility_messages() else { return };
+                let (private, from_module, unnamed) = messages;
+                let message = match (&module, unnamed) {
+                    (Some(_), Some(unnamed)) if cannot_be_named => unnamed,
+                    (Some(_), _) => from_module,
+                    (None, _) => private,
+                };
+                let mut args = Vec::new();
+                if type_name != 0 {
+                    args.push(self.source_text(type_name));
+                }
+                args.push(name);
+                args.extend(module);
+                self.say(node.unwrap_or(error_node), message, args, Vec::new());
+            }
+            problem => {
+                let node = if self.name_node != 0 { self.name_node } else { self.fallback_node };
+                if node == 0 {
+                    return;
+                }
+                let name = self.declaration_name_of_error();
+                let (message, args) = match problem {
+                    Problem::PrivateProperty(property) => {
+                        (d::Property_0_of_exported_anonymous_class_type_may_not_be_private_or_protected, vec![property])
+                    }
+                    Problem::This => (d::The_inferred_type_of_0_references_an_inaccessible_1_type_A_type_annotation_is_necessary, vec![name.clone(), wide("this")]),
+                    Problem::UniqueSymbol => (
+                        d::The_inferred_type_of_0_references_an_inaccessible_1_type_A_type_annotation_is_necessary,
+                        vec![name.clone(), wide("unique symbol")],
+                    ),
+                    Problem::UnsafeImport(specifier) => (
+                        d::The_inferred_type_of_0_cannot_be_named_without_a_reference_to_1_This_is_likely_not_portable_A_type_annotation_is_necessary,
+                        vec![name.clone(), specifier],
+                    ),
+                    Problem::Truncation => (
+                        d::The_inferred_type_of_this_node_exceeds_the_maximum_length_the_compiler_will_serialize_An_explicit_type_annotation_is_needed,
+                        Vec::new(),
+                    ),
+                    Problem::Inaccessible { .. } => return,
+                };
+                let parent = self.parent(node);
+                let related = if message.code == d::Property_0_of_exported_anonymous_class_type_may_not_be_private_or_protected.code
+                    && parent != 0
+                    && self.kind(parent) == k::VARIABLE_DECLARATION
+                {
+                    vec![Reported { node, message: d::Add_a_type_annotation_to_the_variable_0, args: vec![name], related: Vec::new() }]
+                } else {
+                    Vec::new()
+                };
+                self.say(node, message, args, related);
+            }
+        }
+    }
+
+    /// The messages, the node they are reported at and the name they take, for the declaration
+    /// being written.
+    fn accessibility_messages(&self) -> Option<(Messages, NodeId, NodeId)> {
+        match self.context {
+            Context::None => None,
+            Context::DefaultExport(node) => {
+                let message = d::Default_export_of_the_module_has_or_is_using_private_name_0;
+                Some(((message, message, None), node, 0))
+            }
+            Context::ClassBase { clause, name } => {
+                let message = d::extends_clause_of_exported_class_0_has_or_is_using_private_name_1;
+                Some(((message, message, None), clause, name))
+            }
+            Context::Name(node) => self.name_messages(node),
+            Context::Node(node) => self.node_messages(node),
+        }
+    }
+
+    fn name_messages(&self, node: NodeId) -> Option<(Messages, NodeId, NodeId)> {
+        let kind = self.kind(node);
+        let property = (
+            d::Public_property_0_of_exported_class_has_or_is_using_private_name_1,
+            d::Public_property_0_of_exported_class_has_or_is_using_name_1_from_private_module_2,
+            Some(d::Public_property_0_of_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+        );
+        let in_class = self.parent(node) != 0 && self.kind(self.parent(node)) == k::CLASS_DECLARATION;
+        let static_ = self.has(node, mf::STATIC);
+        let messages = match kind {
+            k::GET_ACCESSOR | k::SET_ACCESSOR => {
+                if static_ {
+                    (
+                        d::Public_static_property_0_of_exported_class_has_or_is_using_private_name_1,
+                        d::Public_static_property_0_of_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Public_static_property_0_of_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    )
+                } else if in_class {
+                    property
+                } else {
+                    (
+                        d::Property_0_of_exported_interface_has_or_is_using_private_name_1,
+                        d::Property_0_of_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    )
+                }
+            }
+            k::METHOD_DECLARATION | k::METHOD_SIGNATURE => {
+                if static_ {
+                    (
+                        d::Public_static_method_0_of_exported_class_has_or_is_using_private_name_1,
+                        d::Public_static_method_0_of_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Public_static_method_0_of_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    )
+                } else if in_class {
+                    (
+                        d::Public_method_0_of_exported_class_has_or_is_using_private_name_1,
+                        d::Public_method_0_of_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Public_method_0_of_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    )
+                } else {
+                    (
+                        d::Method_0_of_exported_interface_has_or_is_using_private_name_1,
+                        d::Method_0_of_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    )
+                }
+            }
+            _ => return self.node_messages(node),
+        };
+        Some((messages, node, self.child(node, F::Name)))
+    }
+
+    fn node_messages(&self, node: NodeId) -> Option<(Messages, NodeId, NodeId)> {
+        let kind = self.kind(node);
+        let parent = self.parent(node);
+        let name = self.child(node, F::Name);
+        let static_ = self.has(node, mf::STATIC);
+        let in_class = |n: NodeId| n != 0 && self.kind(n) == k::CLASS_DECLARATION;
+        let parameter_property = kind == k::PARAMETER
+            && self.has(node, mf::PARAMETER_PROPERTY)
+            && self.kind(parent) == k::CONSTRUCTOR
+            && self.has(parent, mf::PRIVATE);
+        Some(match kind {
+            k::VARIABLE_DECLARATION | k::BINDING_ELEMENT => (
+                (
+                    d::Exported_variable_0_has_or_is_using_private_name_1,
+                    d::Exported_variable_0_has_or_is_using_name_1_from_private_module_2,
+                    Some(d::Exported_variable_0_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                ),
+                node,
+                name,
+            ),
+            k::PROPERTY_DECLARATION | k::PROPERTY_ACCESS_EXPRESSION | k::ELEMENT_ACCESS_EXPRESSION | k::BINARY_EXPRESSION
+            | k::PROPERTY_SIGNATURE | k::PARAMETER
+                if kind != k::PARAMETER || parameter_property =>
+            {
+                let messages = if static_ {
+                    (
+                        d::Public_static_property_0_of_exported_class_has_or_is_using_private_name_1,
+                        d::Public_static_property_0_of_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Public_static_property_0_of_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    )
+                } else if in_class(parent) || kind == k::PARAMETER {
+                    (
+                        d::Public_property_0_of_exported_class_has_or_is_using_private_name_1,
+                        d::Public_property_0_of_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Public_property_0_of_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    )
+                } else {
+                    (
+                        d::Property_0_of_exported_interface_has_or_is_using_private_name_1,
+                        d::Property_0_of_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    )
+                };
+                (messages, node, name)
+            }
+            k::CONSTRUCTOR => return None,
+            k::GET_ACCESSOR | k::SET_ACCESSOR => {
+                let messages = match (kind == k::SET_ACCESSOR, static_) {
+                    (true, true) => (
+                        d::Parameter_type_of_public_static_setter_0_from_exported_class_has_or_is_using_private_name_1,
+                        d::Parameter_type_of_public_static_setter_0_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    ),
+                    (true, false) => (
+                        d::Parameter_type_of_public_setter_0_from_exported_class_has_or_is_using_private_name_1,
+                        d::Parameter_type_of_public_setter_0_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    ),
+                    (false, true) => (
+                        d::Return_type_of_public_static_getter_0_from_exported_class_has_or_is_using_private_name_1,
+                        d::Return_type_of_public_static_getter_0_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Return_type_of_public_static_getter_0_from_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    ),
+                    (false, false) => (
+                        d::Return_type_of_public_getter_0_from_exported_class_has_or_is_using_private_name_1,
+                        d::Return_type_of_public_getter_0_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Return_type_of_public_getter_0_from_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    ),
+                };
+                (messages, name, name)
+            }
+            k::CONSTRUCT_SIGNATURE | k::CALL_SIGNATURE | k::METHOD_DECLARATION | k::METHOD_SIGNATURE | k::FUNCTION_DECLARATION
+            | k::INDEX_SIGNATURE => {
+                let messages = match kind {
+                    k::CONSTRUCT_SIGNATURE => (
+                        d::Return_type_of_constructor_signature_from_exported_interface_has_or_is_using_private_name_0,
+                        d::Return_type_of_constructor_signature_from_exported_interface_has_or_is_using_name_0_from_private_module_1,
+                        None,
+                    ),
+                    k::CALL_SIGNATURE => (
+                        d::Return_type_of_call_signature_from_exported_interface_has_or_is_using_private_name_0,
+                        d::Return_type_of_call_signature_from_exported_interface_has_or_is_using_name_0_from_private_module_1,
+                        None,
+                    ),
+                    k::INDEX_SIGNATURE => (
+                        d::Return_type_of_index_signature_from_exported_interface_has_or_is_using_private_name_0,
+                        d::Return_type_of_index_signature_from_exported_interface_has_or_is_using_name_0_from_private_module_1,
+                        None,
+                    ),
+                    k::FUNCTION_DECLARATION => (
+                        d::Return_type_of_exported_function_has_or_is_using_private_name_0,
+                        d::Return_type_of_exported_function_has_or_is_using_name_0_from_private_module_1,
+                        Some(d::Return_type_of_exported_function_has_or_is_using_name_0_from_external_module_1_but_cannot_be_named),
+                    ),
+                    _ if static_ => (
+                        d::Return_type_of_public_static_method_from_exported_class_has_or_is_using_private_name_0,
+                        d::Return_type_of_public_static_method_from_exported_class_has_or_is_using_name_0_from_private_module_1,
+                        Some(d::Return_type_of_public_static_method_from_exported_class_has_or_is_using_name_0_from_external_module_1_but_cannot_be_named),
+                    ),
+                    _ if in_class(parent) => (
+                        d::Return_type_of_public_method_from_exported_class_has_or_is_using_private_name_0,
+                        d::Return_type_of_public_method_from_exported_class_has_or_is_using_name_0_from_private_module_1,
+                        Some(d::Return_type_of_public_method_from_exported_class_has_or_is_using_name_0_from_external_module_1_but_cannot_be_named),
+                    ),
+                    _ => (
+                        d::Return_type_of_method_from_exported_interface_has_or_is_using_private_name_0,
+                        d::Return_type_of_method_from_exported_interface_has_or_is_using_name_0_from_private_module_1,
+                        None,
+                    ),
+                };
+                (messages, if name != 0 { name } else { node }, 0)
+            }
+            k::PARAMETER => {
+                let messages = match self.kind(parent) {
+                    k::CONSTRUCTOR => (
+                        d::Parameter_0_of_constructor_from_exported_class_has_or_is_using_private_name_1,
+                        d::Parameter_0_of_constructor_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Parameter_0_of_constructor_from_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    ),
+                    k::CONSTRUCT_SIGNATURE | k::CONSTRUCTOR_TYPE => (
+                        d::Parameter_0_of_constructor_signature_from_exported_interface_has_or_is_using_private_name_1,
+                        d::Parameter_0_of_constructor_signature_from_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    ),
+                    k::CALL_SIGNATURE => (
+                        d::Parameter_0_of_call_signature_from_exported_interface_has_or_is_using_private_name_1,
+                        d::Parameter_0_of_call_signature_from_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    ),
+                    k::INDEX_SIGNATURE => (
+                        d::Parameter_0_of_index_signature_from_exported_interface_has_or_is_using_private_name_1,
+                        d::Parameter_0_of_index_signature_from_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                        None,
+                    ),
+                    k::METHOD_DECLARATION | k::METHOD_SIGNATURE => {
+                        if self.has(parent, mf::STATIC) {
+                            (
+                                d::Parameter_0_of_public_static_method_from_exported_class_has_or_is_using_private_name_1,
+                                d::Parameter_0_of_public_static_method_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                                Some(d::Parameter_0_of_public_static_method_from_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                            )
+                        } else if in_class(self.parent(parent)) {
+                            (
+                                d::Parameter_0_of_public_method_from_exported_class_has_or_is_using_private_name_1,
+                                d::Parameter_0_of_public_method_from_exported_class_has_or_is_using_name_1_from_private_module_2,
+                                Some(d::Parameter_0_of_public_method_from_exported_class_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                            )
+                        } else {
+                            (
+                                d::Parameter_0_of_method_from_exported_interface_has_or_is_using_private_name_1,
+                                d::Parameter_0_of_method_from_exported_interface_has_or_is_using_name_1_from_private_module_2,
+                                None,
+                            )
+                        }
+                    }
+                    k::FUNCTION_DECLARATION | k::FUNCTION_TYPE => (
+                        d::Parameter_0_of_exported_function_has_or_is_using_private_name_1,
+                        d::Parameter_0_of_exported_function_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Parameter_0_of_exported_function_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    ),
+                    k::SET_ACCESSOR | k::GET_ACCESSOR => (
+                        d::Parameter_0_of_accessor_has_or_is_using_private_name_1,
+                        d::Parameter_0_of_accessor_has_or_is_using_name_1_from_private_module_2,
+                        Some(d::Parameter_0_of_accessor_has_or_is_using_name_1_from_external_module_2_but_cannot_be_named),
+                    ),
+                    _ => return None,
+                };
+                (messages, node, name)
+            }
+            k::TYPE_PARAMETER => {
+                let message = match self.kind(parent) {
+                    k::CLASS_DECLARATION => d::Type_parameter_0_of_exported_class_has_or_is_using_private_name_1,
+                    k::INTERFACE_DECLARATION => d::Type_parameter_0_of_exported_interface_has_or_is_using_private_name_1,
+                    k::MAPPED_TYPE => d::Type_parameter_0_of_exported_mapped_object_type_is_using_private_name_1,
+                    k::CONSTRUCTOR_TYPE | k::CONSTRUCT_SIGNATURE => {
+                        d::Type_parameter_0_of_constructor_signature_from_exported_interface_has_or_is_using_private_name_1
+                    }
+                    k::CALL_SIGNATURE => d::Type_parameter_0_of_call_signature_from_exported_interface_has_or_is_using_private_name_1,
+                    k::METHOD_DECLARATION | k::METHOD_SIGNATURE => {
+                        if self.has(parent, mf::STATIC) {
+                            d::Type_parameter_0_of_public_static_method_from_exported_class_has_or_is_using_private_name_1
+                        } else if in_class(self.parent(parent)) {
+                            d::Type_parameter_0_of_public_method_from_exported_class_has_or_is_using_private_name_1
+                        } else {
+                            d::Type_parameter_0_of_method_from_exported_interface_has_or_is_using_private_name_1
+                        }
+                    }
+                    k::FUNCTION_TYPE | k::FUNCTION_DECLARATION => d::Type_parameter_0_of_exported_function_has_or_is_using_private_name_1,
+                    k::INFER_TYPE => d::Extends_clause_for_inferred_type_0_has_or_is_using_private_name_1,
+                    k::TYPE_ALIAS_DECLARATION => d::Type_parameter_0_of_exported_type_alias_has_or_is_using_private_name_1,
+                    _ => return None,
+                };
+                ((message, message, None), node, name)
+            }
+            k::EXPRESSION_WITH_TYPE_ARGUMENTS => {
+                let clause = parent;
+                let owner = self.parent(clause);
+                let owner_name = self.child(owner, F::Name);
+                let message = if self.kind(owner) == k::CLASS_DECLARATION {
+                    if self.f.tree.node(clause).aux == u32::from(k::IMPLEMENTS_KEYWORD) as _ {
+                        d::Implements_clause_of_exported_class_0_has_or_is_using_private_name_1
+                    } else if owner_name != 0 {
+                        d::extends_clause_of_exported_class_0_has_or_is_using_private_name_1
+                    } else {
+                        d::extends_clause_of_exported_class_has_or_is_using_private_name_0
+                    }
+                } else {
+                    d::extends_clause_of_exported_interface_0_has_or_is_using_private_name_1
+                };
+                ((message, message, None), node, owner_name)
+            }
+            k::IMPORT_EQUALS_DECLARATION => {
+                let message = d::Import_declaration_0_is_using_private_name_1;
+                ((message, message, None), node, name)
+            }
+            k::TYPE_ALIAS_DECLARATION => (
+                (
+                    d::Exported_type_alias_0_has_or_is_using_private_name_1,
+                    d::Exported_type_alias_0_has_or_is_using_private_name_1_from_module_2,
+                    None,
+                ),
+                self.child(node, F::Type),
+                name,
+            ),
+            _ => return None,
+        })
+    }
 }

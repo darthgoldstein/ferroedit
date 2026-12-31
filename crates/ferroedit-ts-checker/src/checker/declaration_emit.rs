@@ -1,7 +1,7 @@
 //! What the declaration transform of `ferroedit-ts-emit` asks: which declarations can be
 //! seen from outside a file, and what types the file writes.
 
-use ferroedit_ts_emit::transform::{DeclarationResolver, Constant, Literal, Visibility, Written};
+use ferroedit_ts_emit::transform::{Constant, DeclarationResolver, Literal, Problem, Visibility, Written};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
@@ -12,12 +12,88 @@ use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf, type_fla
 
 const CONST_OR_USING: u32 = ferroedit_ts_syntax::ast::flags::CONST | ferroedit_ts_syntax::ast::flags::USING;
 
+/// What writing a type met that a declaration file has to answer for.
+pub(crate) enum Tracked {
+    Symbol(SymbolId, u32),
+    Problem(Problem),
+}
+
+/// `isSymbolAccessible`: the statements to write for the symbol to be seen, or why it cannot be.
+pub(crate) enum Access {
+    Seen(Vec<Node>),
+    Hidden(Problem),
+}
+
+impl Access {
+    pub(crate) fn is_hidden(&self) -> bool {
+        matches!(self, Access::Hidden(_))
+    }
+}
+
+/// What looking for one of several symbols found.
+enum Found {
+    Seen(Vec<Node>),
+    /// The last symbol with a chain of names to it, none of them one that can be written.
+    Hidden(SymbolId),
+    Nothing,
+}
+
 pub(super) struct DeclarationFile<'c, 'p> {
     checker: &'c mut Checker<'p>,
     file: u32,
 }
 
 impl Checker<'_> {
+    /// Whether an enum member's initializer takes its value from a variable
+    /// (`hasExternalReferences`).
+    fn reads_a_variable(&mut self, expression: Node, depth: u32) -> bool {
+        if expression.is_none() || depth > 16 {
+            return false;
+        }
+        if matches!(self.kind(expression), k::IDENTIFIER | k::PROPERTY_ACCESS_EXPRESSION) {
+            let mut first = expression;
+            while self.kind(first) == k::PROPERTY_ACCESS_EXPRESSION {
+                first = self.expression(first);
+            }
+            if self.kind(first) != k::IDENTIFIER {
+                return false;
+            }
+            let symbol = self.resolve_entity_name(expression, sf::VALUE, true, false, Node::NONE);
+            if symbol == 0 {
+                return false;
+            }
+            let declaration = self.symbol(symbol).value_declaration;
+            if declaration.is_none() {
+                return false;
+            }
+            return match self.kind(declaration) {
+                k::ENUM_MEMBER => {
+                    // A member of another enum is taken from outside whatever its value is.
+                    let initializer = self.child(declaration, F::Initializer);
+                    let mut member = expression;
+                    while member.is_some() && self.kind(member) != k::ENUM_MEMBER {
+                        member = self.parent(member);
+                    }
+                    member.is_some()
+                        && (self.parent(member) != self.parent(declaration)
+                            || declaration != member && self.reads_a_variable(initializer, depth + 1))
+                }
+                k::VARIABLE_DECLARATION => {
+                    self.combined_node_flags(declaration) & ferroedit_ts_syntax::ast::flags::CONST != 0
+                        && self.type_node(declaration).is_none()
+                        && self.child(declaration, F::Initializer).is_some()
+                }
+                _ => false,
+            };
+        }
+        let mut children = Vec::new();
+        self.tree(expression).for_each_child(expression.id, &mut |child| {
+            children.push(Node { file: expression.file, id: child });
+            false
+        });
+        children.into_iter().any(|child| self.reads_a_variable(child, depth + 1))
+    }
+
     /// `isDeclarationVisible`
     pub(crate) fn seen_outside(&mut self, node: Node) -> bool {
         if self.made_visible.contains(&node) {
@@ -143,25 +219,17 @@ impl Checker<'_> {
     }
 
     /// `isAnySymbolAccessible`: what to write for one of the symbols to be seen.
-    fn any_accessible(
-        &mut self,
-        symbols: &[SymbolId],
-        enclosing: Node,
-        initial: SymbolId,
-        meaning: u32,
-        mark: bool,
-        depth: u32,
-    ) -> Option<Option<Vec<Node>>> {
+    fn any_accessible(&mut self, symbols: &[SymbolId], enclosing: Node, initial: SymbolId, meaning: u32, mark: bool, depth: u32) -> Found {
         if symbols.is_empty() || depth > 8 {
-            return None;
+            return Found::Nothing;
         }
-        let mut had_chain = false;
+        let mut had_chain = 0;
         let mut module_bail = false;
         for &symbol in symbols {
             if let Some(chain) = self.accessible_symbol_chain(symbol, enclosing, meaning) {
-                had_chain = true;
+                had_chain = symbol;
                 if let Some(aliases) = self.visible_declarations(chain[0], mark) {
-                    return Some(Some(aliases));
+                    return Found::Seen(aliases);
                 }
             }
             let c = &mut *self;
@@ -175,25 +243,59 @@ impl Checker<'_> {
             }
             let containers = c.containers_of_symbol(symbol, enclosing, meaning);
             let next = if initial == symbol && meaning != sf::VALUE { sf::NAMESPACE } else { meaning };
-            if let Some(result) = self.any_accessible(&containers, enclosing, initial, next, mark, depth + 1) {
-                return Some(result);
+            match self.any_accessible(&containers, enclosing, initial, next, mark, depth + 1) {
+                Found::Nothing => {}
+                result => return result,
             }
         }
         if module_bail {
-            return Some(Some(Vec::new()));
+            return Found::Seen(Vec::new());
         }
-        had_chain.then_some(None)
+        if had_chain != 0 {
+            Found::Hidden(had_chain)
+        } else {
+            Found::Nothing
+        }
     }
 
     /// `isSymbolAccessible`
-    pub(crate) fn symbol_accessibility(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, mark: bool) -> Option<Vec<Node>> {
-        self.any_accessible(&[symbol], enclosing, symbol, meaning, mark, 0).flatten()
+    pub(crate) fn symbol_accessibility(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, mark: bool) -> Access {
+        // The names said of a symbol that cannot be seen are not names the file writes.
+        let tracked = self.tracked_symbols.take();
+        let access = self.access(symbol, enclosing, meaning, mark);
+        self.tracked_symbols = tracked;
+        access
+    }
+
+    fn access(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, mark: bool) -> Access {
+        match self.any_accessible(&[symbol], enclosing, symbol, meaning, mark, 0) {
+            Found::Seen(aliases) => Access::Seen(aliases),
+            Found::Hidden(chain) => {
+                let name = self.symbol_to_display(symbol, enclosing, meaning);
+                let module = (chain != symbol).then(|| self.symbol_to_display(chain, enclosing, sf::NAMESPACE));
+                Access::Hidden(Problem::Inaccessible { cannot_be_named: false, name, module, node: None })
+            }
+            Found::Nothing => {
+                let declarations = self.symbol(symbol).declarations.clone();
+                let module = declarations.into_iter().map(|d| self.external_module_container(d)).find(|&m| m != 0);
+                if let Some(module) = module {
+                    if module != self.external_module_container(enclosing) {
+                        let name = self.symbol_to_display(symbol, enclosing, meaning);
+                        let module = Some(self.symbol_to_display(module, Node::NONE, 0));
+                        return Access::Hidden(Problem::Inaccessible { cannot_be_named: true, name, module, node: None });
+                    }
+                }
+                let name = self.symbol_to_display(symbol, enclosing, meaning);
+                Access::Hidden(Problem::Inaccessible { cannot_be_named: false, name, module: None, node: None })
+            }
+        }
     }
 }
 
 impl<'c, 'p> DeclarationFile<'c, 'p> {
     pub(super) fn new(checker: &'c mut Checker<'p>, file: u32) -> DeclarationFile<'c, 'p> {
         checker.made_visible.clear();
+        checker.declaring = Some(file);
         let mut this = DeclarationFile { checker, file };
         this.collect_linked_aliases();
         this
@@ -268,14 +370,13 @@ impl<'c, 'p> DeclarationFile<'c, 'p> {
         let text = write(self.checker);
         let tracked = self.checker.tracked_symbols.take().unwrap_or_default();
         let mut visibility = Visibility::default();
-        for (symbol, meaning) in tracked {
-            if symbol == 0 {
-                visibility.failed = true;
-                continue;
-            }
-            match self.checker.symbol_accessibility(symbol, enclosing, meaning, true) {
-                Some(aliases) => visibility.aliases.extend(aliases.into_iter().map(|n| n.id)),
-                None => visibility.failed = true,
+        for met in tracked {
+            match met {
+                Tracked::Problem(problem) => visibility.problems.push(problem),
+                Tracked::Symbol(symbol, meaning) => match self.checker.symbol_accessibility(symbol, enclosing, meaning, true) {
+                    Access::Seen(aliases) => visibility.aliases.extend(aliases.into_iter().map(|n| n.id)),
+                    Access::Hidden(problem) => visibility.problems.push(problem),
+                },
             }
         }
         Written { text, visibility }
@@ -287,6 +388,12 @@ impl<'c, 'p> DeclarationFile<'c, 'p> {
         let t = c.get_regular_type_of_literal_type(t);
         let t = if literal { t } else { c.get_widened_type(t) };
         c.declaration_type_text(t, enclosing, false)
+    }
+}
+
+impl Drop for DeclarationFile<'_, '_> {
+    fn drop(&mut self) {
+        self.checker.declaring = None;
     }
 }
 
@@ -335,8 +442,12 @@ impl DeclarationResolver for DeclarationFile<'_, '_> {
             return Visibility::default();
         }
         match c.visible_declarations(symbol, true) {
-            Some(aliases) => Visibility { aliases: aliases.into_iter().map(|n| n.id).collect(), failed: false },
-            None => Visibility { aliases: Vec::new(), failed: true },
+            Some(aliases) => Visibility { aliases: aliases.into_iter().map(|n| n.id).collect(), problems: Vec::new() },
+            None => {
+                let name = c.atoms.get(atom).to_vec();
+                let problem = Problem::Inaccessible { cannot_be_named: false, name, module: None, node: Some(first.id) };
+                Visibility { aliases: Vec::new(), problems: vec![problem] }
+            }
         }
     }
 
@@ -520,6 +631,62 @@ impl DeclarationResolver for DeclarationFile<'_, '_> {
     fn can_reuse_type(&mut self, written: u32, enclosing: u32) -> bool {
         let (written, enclosing) = (self.at(written), self.at(enclosing));
         self.checker.declaration_reused_text(written, enclosing).is_some()
+    }
+
+    fn is_only_variable_declaration(&mut self, node: u32) -> bool {
+        let node = self.at(node);
+        let c = &mut *self.checker;
+        let symbol = c.get_symbol_of_declaration(node);
+        if symbol == 0 {
+            return true;
+        }
+        let declarations = c.symbol(symbol).declarations.clone();
+        declarations.len() == 1 || declarations.iter().filter(|&&d| c.kind(d) == k::VARIABLE_DECLARATION).count() == 1
+    }
+
+    fn accessors(&mut self, accessor: u32) -> (u32, u32) {
+        let accessor = self.at(accessor);
+        let c = &mut *self.checker;
+        let symbol = c.get_symbol_of_declaration(accessor);
+        let mut find = |kind| {
+            if symbol == 0 {
+                return if c.kind(accessor) == kind { accessor.id } else { 0 };
+            }
+            c.get_declaration_of_kind(symbol, kind).id
+        };
+        (find(k::GET_ACCESSOR), find(k::SET_ACCESSOR))
+    }
+
+    fn is_global_symbol_reference(&mut self, expression: u32) -> bool {
+        let expression = self.at(expression);
+        let c = &mut *self.checker;
+        if c.kind(expression) != k::PROPERTY_ACCESS_EXPRESSION || c.kind(c.name(expression)) != k::IDENTIFIER {
+            return false;
+        }
+        let object = c.expression(expression);
+        let (root, inner) = match c.kind(object) {
+            k::IDENTIFIER => (object, None),
+            k::PROPERTY_ACCESS_EXPRESSION if c.kind(c.expression(object)) == k::IDENTIFIER => {
+                (c.expression(object), Some(c.name(object)))
+            }
+            _ => return false,
+        };
+        let written = String::from_utf16_lossy(c.text_u16(root));
+        let atom = c.text(root);
+        let symbol = c.resolve_name(root, atom, sf::VALUE | sf::EXPORT_VALUE, None, false, false);
+        match inner {
+            None => {
+                let global = c.resolve_name(Node::NONE, atom, sf::VALUE | sf::EXPORT_VALUE, None, false, false);
+                written == "Symbol" && symbol != 0 && (global == 0 || symbol == global)
+            }
+            Some(inner) => written == "globalThis" && String::from_utf16_lossy(c.text_u16(inner)) == "Symbol",
+        }
+    }
+
+    fn has_external_references(&mut self, member: u32) -> bool {
+        let member = self.at(member);
+        let initializer = self.checker.child(member, F::Initializer);
+        self.checker.reads_a_variable(initializer, 0)
     }
 
     fn container_function_properties(&mut self, node: u32) -> Vec<(Vec<u16>, u32)> {

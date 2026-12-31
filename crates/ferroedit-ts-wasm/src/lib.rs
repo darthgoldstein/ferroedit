@@ -153,7 +153,7 @@ impl Service {
 
     fn diagnostics(&mut self, file_name: &str, suggestions: bool) -> String {
         let Some((checker, file)) = self.at(file_name) else { return "[]".into() };
-        let list = if suggestions { checker.suggestion_diagnostics_of(file) } else { checker.semantic_diagnostics(file) };
+        let list = if suggestions { checker.suggestion_diagnostics_of(file) } else { checker.service_diagnostics(file) };
         let program = checker.program;
         let mut out = String::new();
         json::array(&list, &mut out, |d, out| diagnostic(program, d, out));

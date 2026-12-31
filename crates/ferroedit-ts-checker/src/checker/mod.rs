@@ -187,7 +187,7 @@ pub struct Checker<'p> {
     pub(crate) yield_modules: bool,
     /// While a declaration file writes a type, the symbols it names and what each stands for
     /// there (`trackSymbol`).
-    pub(crate) tracked_symbols: Option<Vec<(SymbolId, u32)>>,
+    pub(crate) tracked_symbols: Option<Vec<declaration_emit::Tracked>>,
     /// The declarations that a declaration file writes because something names them
     /// (`links.isVisible`).
     pub(crate) made_visible: HashSet<Node>,
@@ -200,6 +200,8 @@ pub struct Checker<'p> {
     pub(crate) candidates_wanted: Node,
     /// The types already written at a place: the text, whether it was cut off, and its length.
     pub(crate) serialized_types: HashMap<(Node, u32, TypeId, u32, bool), (print::Printed, bool, usize)>,
+    /// The file whose declaration file is being written.
+    pub(crate) declaring: Option<u32>,
     /// How many signature scopes have been made.
     pub(crate) signature_scopes: u32,
     /// The approximate length a symbol's display is cut off at.
@@ -390,6 +392,7 @@ impl<'p> Checker<'p> {
             symbols: vec![Symbol::default()],
             no_links: Box::default(),
             serialized_types: HashMap::default(),
+            declaring: None,
             signature_scopes: 0,
             tables: vec![SymbolTable::default()],
             symbol_base: Vec::new(),

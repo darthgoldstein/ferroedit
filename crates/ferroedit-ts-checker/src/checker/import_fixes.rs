@@ -1220,6 +1220,39 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// `getSpecifierForModuleSymbol`: the name that the declaration file of `file` gives the
+    /// module in `target`.
+    pub(crate) fn declared_specifier(&mut self, file: u32, module: SymbolId, target: u32) -> Option<Vec<u16>> {
+        if self.program.options.text("outFile").is_some() {
+            return super::emit::module_name_of(self.program, target as usize);
+        }
+        // What the file already calls it comes first.
+        let imports = self.program.files[file as usize].imports.clone();
+        for id in imports {
+            let written = Node { file, id };
+            if self.kind(written) == k::STRING_LITERAL && self.resolve_external_module_name(written, written, true) == module {
+                return Some(self.text_u16(written).to_vec());
+            }
+        }
+        // A package inside another package cannot be asked for by its name.
+        let to = self.program.files[target as usize].file_name.clone();
+        let nested = to.split('/').filter(|&part| part == "node_modules").count() > 1;
+        if nested {
+            let from = self.program.files[file as usize].file_name.clone();
+            let mut from_directory: Vec<&str> = from.split('/').collect();
+            from_directory.pop();
+            let to_parts: Vec<&str> = to.split('/').collect();
+            let common = from_directory.iter().zip(&to_parts).take_while(|(a, b)| a == b).count();
+            let mut relative = "../".repeat(from_directory.len() - common);
+            relative.push_str(&to_parts[common..].join("/"));
+            let relative = strip_extension(&relative);
+            let relative = relative.strip_suffix("/index").unwrap_or(relative);
+            let dot = if relative.starts_with("../") { "" } else { "./" };
+            return Some(units(&format!("{dot}{relative}")));
+        }
+        self.module_specifier(file, ExportInfo { symbol: 0, module, file: Some(target as usize), import_kind: 0, flags: 0 })
+    }
+
     fn module_specifier(&mut self, file: u32, info: ExportInfo) -> Option<Vec<u16>> {
         let Some(target) = info.file else {
             let name = self.atoms.get(self.symbol(info.module).name).to_vec();

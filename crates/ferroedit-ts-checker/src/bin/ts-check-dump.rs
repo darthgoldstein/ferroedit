@@ -135,7 +135,7 @@ fn diagnostics(program: &Program, roots: &[String], suggestions: bool) -> String
             let list = if suggestions {
                 checker.suggestion_diagnostics_of(file)
             } else {
-                checker.semantic_diagnostics(file)
+                checker.service_diagnostics(file)
             };
             for (j, d) in list.iter().enumerate() {
                 if j > 0 {
@@ -164,7 +164,7 @@ fn code_fixes(program: &Program, roots: &[String]) -> String {
             let syntactic = ferroedit_ts_services::syntactic::syntactic_diagnostics(&source.tree, &source.text, program.options.experimental_decorators);
             let mut list: Vec<(u32, u32, u32)> = syntactic.iter().map(|d| (d.start, d.length, d.code)).collect();
             // One about no file has no place to show.
-            let semantic = checker.semantic_diagnostics(file);
+            let semantic = checker.service_diagnostics(file);
             let nowhere = semantic.iter().filter(|d| d.file.is_none()).count();
             let from = list.len();
             list.extend(semantic.iter().map(|d| (d.start, d.length, d.message.code)));
@@ -660,7 +660,7 @@ fn emit_output(program: &Program, roots: &[String]) -> String {
             out.push(',');
         }
         let Some(file) = program.file_index(root) else {
-            out.push_str("[1,[]]");
+            out.push_str("[1,[],[]]");
             continue;
         };
         let asked = |name: &str| program.options.written.get(name).is_some_and(|v| v == "true");
@@ -675,6 +675,13 @@ fn emit_output(program: &Program, roots: &[String]) -> String {
             out.push(',');
             json_string(text, &mut out);
             out.push_str(if written.byte_order_mark && !name.ends_with(".map") { ",1]" } else { ",0]" });
+        }
+        out.push_str("],[");
+        for (j, d) in written.diagnostics.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            diagnostic(program, d, &mut out);
         }
         out.push_str("]]");
     }

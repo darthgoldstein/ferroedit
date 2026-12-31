@@ -208,7 +208,8 @@ const FEATURES = {
     expected: (ts, c) => JSON.stringify(service(ts, c).getCompilerOptionsDiagnostics().map((d) => diagnostic(ts, d))),
   },
   diagnostics: {
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')()],
+    // With the errors of the declaration files, where one is asked for.
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')(), ...require('./ts-check-declarations.cjs')().filter((c) => /error-|import-type/.test(c.name))],
     expected: (ts, c) => {
       const s = service(ts, c);
       return JSON.stringify(c.files.map(([name]) => s.getSemanticDiagnostics(name).map((d) => diagnostic(ts, d))));
@@ -415,10 +416,11 @@ const FEATURES = {
       const s = service(ts, c);
       const program = s.getProgram();
       return JSON.stringify(c.files.map(([name]) => {
-        if (!program.getSourceFile(name)) return [1, []];
+        if (!program.getSourceFile(name)) return [1, [], []];
         // Not options of the compiler: what `getEmitOutput` is asked for.
         const output = s.getEmitOutput(name, c.options?.askOnlyDts, c.options?.askForceDts);
-        return [output.emitSkipped ? 1 : 0, output.outputFiles.map((f) => [f.name, f.text, f.writeByteOrderMark ? 1 : 0])];
+        const why = (output.diagnostics ?? []).map((d) => diagnostic(ts, d));
+        return [output.emitSkipped ? 1 : 0, output.outputFiles.map((f) => [f.name, f.text, f.writeByteOrderMark ? 1 : 0]), why];
       }));
     },
   },

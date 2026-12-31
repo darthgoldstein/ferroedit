@@ -53,6 +53,57 @@ module.exports = () => {
   cases.push(one('strip', '/** @internal */\nexport const a = 1;\nexport class C { /** @internal */ x = 1; y = 2; }\n', { stripInternal: true }));
   cases.push(one('dir', written.consts, { declarationDir: 'types', outDir: 'out' }));
   cases.push(one('no-comments', written.comments, { removeComments: true }));
+  // Names that the declaration file cannot use, each with the error that says so.
+  const unusable = 'export function f() { class Local { private a = 1 } return new Local(); }\nexport const b = f();\n';
+  const errors = {
+    'error-anonymous-private': unusable,
+    'error-unique': 'declare const s: unique symbol;\nexport function f() { const local: unique symbol = null as any; return local; }\n',
+    'error-default': 'export default (class { private p = 1 });\n',
+    'error-extends': 'declare function mix(): new () => object;\nexport class A extends (class { private q = 1 }) {}\n',
+    'error-return': 'export class C { m() { return class { protected p = 1 }; } static s() { return class { private p = 1 }; } }\n',
+    'error-this': 'export const o = { m() { return this; }, self: null as unknown };\nexport class C { make() { return { me: this }; } }\n',
+  };
+  for (const [name, source] of Object.entries(errors)) {
+    cases.push(one(name, source, {}));
+    cases.push(one(`${name}-strict`, source, { strict: true, target: 9, module: 99 }));
+  }
+  // One of each place a private name can be met.
+  const names = {
+    'error-names-class': 'export default {} as any;\ninterface P { x: number }\ndeclare const p: P;\nclass Q { q = 1 }\nexport class C<T extends P> extends Q implements P {\n  x = 1;\n  a: P = p;\n  static b: P = p;\n  private c: P = p;\n  constructor(d: P, public e: P, private f: P) { super(); }\n  g(h: P): P { return h; }\n  static i(j: P) { return j; }\n  get k(): P { return p; }\n  set k(v: P) {}\n  static get l() { return p; }\n  static set l(v: P) {}\n  [n: string]: any;\n  m<U extends P>(u: U) { return u; }\n}\n',
+    'error-names-interface': 'export default 1;\ninterface P { x: number }\nexport interface I<T extends P = P> extends P {\n  a: P;\n  b(c: P): P;\n  <U extends P>(d: P): P;\n  new <V extends P>(e: P): P;\n  [f: string]: P;\n}\nexport type A<T extends P = P> = P | T;\nexport type M = { [K in keyof P]: P[K] };\nexport type F = <U extends P>(a: P) => P;\nexport type N = new (a: P) => P;\nexport type Z<T> = T extends infer U extends P ? U : never;\n',
+    'error-names-values': 'export {};\nclass L { private x = 1 }\ndeclare function make(): L;\nexport const a = make();\nexport let [b, c] = [make(), 1];\nexport const { d } = { d: make() };\nexport function f(x = make()) { return x; }\nexport const g = (y: L) => y;\nexport default make();\nexport const o = { m: make(), n(p: L) { return p; } };\n',
+    'error-names-alias': 'export default 1;\nimport fs = N.inner;\nnamespace N { export namespace inner { export interface T {} } }\nexport import other = fs;\nnamespace H { interface Hidden {} export const h: Hidden = {}; export function make(): Hidden { return {}; } }\nexport const v = H.make();\nexport const w = H.h;\nexport let q: typeof H.h;\n',
+  };
+  for (const [name, source] of Object.entries(names)) {
+    cases.push(one(name, source, {}));
+    cases.push(one(name + '-strict', source, { strict: true, target: 9, module: 99 }));
+  }
+  // A module a type comes from is named as an import in the file would name it.
+  const lib = ['lib/shapes.ts', 'export interface Shape { s: number }\nexport class Box<T> { v!: T }\nexport enum Kind { A, B }\nexport function make(): Shape { return { s: 1 }; }\nexport function box(): Box<Shape> { return new Box(); }\nexport const kind = () => Kind.A;\nexport namespace NS { export interface Inner { n: 1 } export const inner: Inner = { n: 1 }; }\n'];
+  const barrel = ['lib/index.ts', 'export * from "./shapes";\nimport { make } from "./shapes";\nexport const again = make;\n'];
+  for (const [name, user] of Object.entries({
+    'import-type': 'import { make, box, kind, NS } from "./lib/shapes";\nexport const a = make();\nexport const b = box();\nexport const c = kind();\nexport const d = NS.inner;\nexport class C { e = make(); f() { return box(); } }\nexport default make;\n',
+    'import-type-index': 'import { again } from "./lib";\nexport const a = again();\n',
+    'import-type-extension': 'import { again } from "./lib/index.js";\nexport const a = again();\n',
+    'import-type-namespace': 'import * as s from "./lib/shapes";\nexport const a = s.make();\nexport const b = s.box();\n',
+  })) {
+    cases.push({ name: 'declarations-' + name, files: [lib, barrel, ['main.ts', user]], options: { declaration: true, module: 99, target: 9, moduleResolution: 2 } });
+  }
+  cases.push({ name: 'declarations-import-type-package', files: [['node_modules/dep/index.d.ts', 'export interface Deep { d: number }\nexport declare function get(): Deep;\n'], ['node_modules/@types/other/sub.d.ts', 'export interface S { s: 1 }\nexport declare const s: S;\n'], ['app/a.ts', 'import { get } from "dep";\nimport { s } from "other/sub";\nexport const mine = { get, s };\n'], ['app/main.ts', 'import { mine } from "./a";\nexport const value = mine.get();\nexport const other = mine.s;\n']], options: { declaration: true, module: 1, target: 9, moduleResolution: 2 } });
+  cases.push({ name: 'declarations-error-other-module', files: [['other.ts', 'interface Secret { s: number }\nexport function get(): Secret { return { s: 1 }; }\nexport class K { private p = 1; }\nexport const anon = class { private z = 1; };\n'], ['main.ts', 'import { get, anon } from "./other";\nexport const value = get();\nexport const made = new anon();\nexport class D { field = get(); m() { return get(); } }\nexport default get;\n']], options: { declaration: true, module: 99, target: 9 } });
+  cases.push({ name: 'declarations-error-unsafe-import', files: [['node_modules/dep/node_modules/deep/index.d.ts', 'export interface Deep { d: number }\n'], ['node_modules/dep/index.d.ts', 'import { Deep } from "deep";\nexport declare function get(): Deep;\n'], ['main.ts', 'import { get } from "dep";\nexport const value = get();\n']], options: { declaration: true, module: 1, target: 9, moduleResolution: 2 } });
+  for (const [name, source] of Object.entries({
+    'why-isolated': 'export const a = 1 + 1;\nexport let b;\nexport function f(x, y = Math.random()) { return "x"; }\nexport const g = () => {};\nexport class C { p = Math.PI; m() {} get q() { return this.p; } set r(v) {} }\nexport default 1 + 2;\n',
+    'why-isolated-shapes': 'declare function make(): any;\nconst n = 1;\nexport const o = { a: make(), b: { c: make() }, ...o2, n, [make()]: 1, m() {} };\ndeclare const o2: {};\nexport const arr = [1, 2];\nexport const t = [1, make(), ...arr] as const;\nexport class D extends make() {}\nexport enum E { x = n, y = "s".length }\nexport function h() {}\nh.p = 1;\n',
+    'why-isolated-more': 'declare function make(): any;\nexport const u = undefined;\nexport const n = null;\nexport const t = `a${1}b`;\nexport const s = `plain`;\nexport const neg = -1;\nexport const par = ((1 as number));\nexport const sat = (make() satisfies number) as number;\nexport const fnType = (a: string, b = 1, ...c: number[]): void => {};\nexport const fnBad = (a = make()) => make();\nexport const fnOne = function (x: number) { return x as number; };\nexport const cls = class {};\nexport function f(a = 1, b?: string, c: number = 2, d: string) { return 1; }\nexport function g(p?: number) { if (p) return 1; return 2; }\nexport async function h() { return 1; }\nexport function* gen() { yield 1; }\n',
+    'why-isolated-objects': 'declare function make(): any;\nexport const o = { a: 1, b: "x", c: true, d: { e: [1] }, f: () => 1, g(): number { return 1; }, h() { return make(); }, get i() { return make(); }, set i(v) {}, get j(): string { return ""; }, set k(v: number) {} };\nexport const c = { a: [1, make()], b: [...[1]] } as const;\nexport let arr = [[1]] as const, bad = [make()] as const;\n',
+    'why-isolated-classes': 'declare function make(): any;\ndeclare function Base(): new () => object;\nexport class C extends Base() {\n  a = 1;\n  readonly b = "b";\n  static c = make();\n  d?: number;\n  e = null;\n  private f = make();\n  #g = make();\n  constructor(public h = make(), private i = 1, readonly j = 2) { super(); }\n  get k() { return 1; }\n  get l(): number { return 1; }\n  set l(v) {}\n  get m() { return make(); }\n  set m(v: string) {}\n  set n(v) {}\n  o(p = make(), q = 1) {}\n  r() { return this; }\n  [s: string]: any;\n}\nexport interface I { [make()]: number; }\nexport type T = typeof make;\n',
+    'why-isolated-enums': 'const x = 1;\ndeclare const y: number;\nexport enum E { a = 1, b = a << 1, c = E.b + 1, d = x, f = "s".length }\nexport enum F { g = E.a, h = E.d }\nexport function ex() {}\nex.prop = 1;\nex["other"] = 2;\nexport const arrow = () => {};\narrow.p = "";\nexport default { a: make() };\ndeclare function make(): any;\n',
+    'why-isolated-undefined': 'export function f(a = 1, b: string) {}\nexport function g(a: number | string = 1, b: () => void) {}\nexport class C { constructor(public a = 1, b: number) {} m(x: typeof C = C, y: number) {} }\n',
+  })) {
+    cases.push(one(name, source, { isolatedDeclarations: true }));
+    cases.push(one(name + '-strict', source, { isolatedDeclarations: true, strict: true, target: 9, module: 99 }));
+  }
   for (const [name, source, options] of [
     ['consts', written.consts, {}], ['private-types', written['private-types'], { declaration: false }], ['inaccessible', 'export function f() { class Local { private a = 1 } return new Local(); }\nexport const b = 2;\n', {}],
     ['no-emit', written.consts, { noEmit: true }], ['errors', 'export const a: number = "x";\n', { noEmitOnError: true }],

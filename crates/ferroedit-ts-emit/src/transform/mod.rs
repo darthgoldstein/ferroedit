@@ -18,7 +18,7 @@ mod rewrite;
 mod typescript;
 mod using;
 
-pub use declarations::{DeclarationOptions, DeclarationResolver, Literal, Visibility, Written};
+pub use declarations::{Problem, Reported, DeclarationOptions, DeclarationResolver, Literal, Visibility, Written};
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
@@ -171,6 +171,8 @@ pub struct Declared {
     pub complete: bool,
     /// Whether the file holds something that is not ported.
     pub unsupported: bool,
+    /// What it could not say, in the order met.
+    pub diagnostics: Vec<Reported>,
 }
 
 pub fn declarations(
@@ -180,7 +182,7 @@ pub fn declarations(
     options: &DeclarationOptions,
 ) -> Declared {
     let mut factory = Factory::new(tree.clone());
-    let (complete, ported) = declarations::transform(&mut factory, resolver, text, crate::printer::line_starts(text), options);
+    let (complete, ported, diagnostics) = declarations::transform(&mut factory, resolver, text, crate::printer::line_starts(text), options);
     factory.name_temporaries();
-    Declared { tree: factory.tree, nodes: factory.nodes, complete, unsupported: !ported }
+    Declared { tree: factory.tree, nodes: factory.nodes, complete, unsupported: !ported, diagnostics }
 }

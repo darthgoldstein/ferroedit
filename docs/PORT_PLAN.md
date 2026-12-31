@@ -1598,12 +1598,15 @@ divergences.
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
     output (2,432 of 2,432 cases, 6 more skipped). Not ported, and answered with nothing
     written: ES3. Declaration files of TypeScript sources are written, also as one file under
-    `outFile` (`ts-check-run.cjs --feature=declarations`: 305 of 311 cases match; not in CI until
-    it passes). Failing or missing there: under `declarationMap`, the positions of comments and
-    of parameters inside an inferred type are not mapped (the 6 cases); declaration files of
-    JavaScript sources are not written; `getEmitOutput` returns `emitSkipped` but not the
-    diagnostics that say why a declaration file was not written; `<reference>` directives with
-    `preserve="true"` are not carried over. Source maps are written beside the source or inline. Where
+    `outFile`, and the errors they report (names that cannot be used, and those of
+    `isolatedDeclarations`) come with the output and with the semantic errors
+    (`ts-check-run.cjs --feature=declarations`: 346 of 352 cases match; not in CI until it
+    passes). Failing or missing there: under `declarationMap`, the positions of comments and of
+    parameters inside an inferred type are not mapped (the 6 cases); declaration files of
+    JavaScript sources are not written; `<reference>` directives with `preserve="true"` are not
+    carried over; the quick fix for the `isolatedDeclarations` errors
+    (`fixMissingTypeAnnotationOnExports`) is not ported; the error for a property that cannot
+    be serialized (4118) is not reported. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.

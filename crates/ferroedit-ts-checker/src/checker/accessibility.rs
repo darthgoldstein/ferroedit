@@ -1,6 +1,9 @@
 //! Which names a symbol can be reached by from a place in a file: the chain the node builder
 //! writes for it there.
 
+use ferroedit_ts_emit::transform::Problem;
+
+use super::declaration_emit::Tracked;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
@@ -305,7 +308,7 @@ impl<'p> Checker<'p> {
         container != 0 && self.alias_for_symbol_in_container(container, symbol) != 0
     }
 
-    fn external_module_container(&mut self, declaration: Node) -> SymbolId {
+    pub(crate) fn external_module_container(&mut self, declaration: Node) -> SymbolId {
         let node = self.find_ancestor(declaration, |c, n| {
             c.is_ambient_module(n) || (c.kind(n) == k::SOURCE_FILE && c.is_external_or_common_js_module(n.file))
         });
@@ -490,17 +493,15 @@ impl<'p> Checker<'p> {
             return;
         }
         if let Some(tracked) = self.tracked_symbols.as_mut() {
-            if !tracked.contains(&(symbol, meaning)) {
-                tracked.push((symbol, meaning));
-            }
+            tracked.push(Tracked::Symbol(symbol, meaning));
         }
     }
 
     /// What a declaration file cannot say was written (`reportInaccessibleUniqueSymbolError` and
     /// its like).
-    pub(crate) fn cannot_be_declared(&mut self) {
+    pub(crate) fn cannot_be_declared(&mut self, why: Problem) {
         if let Some(tracked) = self.tracked_symbols.as_mut() {
-            tracked.push((0, 0));
+            tracked.push(Tracked::Problem(why));
         }
     }
 

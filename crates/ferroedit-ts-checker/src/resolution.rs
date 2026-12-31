@@ -343,8 +343,9 @@ impl Resolver<'_> {
                     }
                 }
             }
+            // A relative name is in a folder of the current directory, which is looked in last.
             let parent = directory_path(&current).to_string();
-            if parent == current || parent.is_empty() {
+            if parent == current {
                 return None;
             }
             current = parent;

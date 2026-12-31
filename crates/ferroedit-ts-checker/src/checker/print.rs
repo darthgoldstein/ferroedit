@@ -2,6 +2,7 @@
 //! keeping how tightly each piece binds so that the parentheses come out where the printer puts
 //! them, and truncates as the node builder does.
 
+use ferroedit_ts_emit::transform::Problem;
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
 use ferroedit_ts_syntax::chars::{is_identifier_start, is_identifier_text, leading_comment_ranges};
@@ -327,7 +328,11 @@ impl<'p> Checker<'p> {
         if unique {
             builder.flags |= tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE;
         }
-        self.print_type(t, &mut builder).text
+        let text = self.print_type(t, &mut builder).text;
+        if builder.truncating {
+            self.cannot_be_declared(Problem::Truncation);
+        }
+        text
     }
 
     /// The return type, or type predicate, of a signature as a declaration file writes it.
@@ -713,7 +718,7 @@ impl<'p> Checker<'p> {
                     builder.length += 6;
                     return self.print_symbol(symbol, builder, sf::VALUE, None);
                 }
-                self.cannot_be_declared();
+                self.cannot_be_declared(Problem::UniqueSymbol);
             }
             builder.length += 13;
             return Printed::of(Shape::Operator, utf16("unique symbol"));
@@ -738,7 +743,7 @@ impl<'p> Checker<'p> {
         }
         if type_flags & tf::TYPE_PARAMETER != 0 && self.type_parameter(t).is_this_type {
             if builder.flags & (1 << 22) != 0 {
-                self.cannot_be_declared();
+                self.cannot_be_declared(Problem::This);
             }
             return keyword(builder, "this", 4);
         }
@@ -1238,7 +1243,7 @@ impl<'p> Checker<'p> {
         symbol != 0
             && self.symbol(symbol).flags & sf::CLASS != 0
             && self.symbol(symbol).value_declaration.is_some()
-            && self.symbol_accessibility(symbol, enclosing, sf::VALUE, false).is_none()
+            && self.symbol_accessibility(symbol, enclosing, sf::VALUE, false).is_hidden()
     }
 
     /// The same for the class itself: an expression has no name to write.
@@ -1247,7 +1252,7 @@ impl<'p> Checker<'p> {
         declaration.is_some()
             && matches!(self.kind(declaration), k::CLASS_DECLARATION | k::CLASS_EXPRESSION)
             && (self.kind(declaration) != k::CLASS_DECLARATION
-                || self.symbol_accessibility(symbol, enclosing, meaning, false).is_none())
+                || self.symbol_accessibility(symbol, enclosing, meaning, false).is_hidden())
     }
 
     fn type_alias_of_type_literal(&mut self, t: TypeId) -> SymbolId {
@@ -1353,7 +1358,8 @@ impl<'p> Checker<'p> {
                 }
                 // A class written out cannot keep a member to itself.
                 if self.get_declaration_modifier_flags_from_symbol(property, false) & (mf::PRIVATE | mf::PROTECTED) != 0 {
-                    self.cannot_be_declared();
+                    let name = self.symbol_name(property);
+                    self.cannot_be_declared(Problem::PrivateProperty(name));
                 }
             }
             if self.truncation_reached(builder) && i + 2 < properties.len() - 1 {
@@ -2490,6 +2496,15 @@ impl<'p> Checker<'p> {
         let quoted_name = name.len() > 1 && name.first() == Some(&34) && name.last() == Some(&34);
         if file.is_some() && !self.is_external_or_common_js_module(file.file) {
             return None;
+        }
+        // A declaration file names a module as an import in its file would.
+        if let (true, Some(from), true) = (self.tracked_symbols.is_some(), self.declaring, file.is_some()) {
+            if let Some(specifier) = self.declared_specifier(from, symbol, file.file) {
+                if String::from_utf16_lossy(&specifier).contains("/node_modules/") {
+                    self.cannot_be_declared(Problem::UnsafeImport(specifier.clone()));
+                }
+                return Some(specifier);
+            }
         }
         // Without a file to write it from, TypeScript takes the quoted name of the module.
         if quoted_name {

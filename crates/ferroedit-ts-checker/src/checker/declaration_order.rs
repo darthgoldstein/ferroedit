@@ -121,9 +121,15 @@ impl<'p> Checker<'p> {
         if declaration.file != usage.file {
             let module = self.program.options.emit_module_kind() != 0;
             let either_module = self.is_external_module(declaration.file) || self.is_external_module(usage.file);
-            // `outFile` is never set in the editor, so files are not ordered.
-            let _ = (module, either_module);
-            return true;
+            // Only the files that are written as one have an order among them.
+            if module && either_module
+                || self.program.options.text("outFile").is_none()
+                || self.is_in_type_query(usage)
+                || self.node_flags(declaration) & node_flags::AMBIENT != 0
+            {
+                return true;
+            }
+            return self.is_used_in_function_or_instance_property(usage, declaration, container) || declaration.file <= usage.file;
         }
         if self.node_flags(usage) & node_flags::JSDOC != 0 || self.is_in_type_query(usage) || self.is_in_ambient_or_type_node(usage) {
             return true;

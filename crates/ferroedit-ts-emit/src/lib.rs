@@ -12,4 +12,4 @@ pub mod transform;
 pub mod writer;
 
 pub use node::{EmitNode, EmitNodes};
-pub use printer::{print_file, Printer, PrinterOptions};
+pub use printer::{print_bundle, print_file, BundleFile, Printer, PrinterOptions};

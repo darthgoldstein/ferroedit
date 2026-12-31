@@ -115,7 +115,10 @@ impl CommonJs<'_> {
 
         self.f.helpers = helpers;
         let body = self.block(body, true);
-        self.f.module_body = body;
+        // The helpers stay at the head of the one file that the program is written as.
+        if !self.options.bundle {
+            self.f.module_body = body;
+        }
         let export = self.f.identifier(&self.export_function.clone());
         let context = self.context_name();
         let parameters = vec![self.parameter(export), self.parameter(context)];
@@ -123,7 +126,8 @@ impl CommonJs<'_> {
         let dependencies: Vec<NodeId> = groups.iter().map(|g| g.specifier).collect();
         let dependencies = self.f.list(dependencies);
         let dependencies = self.f.make(k::ARRAY_LITERAL_EXPRESSION, &[(F::Elements, dependencies)]);
-        let mut arguments: Vec<NodeId> = self.parsed.module_name.clone().map(|name| self.f.string(&name)).into_iter().collect();
+        let name = self.options.bundle_name.clone().or_else(|| self.parsed.module_name.clone());
+        let mut arguments: Vec<NodeId> = name.map(|name| self.f.string(&name)).into_iter().collect();
         arguments.push(dependencies);
         arguments.push(function);
         let register = self.method("System", "register", arguments);
@@ -184,13 +188,12 @@ impl CommonJs<'_> {
             if specifier == 0 || self.kind(specifier) != k::STRING_LITERAL {
                 continue;
             }
+            // Grouped by the name the module is asked for by.
+            let specifier = self.module_specifier(specifier);
             let text = self.text(specifier);
             match groups.iter_mut().find(|g| self.f.tree.text(g.specifier) == text.as_slice()) {
                 Some(group) => group.imports.push(import),
-                None => {
-                    let specifier = self.module_specifier(specifier);
-                    groups.push(Group { specifier, imports: vec![import] });
-                }
+                None => groups.push(Group { specifier, imports: vec![import] }),
             }
         }
         groups

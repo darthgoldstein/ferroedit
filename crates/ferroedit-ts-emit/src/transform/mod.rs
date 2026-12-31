@@ -16,7 +16,7 @@ mod typescript;
 mod using;
 
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
-use ferroedit_ts_syntax::hash::HashMap;
+use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
 use crate::factory::Factory;
 use crate::node::{EmitNodes, Substitutions};
@@ -52,6 +52,11 @@ pub trait Resolver {
     /// The names inside a decorated class that refer to the class itself.
     fn class_references(&mut self, class: NodeId) -> Vec<(NodeId, NodeId)>;
     fn is_unique_local_name(&mut self, name: &[u16], container: NodeId) -> bool;
+    /// The name the file that `specifier` resolves to is asked for by, where it is not by
+    /// what is written: its `amd-module` name, or its place in the one file written.
+    fn external_module_name(&mut self, _specifier: NodeId) -> Option<Vec<u16>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,6 +83,12 @@ pub struct Options {
     pub import_helpers: bool,
     pub use_define_for_class_fields: bool,
     pub rewrite_import_extensions: bool,
+    /// Whether the program is written as one file (`outFile`).
+    pub bundle: bool,
+    /// The name of this file's module in that one.
+    pub bundle_name: Option<Vec<u16>>,
+    /// The names generated for the files written before this one in it.
+    pub generated: HashSet<Vec<u16>>,
     pub always_strict: bool,
     pub preserve_const_enums: bool,
     pub isolated_modules: bool,
@@ -96,10 +107,13 @@ pub struct Transformed {
     pub block_helpers: HashMap<NodeId, String>,
     /// Whether the file holds something that is not ported: its output is then not to be used.
     pub unsupported: bool,
+    /// The names that no file written after this one may generate.
+    pub generated: HashSet<Vec<u16>>,
 }
 
 pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options: &Options) -> Transformed {
     let mut factory = Factory::new(tree.clone());
+    factory.generated = options.generated.clone();
     let mut substitutions = Substitutions::default();
     typescript::transform(&mut factory, &mut substitutions, text, resolver, options);
     decorators::transform(&mut factory, &mut substitutions, resolver, options);
@@ -117,5 +131,5 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
         factory.block_helpers.insert(factory.module_body, helpers.join("\n"));
         helpers.clear();
     }
-    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, block_helpers: factory.block_helpers, unsupported: !complete }
+    Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, block_helpers: factory.block_helpers, unsupported: !complete, generated: factory.generated }
 }

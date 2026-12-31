@@ -384,7 +384,7 @@ impl CommonJs<'_> {
     }
 
     fn import_default(&mut self, value: NodeId) -> NodeId {
-        self.f.helper(h::IMPORT_DEFAULT_PRIORITY, h::IMPORT_DEFAULT);
+        self.f.late_helper(h::IMPORT_DEFAULT);
         self.call_helper("__importDefault", vec![value])
     }
 
@@ -420,7 +420,14 @@ impl CommonJs<'_> {
 
     /// The specifier as a module is asked for by: a clone, which is not mapped.
     fn module_specifier(&mut self, specifier: NodeId) -> NodeId {
-        if self.kind(specifier) == k::STRING_LITERAL { self.f.clone_node(specifier) } else { specifier }
+        if self.kind(specifier) != k::STRING_LITERAL {
+            return specifier;
+        }
+        let parsed = (specifier as usize) < self.parsed.nodes.len();
+        match parsed.then(|| self.resolver.external_module_name(specifier)).flatten() {
+            Some(name) => self.f.string(&name),
+            None => self.f.clone_node(specifier),
+        }
     }
 
     fn require(&mut self, declaration: NodeId) -> NodeId {
@@ -519,7 +526,7 @@ impl CommonJs<'_> {
                 _ => unaliased.push(specifier),
             }
         }
-        let module_name = self.parsed.module_name.clone().map(|name| self.f.string(&name));
+        let module_name = self.options.bundle_name.clone().or_else(|| self.parsed.module_name.clone()).map(|name| self.f.string(&name));
         let mut dependencies = vec![self.string("require"), self.string("exports")];
         dependencies.extend(aliased);
         dependencies.extend(unaliased);
@@ -1696,7 +1703,9 @@ impl CommonJs<'_> {
                 let field = if kind == k::CALL_EXPRESSION { F::Expression } else { F::Tag };
                 let callee = self.child(n, field);
                 // The Node formats and `preserve` leave `import()` as it is.
-                if self.kind(callee) == k::IMPORT_KEYWORD && !matches!(self.options.module_option, 100..=199 | 200) {
+                // With no module system, a target that has `import()` keeps it.
+                let kept = self.options.module_option == 0 && self.options.target >= 7;
+                if self.kind(callee) == k::IMPORT_KEYWORD && !kept && !matches!(self.options.module_option, 100..=199 | 200) {
                     return Visited::One(self.import_call(n));
                 }
                 if self.kind(callee) == k::IDENTIFIER {
@@ -1836,8 +1845,16 @@ impl CommonJs<'_> {
 
     /// `import("m")` as `Promise.resolve().then(() => require("m"))`.
     fn import_call(&mut self, n: NodeId) -> NodeId {
-        let argument = self.elements(n, F::Arguments).first().copied().unwrap_or(0);
-        let argument = self.one(argument);
+        let written = self.elements(n, F::Arguments).first().copied().unwrap_or(0);
+        let mut argument = self.one(written);
+        // A module that goes by another name than the one written is asked for by it.
+        if written != 0 && self.kind(written) == k::STRING_LITERAL && (written as usize) < self.parsed.nodes.len() {
+            if let Some(name) = self.resolver.external_module_name(written) {
+                if self.kind(argument) != k::STRING_LITERAL || self.f.tree.text(argument) != name.as_slice() {
+                    argument = self.f.string(&name);
+                }
+            }
+        }
         if self.options.target < 2 {
             self.unsupported = true;
         }

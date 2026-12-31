@@ -21,7 +21,7 @@ pub(crate) fn emitted_files(program: &Program) -> Vec<&str> {
     program
         .files
         .iter()
-        .filter(|f| !f.tree.is_declaration_file && !f.is_default_lib && !f.file_name.contains("/node_modules/"))
+        .filter(|f| !f.tree.is_declaration_file && !f.is_default_lib && !f.external_library)
         // JSON is only written somewhere else than where it is.
         .filter(|f| !f.file_name.ends_with(".json") || o.text("outDir").is_some() || o.text("outFile").is_some())
         .map(|f| f.file_name.as_str())

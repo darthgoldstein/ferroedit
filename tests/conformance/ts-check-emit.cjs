@@ -336,6 +336,70 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
     }
   }
   cases.push({ name: 'extensions-javascript', files: [['file:///main.js', 'const a = require("./a.ts");\nconst b = require(a);\nimport("./c.ts");\nexport const d = 1;\n']], options: { rewriteRelativeImportExtensions: true, allowJs: true, module: 1, outDir: 'file:///out' } });
+  // One file for the whole program.
+  const scripts = [
+    ['file:///main.ts', '/// <reference path="./first.ts" />\n// about main\n"use strict";\nvar fromMain = fromFirst + 1;\nclass B extends A { m() { return { ...this }; } }\nasync function f() { await fromMain; }\n'],
+    ['file:///first.ts', '#!/usr/bin/env node\n/* head */\n\n// about first\nconst fromFirst = 1;\nclass A {}\nenum E { a }\nnamespace N { export const x = E.a; }\nasync function g() { const { a, ...b } = {} as any; }\n'],
+  ];
+  const modules = [
+    ['file:///main.ts', 'import d, { v } from "./lib/dep";\nimport * as ns from "lib/dep";\nexport * from "./lib/dep";\nimport "./side";\nimport type { T } from "./lib/dep";\nexport const a = [d, v, ns];\nexport const later = () => import("./lib/dep");\n'],
+    ['file:///lib/dep.ts', 'export default function def() {}\nexport const v = 1;\nexport interface T {}\n'],
+    ['file:///side.ts', 'declare var side: any;\nside = 1;\n'],
+    ['file:///other.ts', 'import d from "./lib/dep";\nexport = d;\n'],
+    ['file:///named.ts', '/// <amd-module name="chosen" />\n/// <amd-dependency path="legacy" name="l" />\nimport * as other from "./other";\nexport const o = other;\n'],
+  ];
+  for (const [kind, options] of [['none', {}], ['commonjs', { module: 1 }], ['amd', { module: 2 }], ['system', { module: 4 }], ['es2015', { target: 2 }]]) {
+    cases.push({ name: `outfile-scripts-${kind}`, files: scripts, options: { outFile: 'file:///out.js', ...options } });
+    cases.push({ name: `outfile-scripts-${kind}-map`, files: scripts, options: { outFile: 'file:///out/all.js', sourceMap: true, ...options } });
+    cases.push({ name: `outfile-modules-${kind}`, files: modules, options: { outFile: 'file:///out.js', ...options } });
+  }
+  for (const [name, options] of [['helpers', { module: 2, importHelpers: true, target: 2 }], ['interop', { module: 2, esModuleInterop: true }], ['base', { module: 4, baseUrl: 'file:///', rootDir: 'file:///', inlineSourceMap: true }], ['over', { outFile: 'file:///main.ts' }], ['declarations-only', { emitDeclarationOnly: true }]]) {
+    cases.push({ name: `outfile-${name}`, files: modules, options: { outFile: 'file:///out.js', ...options } });
+  }
+
+  // Names, helpers and directives shared across the files of one output.
+  const shared = [
+    ['file:///a.ts', '"use client";\n// a\n\n"use strict";\nimport { x } from "./b";\nclass A { static s = 1; #p = x; m(o: any) { const { a, ...rest } = o ?? {}; return [this.#p, rest, a?.b]; } }\nexport default A;\nexport async function f() { for await (const v of []) v; }\n'],
+    ['file:///b.ts', '// b starts\n"use client";\n"use other";\n// after\nexport const x = 1;\nclass A { static s = 2; #p = x; m(o: any) { const { a, ...rest } = o ?? {}; return [this.#p, rest, a?.b]; } }\nexport { A };\nexport async function f() { for await (const v of []) v; }\nimport data from "./data.json";\nexport const d = data;\n'],
+    ['file:///c.tsx', 'import * as b from "./b";\nimport m = require("./b");\nimport "pkg";\nimport { named } from "./named";\ndeclare const React: any;\ndeclare function dec(x: any, c: any): any;\nexport const e = <div {...b}>{m.x}{named}</div>;\n@dec export class D {}\nexport * as ns from "./named";\n'],
+    ['file:///named.ts', '/// <amd-module name="chosen/name" />\nexport const named = 1;\n'],
+    ['file:///data.json', '{ "a": 1, "b": [true, null] }'],
+    ['file:///plain.ts', 'const plain = 1;\nclass A { static s = plain; #p = 2; m(o: any) { const { a, ...rest } = o ?? {}; return [this.#p, rest]; } }\n'],
+    ['file:///empty.ts', ''],
+    ['file:///node_modules/pkg/index.ts', 'export const pkg = 1;\n'],
+    ['file:///types.d.ts', 'declare const ambient: number;\n'],
+  ];
+  const settings = { resolveJsonModule: true, jsx: 2, moduleResolution: 2, allowSyntheticDefaultImports: true };
+  for (const [name, options] of [
+    ['amd', { module: 2, target: 4, sourceMap: true }], ['system', { module: 4, target: 4, inlineSources: true, sourceMap: true }],
+    ['amd-new', { module: 2 }], ['none', { module: 0 }], ['unset', {}], ['lowered', { module: 2, target: 2, esModuleInterop: true }],
+    ['imported', { module: 4, target: 2, importHelpers: true }], ['quiet', { module: 2, target: 2, noEmitHelpers: true, removeComments: true, newLine: 0, emitBOM: true }],
+    ['roots', { module: 2, sourceRoot: 'file:///src', mapRoot: 'maps', sourceMap: true }], ['mapped', { module: 2, mapRoot: 'file:///maps', inlineSourceMap: true, outFile: 'file:///dist/all.js' }],
+    ['strict', { module: 2, strict: true, noEmitOnError: true }], ['outdir', { module: 2, outDir: 'file:///dist' }],
+  ]) {
+    cases.push({ name: `outfile-shared-${name}`, files: shared, options: { outFile: 'file:///out.js', ...settings, ...options } });
+  }
+  for (const [name, options] of [['amd', { module: 2 }], ['commonjs', { module: 1 }], ['esnext', { module: 99 }], ['system', { module: 4 }]]) {
+    cases.push({ name: `outfile-named-${name}`, files: shared.slice(0, 5), options: { ...settings, ...options } });
+    cases.push({ name: `outfile-json-${name}`, files: shared.slice(0, 5), options: { ...settings, ...options, outDir: 'file:///dist' } });
+  }
+
+  cases.push({ name: 'outfile-json-map', files: shared.slice(0, 5), options: { ...settings, module: 2, outDir: 'file:///dist', sourceMap: true } });
+  cases.push({ name: 'outfile-json-inline', files: shared.slice(0, 5), options: { ...settings, outDir: 'file:///dist', inlineSourceMap: true, inlineSources: true } });
+
+  for (const [name, options] of [['script', { module: 0 }], ['system', { module: 4 }], ['commonjs', { module: 1 }]]) {
+    cases.push({ name: `directives-${name}`, files: [['file:///main.ts', '// head\n"use client";\n// middle\n"use other";\nconst a = 1;\n']], options: { ...options, strict: true } });
+    for (const target of [4, 9]) {
+      cases.push({ name: `system-private-${name}-${target}`, files: [['file:///main.ts', 'export class A { static s = 1; #p = 2; #m() { return this.#p; } static #q = 3; get() { return this.#m() + A.#q; } }\nclass B { #x = 1; f() { return this.#x; } }\n']], options: { ...options, target } });
+    }
+  }
+
+  for (const [name, source] of [['exports', 'export const a = 1;\nexport default function f() {}\nexport * from "./m";\nimport d from "./m";\nd;\nexport const g = () => import("./m");\n'], ['equals', 'import m = require("./m");\nexport = m;\n'], ['script', 'const a = 1;\nclass A {}\n']]) {
+    for (const [kind, options] of [['', {}], ['-helpers', { importHelpers: true, esModuleInterop: true }], ['-strict', { strict: true, target: 2 }]]) {
+      cases.push({ name: `directives-none-${name}${kind}`, files: [['file:///main.ts', source], ['file:///m.ts', 'const m = 1;\nexport default m;\n']], options: { module: 0, ...options } });
+    }
+  }
+
   // Object rest before ES2018.
   for (const [name, source] of [
     ['declarations', 'declare const o: any;\nconst { a, ...r } = o;\nlet { b: { c, ...d } = {}, e = 1, ["f"]: g, 2: h, ...i } = o, z = 1;\nvar [{ ...j }, k = 2] = o;\nconst { ...l } = o.p;\n'],

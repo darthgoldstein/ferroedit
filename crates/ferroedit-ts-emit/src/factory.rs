@@ -157,6 +157,14 @@ impl Factory {
         }
     }
 
+    /// A helper without a priority that a module transform asks for, after every other
+    /// transform has had its say.
+    pub fn late_helper(&mut self, text: &'static str) {
+        if !self.helpers.iter().any(|h| h.2 == text) {
+            self.helpers.push((u8::MAX, u32::MAX, text));
+        }
+    }
+
     /// A helper without a priority, asked for by what stands at `place` in the source.
     pub fn helper_at(&mut self, place: u32, text: &'static str) {
         match self.helpers.iter_mut().find(|h| h.2 == text) {
@@ -387,8 +395,10 @@ impl Factory {
         }
     }
 
+    /// Whether the name is one that is made up once everything is transformed
+    /// (`isGeneratedIdentifier`): it has no text yet, so it cannot be copied.
     pub fn is_temporary(&self, n: NodeId) -> bool {
-        self.temporaries.contains(&n)
+        self.temporaries.contains(&n) || self.unique_bases.contains_key(&n) || self.private_variables.contains_key(&n)
     }
 
     /// Names the temporaries `_a`, `_b`, … as they first appear in each function.

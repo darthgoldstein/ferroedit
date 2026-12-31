@@ -102,7 +102,7 @@ impl Visitor for Calls<'_> {
         let replaced = if kind == k::STRING_LITERAL || literal && kept {
             specifier(self.f, self.options, first)
         } else {
-            self.f.helper(u8::MAX, h::REWRITE_RELATIVE_IMPORT_EXTENSION);
+            self.f.late_helper(h::REWRITE_RELATIVE_IMPORT_EXTENSION);
             self.f.late_helpers.insert(h::REWRITE_RELATIVE_IMPORT_EXTENSION);
             let name = self.f.helper_name("__rewriteRelativeImportExtension");
             let mut passed = vec![first];

@@ -1012,7 +1012,6 @@ impl TypeScript<'_> {
             return;
         }
         let mut statements = self.elements(root, F::Statements);
-        let mut prologue = 0;
         for &s in &statements {
             if self.kind(s) != k::EXPRESSION_STATEMENT || self.kind(self.child(s, F::Expression)) != k::STRING_LITERAL {
                 break;
@@ -1020,12 +1019,12 @@ impl TypeScript<'_> {
             if self.f.tree.text(self.child(s, F::Expression)) == units("use strict").as_slice() {
                 return;
             }
-            prologue += 1;
         }
+        // Ahead of the other directives.
         let text = self.f.string(&units("use strict"));
         let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, text)]);
         self.f.info(statement).starts_on_new_line = Some(true);
-        statements.insert(prologue, statement);
+        statements.insert(0, statement);
         let list = self.f.tree.list(root, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
         let slot = self.f.list_at(statements, list.0, list.1);
         self.f.tree.root = self.f.update(root, &[(F::Statements, slot)]);

@@ -2,8 +2,8 @@
 //! file's JavaScript.
 
 use ferroedit_ts_emit::source_map::Generator;
-use ferroedit_ts_emit::transform::{transform, Constant, Options, Resolver};
-use ferroedit_ts_emit::{Printer, PrinterOptions};
+use ferroedit_ts_emit::transform::{transform, Constant, Options, Resolver, Transformed};
+use ferroedit_ts_emit::{print_bundle, BundleFile, Printer, PrinterOptions};
 use ferroedit_ts_syntax::ast::flags as node_flags;
 use ferroedit_ts_syntax::hash::HashSet;
 use ferroedit_ts_syntax::utilities as u;
@@ -61,6 +61,13 @@ fn map_root(program: &Program, name: &str) -> Option<(String, bool)> {
     Some((if relative { combine_paths(&source_directory(program), &directory) } else { directory }, relative))
 }
 
+/// What `mapRoot` comes to for the one file that the program is written as.
+fn bundle_map_root(program: &Program) -> Option<(String, bool)> {
+    let root = program.options.text("mapRoot")?.replace('\\', "/");
+    let relative = root_length(&root) == 0;
+    Some((if relative { combine_paths(&source_directory(program), &root) } else { root }, relative))
+}
+
 /// The name a file is written as, or `None` where the file has no JavaScript of its own.
 fn output_name(program: &Program, name: &str) -> Option<String> {
     let options = &program.options;
@@ -70,7 +77,7 @@ fn output_name(program: &Program, name: &str) -> Option<String> {
     // A JavaScript file is only written to another directory than its own.
     let extensions: &[(&str, &str)] = &[
         (".ts", ".js"), (".tsx", if preserve { ".jsx" } else { ".js" }), (".mts", ".mjs"), (".cts", ".cjs"),
-        (".js", ".js"), (".jsx", if preserve { ".jsx" } else { ".js" }), (".mjs", ".mjs"), (".cjs", ".cjs"),
+        (".js", ".js"), (".jsx", if preserve { ".jsx" } else { ".js" }), (".mjs", ".mjs"), (".cjs", ".cjs"), (".json", ".json"),
     ];
     let (extension, to) = extensions.iter().find(|(e, _)| lower.ends_with(e))?;
     let path = match outdir {
@@ -99,8 +106,50 @@ fn parse_diagnostic(file: usize, d: &ferroedit_ts_syntax::diagnostic::Diagnostic
     out
 }
 
-/// The source map of a file.
-fn source_map_json(program: &Program, output: &str, source: &str, text: &[u16], mappings: String) -> Vec<u16> {
+fn printer_options(options: &CompilerOptions) -> PrinterOptions {
+    PrinterOptions {
+        crlf: options.written.get("newLine").is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("crlf")),
+        remove_comments: options.written.get("removeComments").is_some_and(|v| v == "true"),
+        target: options.emit_script_target(),
+        never_ascii_escape: false,
+    }
+}
+
+/// The name a module has of its own accord (`tryGetModuleNameFromFile`): the one its
+/// `amd-module` comment gives, or in one file for all its place in the program.
+fn module_name_of(program: &Program, file: usize) -> Option<Vec<u16>> {
+    let source = &program.files[file];
+    if let Some(name) = &source.tree.module_name {
+        return Some(name.clone());
+    }
+    if source.tree.is_declaration_file || program.options.text("outFile").is_none() {
+        return None;
+    }
+    let directory = source_directory(program);
+    let relative = relative_path(&directory, &source.file_name);
+    let lower = relative.to_ascii_lowercase();
+    let extension = [".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx", ".json"].iter().find(|e| lower.ends_with(*e));
+    Some(relative[..relative.len() - extension.map_or(0, |e| e.len())].encode_utf16().collect())
+}
+
+/// `getSourceMappingURL`, where `map_root` is what `mapRoot` comes to for the output.
+fn source_map_url(program: &Program, output: &str, map_name: &str, json: &[u16], map_root: Option<(String, bool)>) -> String {
+    if program.options.text("inlineSourceMap").is_some() {
+        let bytes = String::from_utf16_lossy(json).into_bytes();
+        return format!("data:application/json;base64,{}", base64(&bytes));
+    }
+    match map_root {
+        Some((directory, relative)) => {
+            let target = combine_paths(&directory, base_name(map_name));
+            encode_uri(&if relative { relative_path(directory_path(&normalize_path(output)), &target) } else { target })
+        }
+        None => encode_uri(base_name(map_name)),
+    }
+}
+
+/// The source map of what was written from `sources`, each with its text. `source` is the
+/// one file a map of a single file is of.
+fn source_map_json(program: &Program, output: &str, source: Option<&str>, sources: &[(&str, &[u16])], mappings: String) -> Vec<u16> {
     let options = &program.options;
     let quoted = |value: &str| super::completions::json_quoted(&value.encode_utf16().collect::<Vec<_>>());
     let mut root = options.written.get("sourceRoot").cloned().unwrap_or_default().replace('\\', "/");
@@ -110,22 +159,30 @@ fn source_map_json(program: &Program, output: &str, source: &str, text: &[u16], 
     let sources_from = if options.text("sourceRoot").is_some() {
         source_directory(program)
     } else {
-        map_root(program, source).map(|(directory, _)| directory).unwrap_or_else(|| directory_path(&normalize_path(output)).to_string())
+        match source {
+            Some(source) => map_root(program, source).map(|(directory, _)| directory),
+            None => bundle_map_root(program).map(|(directory, _)| directory),
+        }
+        .unwrap_or_else(|| directory_path(&normalize_path(output)).to_string())
     };
     let mut json: Vec<u16> = "{\"version\":3,\"file\":".encode_utf16().collect();
-    let parts: [(&str, Vec<u16>); 4] = [
-        (",\"sourceRoot\":", quoted(base_name(output))),
-        (",\"sources\":[", quoted(&root)),
-        ("],\"names\":[],\"mappings\":", quoted(&relative_path(&sources_from, source))),
-        ("", quoted(&mappings)),
-    ];
-    for (after, value) in parts {
-        json.extend(value);
-        json.extend(after.encode_utf16());
-    }
+    let names: Vec<String> = sources
+        .iter()
+        .map(|(name, _)| String::from_utf16_lossy(&quoted(&relative_path(&sources_from, name))))
+        .collect();
+    json.extend(quoted(base_name(output)));
+    json.extend(",\"sourceRoot\":".encode_utf16());
+    json.extend(quoted(&root));
+    json.extend(format!(",\"sources\":[{}],\"names\":[],\"mappings\":", names.join(",")).encode_utf16());
+    json.extend(quoted(&mappings));
     if options.text("inlineSources").is_some() {
         json.extend(",\"sourcesContent\":[".encode_utf16());
-        json.extend(super::completions::json_quoted(text));
+        for (i, (_, text)) in sources.iter().enumerate() {
+            if i > 0 {
+                json.push(u16::from(b','));
+            }
+            json.extend(super::completions::json_quoted(text));
+        }
         json.push(u16::from(b']'));
     }
     json.push(u16::from(b'}'));
@@ -530,6 +587,19 @@ impl FileResolver<'_, '_> {
 }
 
 impl Resolver for FileResolver<'_, '_> {
+    fn external_module_name(&mut self, specifier: u32) -> Option<Vec<u16>> {
+        let specifier = self.at(specifier);
+        let module = self.checker.resolve_external_module_name(specifier, specifier, true);
+        if module == 0 {
+            return None;
+        }
+        let file = self.checker.get_declaration_of_kind(module, k::SOURCE_FILE);
+        if !file.is_some() {
+            return None;
+        }
+        module_name_of(self.checker.program, file.file as usize)
+    }
+
     fn is_referenced_alias_declaration(&mut self, node: u32) -> bool {
         let node = self.at(node);
         if !self.checker.is_alias_symbol_declaration(node) {
@@ -851,8 +921,8 @@ impl EmitOutput {
 fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
-        && (matches!(module, 1..=7 | 99..=102 | 199 | 200))
-        && !["declaration", "outFile", "out", "composite"]
+        && (matches!(module, 0..=7 | 99..=102 | 199 | 200))
+        && !["declaration", "out", "composite"]
             .iter()
             .any(|name| options.text(name).is_some())
 }
@@ -863,6 +933,8 @@ fn module_format(module: u32, name: &str) -> u32 {
     let lower = name.to_ascii_lowercase();
     match module {
         2..=4 | 200 => module,
+        // No module system is written as CommonJS where a file is a module all the same.
+        0 if !lower.ends_with(".mts") && !lower.ends_with(".mjs") => 1,
         _ if lower.ends_with(".mts") || lower.ends_with(".mjs") => 99,
         _ if lower.ends_with(".cts") || lower.ends_with(".cjs") => 1,
         100..=199 => 1,
@@ -893,6 +965,10 @@ impl Checker<'_> {
         if options.text("emitDeclarationOnly").is_some() || !ported(options) {
             return EmitOutput::nothing(true);
         }
+        // With `outFile`, whichever file is asked about, the whole program is written.
+        if let Some(out_file) = options.text("outFile") {
+            return self.emit_bundle(out_file);
+        }
         if source.tree.is_declaration_file {
             return EmitOutput::nothing(false);
         }
@@ -901,24 +977,14 @@ impl Checker<'_> {
             return EmitOutput::nothing(true);
         }
         let inline = options.text("inlineSourceMap").is_some();
-        let mapped = inline || options.text("sourceMap").is_some();
+        // A `.json` file written on its own has no source map.
+        let mapped = (inline || options.text("sourceMap").is_some()) && !output.ends_with(".json");
         let Some((mut text, mappings)) = self.emit_javascript(file, mapped) else { return EmitOutput::nothing(true) };
         let mut files = Vec::new();
         if let Some(mappings) = mappings {
             let map_name = format!("{output}.map");
-            let json = source_map_json(program, &output, name, &source.text, mappings);
-            let url = if inline {
-                let bytes = String::from_utf16_lossy(&json).into_bytes();
-                format!("data:application/json;base64,{}", base64(&bytes))
-            } else {
-                match map_root(program, name) {
-                    Some((directory, relative)) => {
-                        let target = combine_paths(&directory, base_name(&map_name));
-                        encode_uri(&if relative { relative_path(directory_path(&normalize_path(&output)), &target) } else { target })
-                    }
-                    None => encode_uri(base_name(&map_name)),
-                }
-            };
+            let json = source_map_json(program, &output, Some(name), &[(name, &source.text)], mappings);
+            let url = source_map_url(program, &output, &map_name, &json, map_root(program, name));
             if text.last().is_some_and(|&c| c != 10) {
                 text.push(10);
             }
@@ -935,6 +1001,101 @@ impl Checker<'_> {
     pub fn emit_javascript(&mut self, file: usize, mapped: bool) -> Option<(Vec<u16>, Option<String>)> {
         // The whole file is checked first: what is referenced decides what is kept.
         self.check_source_file(file as u32);
+        let program = self.program;
+        let source = &program.files[file];
+        let options = &program.options;
+        let out = self.transform_file(file, None, HashSet::default());
+        let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printer_options(options));
+        printer.substitutions = Some(&out.substitutions);
+        if options.text("noEmitHelpers").is_none() {
+            printer.helpers = &out.helpers;
+            printer.block_helpers = Some(&out.block_helpers);
+        }
+        let mut generator = mapped.then(Generator::default);
+        if let Some(map) = generator.as_mut() {
+            map.set_source(file);
+            printer.source_map = Some(map);
+        }
+        let text = printer.print();
+        (!out.unsupported).then_some((text, generator.map(Generator::finish)))
+    }
+
+    /// The whole program as one file (`outFile`).
+    fn emit_bundle(&mut self, output: &str) -> EmitOutput {
+        let program = self.program;
+        let options = &program.options;
+        if blocked(program, output) {
+            return EmitOutput::nothing(true);
+        }
+        // Everything is checked before anything is written.
+        for file in 0..program.files.len() {
+            if !program.files[file].tree.is_declaration_file {
+                self.check_source_file(file as u32);
+            }
+        }
+        // Only AMD and System have a way to put modules in one file.
+        let modules = matches!(options.emit_module_kind(), 2 | 4);
+        let emitted: HashSet<&str> = emitted_files(program).into_iter().collect();
+        let files: Vec<usize> = (0..program.files.len())
+            .filter(|&i| {
+                let file = &program.files[i];
+                emitted.contains(file.file_name.as_str()) && (modules || file.tree.external_module_indicator == 0)
+            })
+            .collect();
+        if files.is_empty() {
+            return EmitOutput::nothing(false);
+        }
+        let mut generated = HashSet::default();
+        let mut outputs = Vec::new();
+        for &file in &files {
+            let mut out = self.transform_file(file, module_name_of(program, file), std::mem::take(&mut generated));
+            generated = std::mem::take(&mut out.generated);
+            if out.unsupported {
+                return EmitOutput::nothing(true);
+            }
+            outputs.push(out);
+        }
+        let parts: Vec<BundleFile> = files
+            .iter()
+            .zip(&outputs)
+            .map(|(&file, out)| BundleFile {
+                tree: &out.tree,
+                text: &program.files[file].text,
+                nodes: &out.nodes,
+                substitutions: &out.substitutions,
+                helpers: &out.helpers,
+                block_helpers: &out.block_helpers,
+                key: file,
+                mapped: !program.files[file].file_name.ends_with(".json"),
+            })
+            .collect();
+        let inline = options.text("inlineSourceMap").is_some();
+        let mut generator = (inline || options.text("sourceMap").is_some()).then(Generator::default);
+        let emit_helpers = options.text("noEmitHelpers").is_none();
+        let gathered = options.emit_module_kind() != 0;
+        let mut text = print_bundle(&parts, &printer_options(options), emit_helpers, gathered, generator.as_mut());
+        let mut written = Vec::new();
+        if let Some(generator) = generator {
+            let sources: Vec<(&str, &[u16])> =
+                generator.sources().iter().map(|&i| (program.files[i].file_name.as_str(), program.files[i].text.as_slice())).collect();
+            let map_name = format!("{output}.map");
+            let json = source_map_json(program, output, None, &sources, generator.finish());
+            let url = source_map_url(program, output, &map_name, &json, bundle_map_root(program));
+            if text.last().is_some_and(|&c| c != 10) {
+                text.push(10);
+            }
+            text.extend("//# sourceMappingURL=".encode_utf16().chain(url.encode_utf16()));
+            if !inline {
+                written.push((map_name, json));
+            }
+        }
+        written.push((output.to_string(), text));
+        EmitOutput { files: written, byte_order_mark: options.text("emitBOM") == Some("true"), ..EmitOutput::nothing(false) }
+    }
+
+    /// The file as the transforms leave it. `generated` are the names that files written
+    /// before it, in the same output, have taken.
+    fn transform_file(&mut self, file: usize, bundle_name: Option<Vec<u16>>, generated: HashSet<Vec<u16>>) -> Transformed {
         let program = self.program;
         let source = &program.files[file];
         let options = &program.options;
@@ -961,6 +1122,7 @@ impl Checker<'_> {
             import_helpers: options.import_helpers,
             use_define_for_class_fields: options.use_define_for_class_fields(),
             rewrite_import_extensions: options.rewrite_relative_import_extensions,
+            ..Options::default()
         };
         let root = Node { file: file as u32, id: source.tree.root };
         let jsx_import = self.jsx_runtime_import(root).map(|runtime| {
@@ -973,23 +1135,8 @@ impl Checker<'_> {
         if !matches!(source.tree.script_kind, 1 | 2) {
             resolver.mark_references(Node { file: file as u32, id: source.tree.root });
         }
-        let transform_options = Options { jsx_import, react_namespace, file_name, ..transform_options };
-        let out = transform(&source.tree, &source.text, &mut resolver, &transform_options);
-        let printer_options = PrinterOptions {
-            crlf: options.written.get("newLine").is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("crlf")),
-            remove_comments: transform_options.remove_comments,
-            target,
-            never_ascii_escape: false,
-        };
-        let mut printer = Printer::new(&out.tree, &source.text, &out.nodes, printer_options);
-        printer.substitutions = Some(&out.substitutions);
-        if options.text("noEmitHelpers").is_none() {
-            printer.helpers = &out.helpers;
-            printer.block_helpers = Some(&out.block_helpers);
-        }
-        let mut generator = mapped.then(Generator::default);
-        printer.source_map = generator.as_mut();
-        let text = printer.print();
-        (!out.unsupported).then_some((text, generator.map(Generator::finish)))
+        let bundle = options.text("outFile").is_some();
+        let transform_options = Options { jsx_import, react_namespace, file_name, bundle, bundle_name, generated, ..transform_options };
+        transform(&source.tree, &source.text, &mut resolver, &transform_options)
     }
 }

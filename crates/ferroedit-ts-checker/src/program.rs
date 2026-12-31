@@ -63,6 +63,8 @@ pub struct SourceFile {
     /// The program's atom for each of the tree's atoms.
     pub atom_map: Rc<Vec<Atom>>,
     pub is_default_lib: bool,
+    /// Whether the file was found in a package's directory, and nothing named it.
+    pub external_library: bool,
     /// The module specifiers (string literals) and the module augmentation names.
     pub imports: Vec<NodeId>,
     pub module_augmentations: Vec<NodeId>,
@@ -607,6 +609,7 @@ impl Builder<'_> {
             bound,
             atom_map,
             is_default_lib: false,
+            external_library: false,
             imports,
             module_augmentations,
             ambient_module_names,
@@ -901,6 +904,9 @@ impl Program {
         let by_name = by_name.into_iter().filter_map(|(k, v)| v.map(|v| (k, new_index[v]))).collect();
         cache.atoms.freeze();
         let atoms = cache.atoms.clone();
+        for file in &mut sorted {
+            file.external_library = file.file_name.contains("/node_modules/") && !root_names.iter().any(|r| normalize_path(r) == normalize_path(&file.file_name));
+        }
         Program { options, files: sorted, global_errors, atoms, by_name }
     }
 

@@ -1,6 +1,6 @@
 //! `createPrinter`. Positions are `i64` here, with -1 for a made node, as TypeScript has them.
 
-use ferroedit_ts_syntax::hash::HashMap;
+use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, Tree};
 use ferroedit_ts_syntax::chars::{leading_comment_ranges, shebang_end, skip_trivia_ex, trailing_comment_ranges, CommentRange};
 use ferroedit_ts_syntax::kind as k;
@@ -99,6 +99,92 @@ fn line_starts(text: &[u16]) -> Vec<usize> {
         i += 1;
     }
     starts
+}
+
+/// One of the files that are written as one.
+pub struct BundleFile<'a> {
+    pub tree: &'a Tree,
+    pub text: &'a [u16],
+    pub nodes: &'a EmitNodes,
+    pub substitutions: &'a Substitutions,
+    pub helpers: &'a [&'static str],
+    pub block_helpers: &'a HashMap<NodeId, String>,
+    /// What the source map knows the file by.
+    pub key: usize,
+    /// Whether the source map tells of the file at all.
+    pub mapped: bool,
+}
+
+/// The files as `printer.writeBundle` writes them. `gathered` puts the helpers of them all
+/// ahead of the first; otherwise each file defines those that none before it did.
+pub fn print_bundle(
+    files: &[BundleFile], options: &PrinterOptions, emit_helpers: bool, gathered: bool, mut source_map: Option<&mut Generator>,
+) -> Vec<u16> {
+    let mut writer = Writer::new(if options.crlf { "\r\n" } else { "\n" });
+    if let Some((file, end)) = files.iter().find_map(|f| shebang_end(f.text).map(|end| (f, end))) {
+        writer.write_comment(&file.text[..end]);
+        writer.write_line(false);
+    }
+    // Each directive is written once, ahead of everything.
+    let mut seen: HashSet<Vec<u16>> = HashSet::default();
+    for file in files {
+        let mut printer = Printer::new(file.tree, file.text, file.nodes, options.clone());
+        printer.writer = writer;
+        printer.substitutions = Some(file.substitutions);
+        let mut directives = Vec::new();
+        for statement in printer.elements(file.tree.root, F::Statements) {
+            if !printer.is_prologue(statement) {
+                break;
+            }
+            if seen.insert(file.tree.text(printer.child(statement, F::Expression)).to_vec()) {
+                directives.push(statement);
+            }
+        }
+        if let Some(map) = source_map.as_deref_mut().filter(|_| !directives.is_empty() && file.mapped) {
+            map.set_source(file.key);
+            printer.source_map = Some(map);
+        }
+        for statement in directives {
+            printer.writer.write_line(false);
+            printer.emit(statement);
+        }
+        writer = printer.writer;
+    }
+    let mut written: HashSet<&str> = HashSet::default();
+    let mut define = |writer: &mut Writer, helpers: &[&'static str]| {
+        for &helper in helpers {
+            if written.insert(helper) {
+                for line in helper.split('\n').filter(|l| !l.is_empty()) {
+                    writer.write_line(false);
+                    writer.write(&units(line));
+                }
+            }
+        }
+    };
+    if emit_helpers && gathered {
+        for file in files {
+            define(&mut writer, file.helpers);
+        }
+    }
+    for file in files {
+        let mut printer = Printer::new(file.tree, file.text, file.nodes, options.clone());
+        printer.substitutions = Some(file.substitutions);
+        if emit_helpers {
+            printer.block_helpers = Some(file.block_helpers);
+        }
+        let own: Vec<&'static str> =
+            if emit_helpers && !gathered { file.helpers.iter().copied().filter(|h| !written.contains(h)).collect() } else { Vec::new() };
+        written.extend(own.iter().copied());
+        printer.helpers = &own;
+        if let Some(map) = source_map.as_deref_mut().filter(|_| file.mapped) {
+            map.set_source(file.key);
+            printer.source_map = Some(map);
+        }
+        printer.writer = writer;
+        printer.source_file(file.tree.root);
+        writer = printer.writer;
+    }
+    writer.out
 }
 
 /// The whole file as `printer.printFile` writes it.

@@ -257,6 +257,16 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push(one(`async-${name}${suffix}`, source, options));
     }
   }
+  // Async generators and `for await` before ES2018.
+  for (const [name, source] of [
+    ['generator', 'export async function* f(a: any) { const x = await a; yield; yield x; const y = yield* a; return; }\nexport const g = async function* () { return 1; };\nexport const o = { async *m(p = 1) { yield p; await p; } };\nexport default async function* () { yield 1; }\n'],
+    ['for-await', 'declare const list: any, make: any;\nexport async function f() {\n  for await (const x of list) { x; }\n  for await (const { a, ...r } of make()) a;\n  let y;\n  for await (y of list.items) {\n    for await (const z of y) z; // inner\n  }\n  label: for await (const w of list) { continue label; }\n  for (const v of list) for await (const u of v) u;\n}\n'],
+    ['both', 'declare const list: any;\nexport async function* f() { for await (const x of list) yield x; }\nclass B { m() { return 1; } }\nexport class C extends B { async *n() { yield super.m(); for await (const k of list) await super.m(); } static async *s() { yield this; } }\n'],
+  ]) {
+    for (const [suffix, options] of [['', { target: 3 }], ['-es2017', { target: 4 }], ['-mapped', { target: 4, sourceMap: true }], ['-commonjs', { target: 3, module: 1 }], ['-helpers', { target: 2, importHelpers: true }]]) {
+      cases.push(one(`async-iteration-${name}${suffix}`, source, options));
+    }
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

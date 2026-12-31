@@ -305,7 +305,7 @@ impl Down<'_> {
 
     /// `__rest(value, ["a", "b"])`
     fn rest_call(&mut self, value: NodeId, elements: &[NodeId], computed: &[NodeId], location: NodeId) -> NodeId {
-        self.f.helper(u8::MAX, REST);
+        self.f.helper_at(self.f.tree.node(location).pos, REST);
         let mut names = Vec::new();
         let mut computed = computed.iter();
         for &element in &elements[..elements.len() - 1] {

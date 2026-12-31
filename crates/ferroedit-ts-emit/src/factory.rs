@@ -21,8 +21,10 @@ pub struct Factory {
     pub nodes: EmitNodes,
     /// Nodes below this number are the parsed ones.
     pub parsed: NodeId,
-    /// The helpers asked for, with the priority each is written by.
-    pub helpers: Vec<(u8, &'static str)>,
+    /// The helpers asked for, with the priority each is written by. Those without one stand
+    /// in the order the compiler asks for them, which where one of its traversals is several
+    /// passes here is the order of the places in the source that ask.
+    pub helpers: Vec<(u8, u32, &'static str)>,
     /// The identifiers made by [`Factory::helper_name`].
     pub helper_references: Vec<NodeId>,
     /// Whether the file imports its helpers, which it then does not define.
@@ -116,8 +118,16 @@ impl Factory {
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
-        if !self.helpers.iter().any(|h| h.1 == text) {
-            self.helpers.push((priority, text));
+        if !self.helpers.iter().any(|h| h.2 == text) {
+            self.helpers.push((priority, 0, text));
+        }
+    }
+
+    /// A helper without a priority, asked for by what stands at `place` in the source.
+    pub fn helper_at(&mut self, place: u32, text: &'static str) {
+        match self.helpers.iter_mut().find(|h| h.2 == text) {
+            Some(helper) => helper.1 = helper.1.min(place + 1),
+            None => self.helpers.push((u8::MAX, place + 1, text)),
         }
     }
 
@@ -132,7 +142,7 @@ impl Factory {
 
     /// The names the helpers asked for so far are imported by.
     pub fn helper_import_names(&self) -> Vec<&'static str> {
-        let mut names: Vec<&'static str> = self.helpers.iter().filter_map(|h| h.1.strip_prefix("var ")?.split_whitespace().next()).collect();
+        let mut names: Vec<&'static str> = self.helpers.iter().filter_map(|h| h.2.strip_prefix("var ")?.split_whitespace().next()).collect();
         names.sort_unstable();
         names.dedup();
         names

@@ -13,6 +13,8 @@ use crate::paren::Paren;
 use crate::factory::{visit_each_child, Factory, Visited, Visitor};
 use crate::node::emit as ef;
 
+#[path = "async_iteration.rs"]
+mod async_iteration;
 #[path = "destructuring.rs"]
 mod destructuring;
 
@@ -33,6 +35,7 @@ enum Pass {
     CatchBinding,
     ObjectRest,
     Spread,
+    AsyncIteration,
     Async,
     Power,
 }
@@ -58,6 +61,11 @@ struct Down<'a> {
     this_alias: Option<(NodeId, bool)>,
     /// Inside a `static` block, where the replacement is not mapped.
     in_static_block: bool,
+    /// Inside the body of an async generator, and inside a `for`-`of`.
+    in_generator: bool,
+    in_for_of: bool,
+    /// Where in the source what is being written stands, which orders its helpers.
+    place: u32,
     /// The names that read `arguments` of an `async` function, by what they are read as.
     argument_aliases: HashMap<NodeId, NodeId>,
     /// The `super` accesses of the method being visited, where `async` code in it has any.
@@ -104,6 +112,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     if target < 5 {
         passes.push(Pass::ObjectRest);
         passes.push(Pass::Spread);
+        passes.push(Pass::AsyncIteration);
     }
     if target < 4 {
         passes.push(Pass::Async);
@@ -131,7 +140,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
             || f.tree.elements(f.tree.root, F::Statements).first().is_some_and(|&s| {
                 f.tree.kind(s) == k::EXPRESSION_STATEMENT && f.tree.text(f.tree.child(s, F::Expression)) == units("use strict").as_slice()
             });
-        let mut t = Down { f, argument_aliases: HashMap::default(), super_access: None, super_object: super_object.clone(), super_index: super_index.clone(), unused: HashSet::default(), exported_variables: false, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
+        let mut t = Down { f, place: 0, in_generator: false, in_for_of: false, argument_aliases: HashMap::default(), super_access: None, super_object: super_object.clone(), super_index: super_index.clone(), unused: HashSet::default(), exported_variables: false, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
         let root = t.f.tree.root;
         let new = visit_each_child(&mut t, root);
         t.f.tree.root = new;
@@ -150,7 +159,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     true
 }
 
-/// What no pass here writes: `using`, standard decorators, async generators and private names.
+/// What no pass here writes: `using`, standard decorators and private names.
 fn needs_more(f: &Factory, options: &Options, node: NodeId) -> bool {
     let tree = &f.tree;
     let target = options.target;
@@ -159,10 +168,6 @@ fn needs_more(f: &Factory, options: &Options, node: NodeId) -> bool {
         k::VARIABLE_DECLARATION_LIST => tree.flags(node) & flags::USING != 0,
         k::DECORATOR => !options.experimental_decorators,
         k::PRIVATE_IDENTIFIER => target < 9,
-        k::FOR_OF_STATEMENT => target < 5 && tree.child(node, F::AwaitModifier) != 0,
-        k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::METHOD_DECLARATION => {
-            target < 5 && tree.child(node, F::AsteriskToken) != 0 && tree.elements(node, F::Modifiers).iter().any(|&m| tree.kind(m) == k::ASYNC_KEYWORD)
-        }
         _ => false,
     };
     here || tree.for_each_child(node, &mut |child| needs_more(f, options, child))
@@ -229,6 +234,7 @@ impl Visitor for Down<'_> {
             }
             Pass::ObjectRest => self.object_rest(n),
             Pass::Spread => Visited::One(self.spread(n)),
+            Pass::AsyncIteration => self.async_iteration(n),
             Pass::Async => {
                 if let Some(&alias) = self.argument_aliases.get(&n) {
                     return Visited::One(alias);
@@ -351,9 +357,26 @@ impl Down<'_> {
             self.has_this = true;
             self.this_alias = None;
         }
+        let iteration = (self.in_generator, self.in_for_of);
+        let generator = self.pass == Pass::AsyncIteration && self.is_async_generator(n);
+        if self.pass == Pass::AsyncIteration {
+            self.in_for_of = false;
+            self.in_generator = generator;
+        }
         // An `async` function that reads `arguments` keeps them in a variable for its body.
         let mut captured = None;
         let mut container = None;
+        if self.pass == Pass::AsyncIteration {
+            if matches!(kind, k::METHOD_DECLARATION | k::CONSTRUCTOR | k::GET_ACCESSOR | k::SET_ACCESSOR) {
+                let mut access = SuperAccess::default();
+                if generator {
+                    self.async_super(self.child(n, F::Body), true, &mut access);
+                }
+                container = Some(std::mem::replace(&mut self.super_access, access.found.then_some(access)));
+            } else if kind != k::ARROW_FUNCTION {
+                container = Some(self.super_access.take());
+            }
+        }
         if self.pass == Pass::Async {
             if asynchronous && self.child(n, F::AsteriskToken) == 0 {
                 let mut references = Vec::new();
@@ -399,6 +422,10 @@ impl Down<'_> {
         if self.pass == Pass::ObjectRest {
             new = self.rest_parameters(new, n);
         }
+        if generator {
+            new = self.async_generator(new, n);
+        }
+        (self.in_generator, self.in_for_of) = iteration;
         if self.pass == Pass::Async && asynchronous && self.child(n, F::AsteriskToken) == 0 {
             new = self.awaiter(new, n, this);
         }

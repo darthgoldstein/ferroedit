@@ -103,7 +103,7 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     esm::transform(&mut factory, &mut substitutions, tree, options);
     let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered;
     factory.name_temporaries();
-    factory.helpers.sort_by_key(|h| h.0);
-    let helpers = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.1).collect() };
+    factory.helpers.sort_by_key(|h| (h.0, h.1));
+    let helpers = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.2).collect() };
     Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, block_helpers: factory.block_helpers, unsupported: !complete }
 }

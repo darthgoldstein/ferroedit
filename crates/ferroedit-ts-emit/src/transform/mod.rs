@@ -46,7 +46,7 @@ pub trait Resolver {
     /// The declaration of the local value that the name stands for; 0 for none.
     fn referenced_value_declaration(&mut self, name: NodeId) -> NodeId;
     /// The names inside a decorated class that refer to the class itself.
-    fn class_references(&mut self, class: NodeId) -> Vec<NodeId>;
+    fn class_references(&mut self, class: NodeId) -> Vec<(NodeId, NodeId)>;
     fn is_unique_local_name(&mut self, name: &[u16], container: NodeId) -> bool;
 }
 

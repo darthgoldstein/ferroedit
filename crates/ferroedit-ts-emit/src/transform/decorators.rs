@@ -238,7 +238,7 @@ impl Decorators<'_> {
     }
 
     /// The statements that decorate the members: the instance ones, then the static ones.
-    fn member_statements(&mut self, class: NodeId, class_name: &[u16], names: &[(NodeId, Vec<u16>)]) -> Vec<NodeId> {
+    fn member_statements(&mut self, class: NodeId, class_name: &[u16], names: &[(NodeId, NodeId)]) -> Vec<NodeId> {
         let members = self.elements(class, F::Members);
         let mut out = Vec::new();
         for statics in [false, true] {
@@ -288,10 +288,7 @@ impl Decorators<'_> {
                 };
                 let key = match self.kind(name) {
                     k::COMPUTED_PROPERTY_NAME => match names.iter().find(|(m, _)| *m == member) {
-                        Some((_, temporary)) => {
-                            let temporary = temporary.clone();
-                            self.f.identifier(&temporary)
-                        }
+                        Some(&(_, temporary)) => temporary,
                         None => self.child(name, F::Expression),
                     },
                     k::IDENTIFIER => {
@@ -317,7 +314,7 @@ impl Decorators<'_> {
     }
 
     /// `[_a = key]` for each decorated member whose computed name is not safe to write twice.
-    fn computed_names(&mut self, class: NodeId) -> (NodeId, Vec<(NodeId, Vec<u16>)>) {
+    fn computed_names(&mut self, class: NodeId) -> (NodeId, Vec<(NodeId, NodeId)>) {
         let mut names = Vec::new();
         let mut members = self.elements(class, F::Members);
         let mut changed = false;
@@ -332,9 +329,13 @@ impl Decorators<'_> {
             {
                 continue;
             }
-            let temporary = self.temporary();
-            self.hoist(&temporary);
-            let target = self.f.identifier(&temporary);
+            // Shared with the lowering of the field, which reads the same name.
+            let temporary = self.f.temporary();
+            self.f.reserved.insert(temporary);
+            if let Some(scope) = self.hoisted.last_mut() {
+                scope.push(temporary);
+            }
+            let target = temporary;
             let equals = self.f.token(k::EQUALS_TOKEN);
             let value = self.f.make(k::BINARY_EXPRESSION, &[(F::Left, target), (F::OperatorToken, equals), (F::Right, expression)]);
             let new_name = self.f.update(name, &[(F::Expression, value)]);
@@ -364,6 +365,7 @@ impl Decorators<'_> {
         let mut name = self.child(n, F::Name);
         if name == 0 {
             let text = self.unique("default");
+            self.f.set_default_name(n, text.clone());
             name = self.f.identifier(&text);
         }
         let class_name = self.f.tree.text(name).to_vec();
@@ -386,7 +388,7 @@ impl Decorators<'_> {
             let text = String::from_utf16_lossy(&class_name);
             let alias = self.unique(&text);
             self.hoist(&alias);
-            for reference in references {
+            for (reference, _) in references {
                 let replacement = self.f.identifier(&alias);
                 self.f.range_of(replacement, reference);
                 self.substitutions.insert(reference, replacement);
@@ -403,7 +405,27 @@ impl Decorators<'_> {
         let range = (self.f.tree.node(n).pos, self.f.tree.node(n).end);
         let location = self.past_modifiers(n);
         let heritage = self.f.tree.slot(visited, F::HeritageClauses);
-        let members = self.f.tree.slot(visited, F::Members);
+        let mut members = self.f.tree.slot(visited, F::Members);
+        // With static members of its own that stay in it, the class sets its alias in one of them.
+        let in_block = self.options.target >= 9
+            && alias.is_some()
+            && self.elements(visited, F::Members).into_iter().any(|m| {
+                self.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION
+                    || self.kind(m) == k::PROPERTY_DECLARATION && self.has_modifier(m, k::STATIC_KEYWORD)
+            });
+        if let (true, Some(alias)) = (in_block, &alias) {
+            let target = self.f.identifier(alias);
+            let this = self.f.token(k::THIS_KEYWORD);
+            let assignment = self.assign(target, this);
+            let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]);
+            let statements = self.f.list(vec![statement]);
+            let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
+            let block = self.f.make(k::CLASS_STATIC_BLOCK_DECLARATION, &[(F::Body, body)]);
+            let written = self.f.tree.list(visited, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
+            let mut all = vec![block];
+            all.extend(self.elements(visited, F::Members));
+            members = self.f.list_at(all, written.0, written.1);
+        }
         let modifiers = if modifiers.is_empty() { 0 } else { self.f.list(modifiers) };
         let class_name_node = if self.child(n, F::Name) == 0 { 0 } else { name };
         let class = self.f.make(
@@ -413,7 +435,7 @@ impl Decorators<'_> {
         self.f.tree.node_mut(class).bits |= self.f.tree.node(n).bits & bits::MULTI_LINE;
         self.f.set_original(class, n);
         self.f.set_range(class, location.0, location.1);
-        let initializer = match &alias {
+        let initializer = match alias.as_ref().filter(|_| !in_block) {
             Some(alias) => {
                 let target = self.f.identifier(alias);
                 self.assign(target, class)

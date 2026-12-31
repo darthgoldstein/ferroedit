@@ -1373,6 +1373,19 @@ impl CommonJs<'_> {
     // ---- expressions -------------------------------------------------------------------------
 
     /// The names an assignment to `name` must also assign in `exports`.
+    /// Whether a pattern may assign a name that is exported.
+    fn assigns_export(&mut self, n: NodeId) -> bool {
+        if self.kind(n) == k::IDENTIFIER {
+            return !self.exports_assigned(n).is_empty();
+        }
+        let mut children = Vec::new();
+        self.f.tree.for_each_child(n, &mut |child| {
+            children.push(child);
+            false
+        });
+        children.into_iter().any(|child| self.assigns_export(child))
+    }
+
     fn exports_assigned(&mut self, name: NodeId) -> Vec<NodeId> {
         if let Some(names) = self.f.exported_locals.get(&name) {
             let mut names = names.clone();
@@ -1499,7 +1512,7 @@ impl CommonJs<'_> {
                 let operator = self.kind(self.child(n, F::OperatorToken));
                 let left = self.child(n, F::Left);
                 if u::is_assignment_operator(operator) {
-                    if matches!(self.kind(left), k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION) && !self.bindings.is_empty() {
+                    if matches!(self.kind(left), k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION) && !self.bindings.is_empty() && self.assigns_export(left) {
                         self.unsupported = true;
                     }
                     if self.kind(left) == k::IDENTIFIER {

@@ -15,6 +15,8 @@ use crate::node::emit as ef;
 
 #[path = "async_iteration.rs"]
 mod async_iteration;
+#[path = "class_fields.rs"]
+mod class_fields;
 #[path = "destructuring.rs"]
 mod destructuring;
 
@@ -30,6 +32,8 @@ struct SuperAccess {
 #[derive(Clone, Copy, PartialEq)]
 enum Pass {
     ClassFields,
+    /// The names that read a class through another, once its members are written.
+    ClassAliases,
     LogicalAssignment,
     Optional,
     CatchBinding,
@@ -43,11 +47,6 @@ enum Pass {
 struct Down<'a> {
     f: &'a mut Factory,
     resolver: &'a mut dyn Resolver,
-    /// Whether the class whose static members are being moved keeps a lexical environment,
-    /// which maps what they assign to their names.
-    static_facts: bool,
-    /// The names that refer to a class expression, which are read through its temporary.
-    class_aliases: HashMap<NodeId, NodeId>,
     options: &'a Options,
     pass: Pass,
     /// The temporaries to declare in each function being visited.
@@ -56,11 +55,6 @@ struct Down<'a> {
     in_async: bool,
     /// Whether `this` means something where the visit is.
     has_this: bool,
-    /// What `this` is read as in the static member being moved out of its class, and whether
-    /// that is mapped to the `this` it replaces.
-    this_alias: Option<(NodeId, bool)>,
-    /// Inside a `static` block, where the replacement is not mapped.
-    in_static_block: bool,
     /// Inside the body of an async generator, and inside a `for`-`of`.
     in_generator: bool,
     in_for_of: bool,
@@ -77,10 +71,7 @@ struct Down<'a> {
     unused: HashSet<NodeId>,
     /// Inside the declarations of an exported variable statement.
     exported_variables: bool,
-    /// The class expression being visited that is named by where it is written.
-    assigned_name: Option<(NodeId, Vec<u16>)>,
-    /// What follows the variable statement a decorated class declaration became.
-    after_decorated: Option<Vec<NodeId>>,
+    classes: class_fields::Classes,
     unsupported: bool,
 }
 
@@ -97,8 +88,9 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     }
     let target = options.target;
     let mut passes = Vec::new();
-    if target < 9 || !options.use_define_for_class_fields {
+    if target < 99 || !options.use_define_for_class_fields {
         passes.push(Pass::ClassFields);
+        passes.push(Pass::ClassAliases);
     }
     if target < 8 {
         passes.push(Pass::LogicalAssignment);
@@ -133,6 +125,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     if !ok {
         return false;
     }
+    let mut classes = class_fields::Classes::default();
     for pass in passes {
         // At the top of a file that is not strict, `this` is the global object.
         let strict = options.always_strict
@@ -140,7 +133,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
             || f.tree.elements(f.tree.root, F::Statements).first().is_some_and(|&s| {
                 f.tree.kind(s) == k::EXPRESSION_STATEMENT && f.tree.text(f.tree.child(s, F::Expression)) == units("use strict").as_slice()
             });
-        let mut t = Down { f, place: 0, in_generator: false, in_for_of: false, argument_aliases: HashMap::default(), super_access: None, super_object: super_object.clone(), super_index: super_index.clone(), unused: HashSet::default(), exported_variables: false, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
+        let mut t = Down { f, place: 0, in_generator: false, in_for_of: false, argument_aliases: HashMap::default(), super_access: None, super_object: super_object.clone(), super_index: super_index.clone(), unused: HashSet::default(), exported_variables: false, resolver: &mut *resolver, classes: std::mem::take(&mut classes), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, unsupported: false };
         let root = t.f.tree.root;
         let new = visit_each_child(&mut t, root);
         t.f.tree.root = new;
@@ -152,6 +145,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
             let slot = t.f.list_at(statements, list.0, list.1);
             t.f.tree.root = t.f.update(new, &[(F::Statements, slot)]);
         }
+        classes = std::mem::take(&mut t.classes);
         if t.unsupported {
             return false;
         }
@@ -159,15 +153,13 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     true
 }
 
-/// What no pass here writes: `using`, standard decorators and private names.
+/// What no pass here writes: `using` and standard decorators.
 fn needs_more(f: &Factory, options: &Options, node: NodeId) -> bool {
     let tree = &f.tree;
-    let target = options.target;
     let kind = tree.kind(node);
     let here = match kind {
         k::VARIABLE_DECLARATION_LIST => tree.flags(node) & flags::USING != 0,
         k::DECORATOR => !options.experimental_decorators,
-        k::PRIVATE_IDENTIFIER => target < 9,
         _ => false,
     };
     here || tree.for_each_child(node, &mut |child| needs_more(f, options, child))
@@ -181,41 +173,17 @@ impl Visitor for Down<'_> {
     fn visit(&mut self, n: NodeId) -> Visited {
         let kind = self.kind(n);
         if u::is_function_like_kind(kind) && self.child(n, F::Body) != 0 {
-            return Visited::One(self.function(n));
+            return Visited::One(if self.pass == Pass::ClassFields { self.class_function(n) } else { self.function(n) });
         }
         match self.pass {
-            Pass::ClassFields => {
-                self.name_class(n);
-                match kind {
-                    k::CLASS_DECLARATION => {
-                        let alias = self.this_alias.take();
-                        let visited = self.class(n, false);
-                        self.this_alias = alias;
-                        visited
-                    }
-                    k::CLASS_EXPRESSION => {
-                        let alias = self.this_alias.take();
-                        let visited = self.class(n, true);
-                        self.this_alias = alias;
-                        visited
-                    }
-                    k::THIS_KEYWORD => Visited::One(match self.this_alias {
-                        Some((alias, true)) if !self.in_static_block => self.read_as(alias, n),
-                        Some((alias, _)) => alias,
-                        None => n,
-                    }),
-                    k::IDENTIFIER => Visited::One(self.class_aliases.get(&n).copied().map_or(n, |alias| self.read_as(alias, n))),
-                    k::VARIABLE_STATEMENT if self.decorated_declaration(n) => {
-                        let outer = self.after_decorated.replace(Vec::new());
-                        let statement = visit_each_child(self, n);
-                        let after = std::mem::replace(&mut self.after_decorated, outer).unwrap_or_default();
-                        if after.is_empty() {
-                            Visited::One(statement)
-                        } else {
-                            let mut out = vec![statement];
-                            out.extend(after);
-                            Visited::Many(out)
-                        }
+            Pass::ClassFields => self.class_visit(n),
+            Pass::ClassAliases => {
+                let alias = self.classes.aliases.get(&self.f.original(n)).copied();
+                match alias {
+                    Some(alias) if kind == k::IDENTIFIER => {
+                        let node = self.f.make(k::PARTIALLY_EMITTED_EXPRESSION, &[(F::Expression, alias)]);
+                        self.f.range_of(node, n);
+                        Visited::One(node)
                     }
                     _ => Visited::One(visit_each_child(self, n)),
                 }
@@ -352,10 +320,8 @@ impl Down<'_> {
         let asynchronous = self.has_modifier(n, k::ASYNC_KEYWORD);
         let saved = (self.in_async, self.has_this);
         self.in_async = self.pass == Pass::Async && asynchronous;
-        let outer_alias = self.this_alias;
         if kind != k::ARROW_FUNCTION {
             self.has_this = true;
-            self.this_alias = None;
         }
         let iteration = (self.in_generator, self.in_for_of);
         let generator = self.pass == Pass::AsyncIteration && self.is_async_generator(n);
@@ -407,9 +373,16 @@ impl Down<'_> {
         let mut new = visit_each_child(self, n);
         let hoisted = self.hoisted.pop().unwrap_or_default();
         if !hoisted.is_empty() {
+            let (function, ahead) = self.move_defaults(new, &hoisted);
+            new = function;
             let body = self.child(new, F::Body);
             let body = if self.kind(body) == k::BLOCK { body } else { self.f.return_block(body) };
-            let statements = self.elements(body, F::Statements);
+            let mut statements = self.elements(body, F::Statements);
+            let prologue = statements
+                .iter()
+                .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
+                .count();
+            statements.splice(prologue..prologue, ahead);
             let statements = self.f.declare_variables(statements, hoisted);
             let list = self.f.tree.list(body, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
             let slot = self.f.list_at(statements, list.0, list.1);
@@ -418,7 +391,6 @@ impl Down<'_> {
         }
         let this = self.has_this;
         (self.in_async, self.has_this) = saved;
-        self.this_alias = outer_alias;
         if self.pass == Pass::ObjectRest {
             new = self.rest_parameters(new, n);
         }
@@ -480,6 +452,65 @@ impl Down<'_> {
             new = self.f.update(new, &[(F::Body, block)]);
         }
         new
+    }
+
+    /// Where a temporary is declared for a parameter's default, which cannot see it, every
+    /// default is given in the body instead (`addDefaultValueAssignmentsIfNeeded`).
+    pub(super) fn move_defaults(&mut self, function: NodeId, hoisted: &[NodeId]) -> (NodeId, Vec<NodeId>) {
+        let parameters = self.elements(function, F::Parameters);
+        fn holds(f: &Factory, n: NodeId, names: &[NodeId]) -> bool {
+            names.contains(&n) || f.tree.for_each_child(n, &mut |c| holds(f, c, names))
+        }
+        if self.options.target < 2 || !parameters.iter().any(|&p| holds(self.f, p, hoisted)) {
+            return (function, Vec::new());
+        }
+        let mut ahead = Vec::new();
+        let mut written = Vec::new();
+        for parameter in parameters {
+            let name = self.child(parameter, F::Name);
+            let initializer = self.child(parameter, F::Initializer);
+            if self.child(parameter, F::DotDotDotToken) != 0 {
+                written.push(parameter);
+                continue;
+            }
+            if matches!(self.kind(name), k::OBJECT_BINDING_PATTERN | k::ARRAY_BINDING_PATTERN) {
+                let temporary = self.f.temporary();
+                let value = if initializer != 0 {
+                    let nothing = self.void_zero();
+                    let test = self.binary(temporary, k::EQUALS_EQUALS_EQUALS_TOKEN, nothing);
+                    self.conditional(test, initializer, temporary)
+                } else {
+                    temporary
+                };
+                let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, name), (F::Initializer, value)]);
+                let declarations = self.f.list(vec![declaration]);
+                let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+                let statement = self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]);
+                ahead.push(statement);
+                written.push(self.f.update(parameter, &[(F::Name, temporary), (F::Initializer, 0)]));
+            } else if initializer != 0 {
+                let check = self.default_check(parameter, name, initializer);
+                self.f.info(check).starts_on_new_line = None;
+                self.f.set_range(check, crate::node::SYNTHESIZED, crate::node::SYNTHESIZED);
+                ahead.push(check);
+                written.push(self.f.update(parameter, &[(F::Initializer, 0)]));
+            } else {
+                written.push(parameter);
+            }
+        }
+        for &statement in &ahead {
+            self.f.custom_prologue.insert(statement);
+        }
+        let list = self.f.tree.list(function, F::Parameters).map_or((-1, -1), |l| (l.pos, l.end));
+        let slot = self.f.list_at(written, list.0, list.1);
+        let mut new = self.f.update(function, &[(F::Parameters, slot)]);
+        let body = self.child(new, F::Body);
+        if !ahead.is_empty() && self.kind(body) != k::BLOCK {
+            let block = self.f.return_block(body);
+            self.f.tree.node_mut(block).bits |= bits::MULTI_LINE;
+            new = self.f.update(new, &[(F::Body, block)]);
+        }
+        (new, ahead)
     }
 
     /// The reads of the surrounding function's `arguments` in `n`.
@@ -671,7 +702,13 @@ impl Down<'_> {
         };
         let generator = self.f.make(k::FUNCTION_EXPRESSION, &[(F::AsteriskToken, star), (F::Parameters, parameters), (F::Body, inner)]);
         self.f.reuse_temporaries.insert(generator);
-        let first = if this { self.f.token(k::THIS_KEYWORD) } else { self.void_zero() };
+        let replaced = self.classes.lexical_this.get(&n).or_else(|| self.classes.lexical_this.get(&original)).copied();
+        // A `this` made for a static member's arrow is substituted like a written one.
+        let first = match replaced {
+            _ if !this => self.void_zero(),
+            Some(alias) => alias,
+            None => self.f.token(k::THIS_KEYWORD),
+        };
         let second = match arrow_arguments {
             None => self.void_zero(),
             Some(names) if arrow => {
@@ -1097,505 +1134,8 @@ impl Down<'_> {
         self.f.range_of(target, n);
         (target, this)
     }
-
-    // ---- class fields ------------------------------------------------------------------------
-
-    fn is_field(&self, member: NodeId) -> bool {
-        self.kind(member) == k::PROPERTY_DECLARATION
-    }
-
-    fn has_fields(&self, class: NodeId) -> bool {
-        self.f.tree.elements(class, F::Members).iter().any(|&m| self.is_field(m))
-    }
-
-    /// `Object.defineProperty(object, "name", { … value })`, which is how a field is written
-    /// with `useDefineForClassFields`.
-    fn define_property(&mut self, object: NodeId, name: NodeId, value: NodeId) -> NodeId {
-        let name = match self.kind(name) {
-            k::IDENTIFIER => {
-                let text = self.f.tree.text(name).to_vec();
-                self.f.string(&text)
-            }
-            k::STRING_LITERAL | k::NUMERIC_LITERAL => name,
-            _ => {
-                self.unsupported = true;
-                name
-            }
-        };
-        let mut properties = Vec::new();
-        for key in ["enumerable", "configurable", "writable", "value"] {
-            let initializer = if key == "value" { value } else { self.f.token(k::TRUE_KEYWORD) };
-            let key = self.identifier(key);
-            properties.push(self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, key), (F::Initializer, initializer)]));
-        }
-        let properties = self.f.list(properties);
-        let descriptor = self.f.make(k::OBJECT_LITERAL_EXPRESSION, &[(F::Properties, properties)]);
-        self.f.tree.node_mut(descriptor).bits |= bits::MULTI_LINE;
-        self.method_call("Object", "defineProperty", vec![object, name, descriptor])
-    }
-
-    /// The field a parameter property declares, defined to the parameter's value.
-    fn parameter_statement(&mut self, field: NodeId, parameter: NodeId) -> NodeId {
-        let name = self.child(field, F::Name);
-        let text = self.f.tree.text(name).to_vec();
-        let local = self.f.identifier(&text);
-        let written = self.child(parameter, F::Name);
-        let at = (self.f.tree.node(written).pos, self.f.tree.node(written).end);
-        self.f.info(local).source_map_range = Some(at);
-        self.f.add_emit_flags(local, ef::NO_COMMENTS);
-        let this = self.f.token(k::THIS_KEYWORD);
-        let call = self.define_property(this, name, local);
-        let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, call)]);
-        self.f.set_original(statement, parameter);
-        let whole = (self.f.tree.node(parameter).pos, self.f.tree.node(parameter).end);
-        self.f.info(statement).source_map_range = Some(whole);
-        statement
-    }
-
-    /// `this.name = value;` or `C.name = value;`
-    fn field_statement(&mut self, object: NodeId, field: NodeId, value: NodeId) -> NodeId {
-        let name = self.child(field, F::Name);
-        let define = self.options.use_define_for_class_fields;
-        let target = match self.kind(name) {
-            k::IDENTIFIER => self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, name)]),
-            k::STRING_LITERAL | k::NUMERIC_LITERAL => {
-                self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, object), (F::ArgumentExpression, name)])
-            }
-            _ => {
-                self.unsupported = true;
-                object
-            }
-        };
-        self.f.add_emit_flags(target, ef::NO_COMMENTS | ef::NO_NESTED_SOURCE_MAPS);
-        // The member is mapped to the field's name, the statement to the field past its modifiers.
-        let at = (self.f.tree.node(name).pos, self.f.tree.node(name).end);
-        self.f.info(target).source_map_range = Some(at);
-        let past = self.f.tree.elements(field, F::Modifiers).last().map(|&m| self.f.tree.node(m).end);
-        let whole = (past.unwrap_or(self.f.tree.node(field).pos), self.f.tree.node(field).end);
-        let assignment = if define {
-            let value = if value != 0 { value } else { self.void_zero() };
-            self.define_property(object, name, value)
-        } else {
-            self.assign(target, value)
-        };
-        // After the class, not in a `static` block of it.
-        if self.has_modifier(field, k::STATIC_KEYWORD) && self.static_facts {
-            self.f.info(assignment).source_map_range = Some(at);
-        }
-        let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]);
-        self.f.range_of(statement, field);
-        self.f.set_original(statement, field);
-        self.f.info(statement).source_map_range = Some(whole);
-        statement
-    }
-
-    /// Whether a variable statement is what the decorators made of a class declaration.
-    fn decorated_declaration(&self, statement: NodeId) -> bool {
-        let list = self.child(statement, F::DeclarationList);
-        let declarations = self.f.tree.elements(list, F::Declarations);
-        declarations.len() == 1 && {
-            let value = self.child(declarations[0], F::Initializer);
-            value != 0 && self.kind(value) == k::CLASS_EXPRESSION && self.kind(self.f.original(value)) == k::CLASS_DECLARATION
-        }
-    }
-
-    /// Remembers the name an anonymous class expression takes from where it is written.
-    fn name_class(&mut self, n: NodeId) {
-        let (name, value) = match self.kind(n) {
-            k::VARIABLE_DECLARATION | k::PROPERTY_ASSIGNMENT | k::PARAMETER | k::BINDING_ELEMENT | k::PROPERTY_DECLARATION => {
-                (self.child(n, F::Name), self.child(n, F::Initializer))
-            }
-            k::BINARY_EXPRESSION => {
-                let operator = self.kind(self.child(n, F::OperatorToken));
-                if !matches!(operator, k::EQUALS_TOKEN | k::BAR_BAR_EQUALS_TOKEN | k::AMPERSAND_AMPERSAND_EQUALS_TOKEN | k::QUESTION_QUESTION_EQUALS_TOKEN) {
-                    return;
-                }
-                (self.child(n, F::Left), self.child(n, F::Right))
-            }
-            k::EXPORT_ASSIGNMENT => (0, self.child(n, F::Expression)),
-            _ => return,
-        };
-        if value == 0 {
-            return;
-        }
-        let mut value = value;
-        while matches!(self.kind(value), k::PARENTHESIZED_EXPRESSION | k::PARTIALLY_EMITTED_EXPRESSION) {
-            value = self.child(value, F::Expression);
-        }
-        if self.kind(value) != k::CLASS_EXPRESSION || self.child(value, F::Name) != 0 {
-            return;
-        }
-        let text = match (name, if name == 0 { 0 } else { self.kind(name) }) {
-            (0, _) if self.kind(n) == k::EXPORT_ASSIGNMENT => units("default"),
-            (_, k::IDENTIFIER | k::STRING_LITERAL | k::NUMERIC_LITERAL) => self.f.tree.text(name).to_vec(),
-            // A name that has to be computed is not ported.
-            (_, k::COMPUTED_PROPERTY_NAME) => Vec::new(),
-            _ => return,
-        };
-        self.assigned_name = Some((value, text));
-    }
-
-    /// The temporary `alias` where `written` is, and mapped to it.
-    fn read_as(&mut self, alias: NodeId, written: NodeId) -> NodeId {
-        let node = self.f.make(k::PARTIALLY_EMITTED_EXPRESSION, &[(F::Expression, alias)]);
-        self.f.range_of(node, written);
-        node
-    }
-
-    fn has_async_arrow(&self, n: NodeId) -> bool {
-        self.kind(n) == k::ARROW_FUNCTION && self.has_modifier(n, k::ASYNC_KEYWORD)
-            || self.f.tree.for_each_child(n, &mut |c| self.has_async_arrow(c))
-    }
-
-    /// Whether `this` or `super` of the surrounding scope is read in `n`.
-    fn reads_lexically(&self, n: NodeId, kind: u16) -> bool {
-        let here = self.kind(n);
-        if here == kind {
-            return true;
-        }
-        if here != k::ARROW_FUNCTION && (u::is_function_like_kind(here) || matches!(here, k::CLASS_DECLARATION | k::CLASS_EXPRESSION)) {
-            return false;
-        }
-        self.f.tree.for_each_child(n, &mut |c| self.reads_lexically(c, kind))
-    }
-
-    fn reads_name(&self, n: NodeId, name: &[u16]) -> bool {
-        self.kind(n) == k::IDENTIFIER && self.f.tree.text(n) == name || self.f.tree.for_each_child(n, &mut |c| self.reads_name(c, name))
-    }
-
-    /// `(() => { … })()`, which a `static` block is written as before ES2022.
-    fn static_block(&mut self, block: NodeId) -> NodeId {
-        let body = self.child(block, F::Body);
-        self.hoisted.push(Vec::new());
-        let was = std::mem::replace(&mut self.has_this, true);
-        let was_in_block = std::mem::replace(&mut self.in_static_block, true);
-        let new = self.one(body);
-        self.has_this = was;
-        self.in_static_block = was_in_block;
-        let hoisted = self.hoisted.pop().unwrap_or_default();
-        let mut statements = self.elements(new, F::Statements);
-        if !hoisted.is_empty() {
-            statements = self.f.declare_variables(statements, hoisted);
-        }
-        let list = self.f.tree.list(body, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
-        let slot = self.f.list_at(statements, list.0, list.1);
-        let body = self.f.make(k::BLOCK, &[(F::Statements, slot)]);
-        self.f.tree.node_mut(body).bits |= bits::MULTI_LINE;
-        let parameters = self.f.list(Vec::new());
-        let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
-        let function = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, body)]);
-        self.f.set_original(function, block);
-        let function = self.f.parenthesize(function, Paren::LeftSideOfAccess);
-        let call = self.call(function, Vec::new());
-        self.f.range_of(call, block);
-        call
-    }
-
-    /// What a static member does, moved out of the class onto `object`.
-    fn static_member(&mut self, member: NodeId, object: NodeId) -> NodeId {
-        if self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION {
-            let call = self.static_block(member);
-            let statement = self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, call)]);
-            self.f.range_of(statement, member);
-            self.f.set_original(statement, member);
-            return statement;
-        }
-        let value = self.child(member, F::Initializer);
-        self.hoisted.push(Vec::new());
-        let was_in_block = std::mem::replace(&mut self.in_static_block, false);
-        let value = self.one(value);
-        self.in_static_block = was_in_block;
-        let hoisted = self.hoisted.pop().unwrap_or_default();
-        if let Some(outer) = self.hoisted.last_mut() {
-            outer.extend(hoisted);
-        }
-        self.field_statement(object, member, value)
-    }
-
-    fn class(&mut self, n: NodeId, expression: bool) -> Visited {
-        let target = self.options.target;
-        let has_blocks = target < 9 && self.f.tree.elements(n, F::Members).iter().any(|&m| self.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION);
-        let assigned = self.assigned_name.take_if(|(class, _)| *class == n).map(|(_, name)| name);
-        if !self.has_fields(n) && !has_blocks {
-            return Visited::One(visit_each_child(self, n));
-        }
-        let class_name = self.child(n, F::Name);
-        let members = self.elements(n, F::Members);
-        let mut instance = Vec::new();
-        let mut statics = Vec::new();
-        // With `useDefineForClassFields`, a field without an initializer is defined too.
-        let define = self.options.use_define_for_class_fields && target < 9;
-        for &member in &members {
-            if has_blocks && self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION {
-                statics.push(member);
-                continue;
-            }
-            if !self.is_field(member) {
-                continue;
-            }
-            let (name, value) = (self.child(member, F::Name), self.child(member, F::Initializer));
-            if self.has_modifier(member, k::ACCESSOR_KEYWORD)
-                || !matches!(self.kind(name), k::IDENTIFIER | k::STRING_LITERAL | k::NUMERIC_LITERAL)
-                || self.f.tree.elements(member, F::Modifiers).iter().any(|&m| self.kind(m) == k::DECORATOR)
-            {
-                self.unsupported = true;
-            }
-            let is_static = self.has_modifier(member, k::STATIC_KEYWORD);
-            if value == 0 && (!define || is_static) {
-                continue;
-            }
-            if is_static {
-                statics.push(member);
-            } else {
-                instance.push(member);
-            }
-        }
-        // What refers to a class that is written through a temporary reads that.
-        let alias = self.temporary(false);
-        self.f.reserved.insert(alias);
-        let references = if statics.is_empty() || target >= 9 { Vec::new() } else { self.resolver.class_references(self.f.original(n)) };
-        let decorated = expression && self.kind(self.f.original(n)) == k::CLASS_DECLARATION;
-        let reads_this = statics.iter().any(|&m| {
-            let value = if self.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION { self.child(m, F::Body) } else { self.child(m, F::Initializer) };
-            self.reads_lexically(value, k::THIS_KEYWORD) || self.has_async_arrow(value)
-        });
-        let separate = expression && !decorated;
-        if separate || reads_this {
-            for &reference in &references {
-                self.class_aliases.insert(reference, alias);
-            }
-        }
-        // With `static` blocks, a static field stays where it is.
-        let blocks = target >= 9;
-        let outer_facts = std::mem::replace(&mut self.static_facts, decorated || !instance.is_empty() || target < 9 && reads_this);
-        // The other members first, as they are visited.
-        let mut kept = Vec::new();
-        for &member in &members {
-            if has_blocks && self.kind(member) == k::CLASS_STATIC_BLOCK_DECLARATION {
-                continue;
-            }
-            if !self.is_field(member) {
-                kept.push(self.one(member));
-            } else if blocks && statics.contains(&member) {
-                let value = self.child(member, F::Initializer);
-                let value = self.one(value);
-                let this = self.f.token(k::THIS_KEYWORD);
-                let statement = self.field_statement(this, member, value);
-                let statements = self.f.list(vec![statement]);
-                let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
-                let block = self.f.make(k::CLASS_STATIC_BLOCK_DECLARATION, &[(F::Body, body)]);
-                self.f.range_of(block, member);
-                self.f.add_emit_flags(block, ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
-                kept.push(block);
-            }
-        }
-        if blocks {
-            statics.clear();
-        }
-        if !instance.is_empty() {
-            let mut assignments = Vec::new();
-            for &field in &instance {
-                let value = self.child(field, F::Initializer);
-                let original = self.f.original(field);
-                if define && self.kind(original) == k::PARAMETER {
-                    let statement = self.parameter_statement(field, original);
-                    self.f.info(statement).starts_on_new_line = Some(true);
-                    assignments.push(statement);
-                    continue;
-                }
-                self.hoisted.push(Vec::new());
-                let was = std::mem::replace(&mut self.has_this, true);
-                let value = self.one(value);
-                self.has_this = was;
-                if !self.hoisted.pop().unwrap_or_default().is_empty() {
-                    self.unsupported = true;
-                }
-                let this = self.f.token(k::THIS_KEYWORD);
-                let statement = self.field_statement(this, field, value);
-                self.f.info(statement).starts_on_new_line = Some(true);
-                assignments.push(statement);
-            }
-            self.add_to_constructor(n, &mut kept, assignments);
-        }
-        let list = self.f.tree.list(n, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
-        let slot = self.f.list_at(kept, list.0, list.1);
-        let mut changes = vec![(F::Members, slot)];
-        let heritage = self.f.tree.slot(n, F::HeritageClauses);
-        if heritage != 0 && heritage & LIST_BIT != 0 {
-            let new = crate::factory::visit_list(self, heritage, |v, n| v.visit(n));
-            if new != heritage {
-                changes.push((F::HeritageClauses, new));
-            }
-        }
-        let class = self.f.update(n, &changes);
-        if statics.is_empty() {
-            self.static_facts = outer_facts;
-            return Visited::One(class);
-        }
-        // What the decorators made of a declaration keeps its static members after it.
-        if decorated && self.after_decorated.is_none() {
-            self.unsupported = true;
-            self.static_facts = outer_facts;
-            return Visited::One(class);
-        }
-        let value = |t: &Self, m: NodeId| if t.kind(m) == k::CLASS_STATIC_BLOCK_DECLARATION { t.child(m, F::Body) } else { t.child(m, F::Initializer) };
-        if statics.iter().any(|&m| self.reads_lexically(value(self, m), k::SUPER_KEYWORD)) {
-            self.unsupported = true;
-        }
-        let name = if class_name != 0 { self.f.tree.text(class_name).to_vec() } else { Vec::new() };
-        if !separate && name.is_empty() {
-            self.unsupported = true;
-        }
-        // The class is read through a temporary where `this` or an expression asks for one.
-        // In a decorated class `this` means nothing outside it (`(void 0)`).
-        let lost = reads_this && decorated;
-        let temporary = (separate || reads_this && !lost).then(|| {
-            if let Some(scope) = self.hoisted.last_mut() {
-                scope.push(alias);
-            }
-            alias
-        });
-        let mut first = Vec::new();
-        if let (false, Some(alias)) = (separate, temporary) {
-            let value = self.f.identifier(&name);
-            first.push(self.assign(alias, value));
-        }
-        let this = if lost {
-            let nothing = self.void_zero();
-            Some((self.f.parenthesize(nothing, Paren::LeftSideOfAccess), false))
-        } else {
-            temporary.map(|alias| (alias, true))
-        };
-        let outer = std::mem::replace(&mut self.this_alias, this);
-        let moved: Vec<NodeId> = statics
-            .iter()
-            .map(|&member| {
-                let receiver = match temporary {
-                    Some(temporary) if separate => temporary,
-                    _ => self.f.identifier(&name),
-                };
-                self.static_member(member, receiver)
-            })
-            .collect();
-        self.this_alias = outer;
-        self.static_facts = outer_facts;
-        if !separate {
-            let mut out: Vec<NodeId> = first.into_iter().map(|e| self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, e)])).collect();
-            out.extend(moved);
-            if decorated {
-                if let Some(after) = &mut self.after_decorated {
-                    after.extend(out);
-                }
-                return Visited::One(class);
-            }
-            out.insert(0, class);
-            return Visited::Many(out);
-        }
-        self.f.add_emit_flags(class, ef::INDENTED);
-        let mut expressions = vec![self.assign(alias, class)];
-        if let Some(assigned) = assigned {
-            if assigned.is_empty() {
-                self.unsupported = true;
-            }
-            self.f.helper(SET_FUNCTION_NAME_PRIORITY, SET_FUNCTION_NAME);
-            let callee = self.f.helper_name("__setFunctionName");
-            let assigned = self.f.string(&assigned);
-            expressions.push(self.call(callee, vec![alias, assigned]));
-        }
-        for statement in moved {
-            let expression = self.child(statement, F::Expression);
-            let range = self.f.info(statement).source_map_range;
-            self.f.set_original(expression, statement);
-            if range.is_some() {
-                self.f.info(expression).source_map_range = range;
-            }
-            expressions.push(expression);
-        }
-        expressions.push(alias);
-        let mut joined = 0;
-        for expression in expressions {
-            self.f.info(expression).starts_on_new_line = Some(true);
-            joined = if joined == 0 { expression } else { self.binary(joined, k::COMMA_TOKEN, expression) };
-        }
-        Visited::One(joined)
-    }
-
-    fn add_to_constructor(&mut self, class: NodeId, members: &mut Vec<NodeId>, assignments: Vec<NodeId>) {
-        let derived = self
-            .f
-            .tree
-            .elements(class, F::HeritageClauses)
-            .iter()
-            .any(|&c| self.f.tree.node(c).aux as u16 == k::EXTENDS_KEYWORD);
-        if let Some(at) = members.iter().position(|&m| self.kind(m) == k::CONSTRUCTOR && self.child(m, F::Body) != 0) {
-            let constructor = members[at];
-            let body = self.child(constructor, F::Body);
-            let mut statements = self.elements(body, F::Statements);
-            if self.options.use_define_for_class_fields && self.options.target < 9 {
-                // The assignments of the parameter properties give way to their definitions.
-                statements.retain(|&s| {
-                    let original = self.f.original(s);
-                    self.f.tree.kind(original) != k::PARAMETER
-                });
-            }
-            let prologue = statements
-                .iter()
-                .take_while(|&&s| self.kind(s) == k::EXPRESSION_STATEMENT && self.kind(self.child(s, F::Expression)) == k::STRING_LITERAL)
-                .count();
-            let after_super = statements.iter().position(|&s| {
-                self.kind(s) == k::EXPRESSION_STATEMENT && {
-                    let e = self.skip_parentheses(self.child(s, F::Expression));
-                    self.kind(e) == k::CALL_EXPRESSION && self.kind(self.child(e, F::Expression)) == k::SUPER_KEYWORD
-                }
-            });
-            if derived && after_super.is_none() {
-                self.unsupported = true;
-            }
-            let mut at_statement = after_super.map_or(prologue, |i| i + 1);
-            // After the parameter properties.
-            while at_statement < statements.len() {
-                let original = self.f.original(statements[at_statement]);
-                if self.kind(original) != k::PARAMETER {
-                    break;
-                }
-                at_statement += 1;
-            }
-            statements.splice(at_statement..at_statement, assignments);
-            let list = self.f.tree.list(body, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
-            let slot = self.f.list_at(statements, list.0, list.1);
-            let new_body = self.f.update(body, &[(F::Statements, slot)]);
-            self.f.tree.node_mut(new_body).bits |= bits::MULTI_LINE;
-            members[at] = self.f.update(constructor, &[(F::Body, new_body)]);
-            return;
-        }
-        let mut statements = Vec::new();
-        if derived {
-            let callee = self.f.token(k::SUPER_KEYWORD);
-            let arguments = self.identifier("arguments");
-            let spread = self.f.make(k::SPREAD_ELEMENT, &[(F::Expression, arguments)]);
-            let call = self.call(callee, vec![spread]);
-            statements.push(self.f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, call)]));
-        }
-        statements.extend(assignments);
-        // The statements take the range of the class's members.
-        let range = self.f.tree.list(class, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
-        let statements = self.f.list_at(statements, range.0, range.1);
-        let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
-        self.f.tree.node_mut(body).bits |= bits::MULTI_LINE;
-        let parameters = self.f.list(Vec::new());
-        let constructor = self.f.make(k::CONSTRUCTOR, &[(F::Parameters, parameters), (F::Body, body)]);
-        self.f.info(constructor).starts_on_new_line = Some(true);
-        let at = (self.f.tree.node(class).pos, self.f.tree.node(class).end);
-        self.f.info(constructor).source_map_range = Some(at);
-        members.insert(0, constructor);
-    }
 }
 
-const SET_FUNCTION_NAME_PRIORITY: u8 = u8::MAX;
-const SET_FUNCTION_NAME: &str = r#"var __setFunctionName = (this && this.__setFunctionName) || function (f, name, prefix) {
-    if (typeof name === "symbol") name = name.description ? "[".concat(name.description, "]") : "";
-    return Object.defineProperty(f, "name", { configurable: true, value: prefix ? "".concat(prefix, " ", name) : name });
-};"#;
 const AWAITER: &str = r#"var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
     function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
     return new (P || (P = Promise))(function (resolve, reject) {

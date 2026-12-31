@@ -719,6 +719,11 @@ impl Down<'_> {
     /// `if (name === void 0) { name = value; }`
     fn default_parameter(&mut self, parameter: NodeId, name: NodeId, initializer: NodeId) -> NodeId {
         let value = self.one(initializer);
+        self.default_check(parameter, name, value)
+    }
+
+    /// `if (name === void 0) { name = value; }`, with a value already visited.
+    pub(super) fn default_check(&mut self, parameter: NodeId, name: NodeId, value: NodeId) -> NodeId {
         self.f.add_emit_flags(value, ef::NO_COMMENTS | ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
         let text = self.f.tree.text(name).to_vec();
         let written = self.f.identifier(&text);

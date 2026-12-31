@@ -45,6 +45,11 @@ pub struct Factory {
     temporary_names: HashSet<Vec<u16>>,
     /// Names made from a base, such as `x_1`, given out in print order.
     unique_bases: HashMap<NodeId, Vec<u16>>,
+    /// The variables of private names (`_C_x`), with what follows their number, given out in
+    /// print order.
+    private_variables: HashMap<NodeId, (String, String)>,
+    /// The names given to anonymous `export default` classes.
+    default_names: HashMap<NodeId, Vec<u16>>,
     /// The `_1` names taken so far.
     pub generated: HashSet<Vec<u16>>,
     /// Temporaries that the functions inside their own must not reuse.
@@ -114,7 +119,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
@@ -157,7 +162,14 @@ impl Factory {
 
     /// `var _a, _b;` after the directives of `statements`.
     pub fn declare_variables(&mut self, mut statements: Vec<NodeId>, names: Vec<NodeId>) -> Vec<NodeId> {
-        let declarations = names.into_iter().map(|name| self.make(k::VARIABLE_DECLARATION, &[(F::Name, name)])).collect();
+        let declarations = names
+            .into_iter()
+            .map(|name| {
+                let declaration = self.make(k::VARIABLE_DECLARATION, &[(F::Name, name)]);
+                self.add_emit_flags(declaration, crate::node::emit::NO_NESTED_SOURCE_MAPS);
+                declaration
+            })
+            .collect();
         let declarations = self.list(declarations);
         let list = self.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
         let statement = self.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]);
@@ -192,6 +204,45 @@ impl Factory {
         name
     }
 
+    /// The name a variable holding a private member gets: `_C_x`, or `_C_x_1` where taken.
+    pub fn private_variable(&mut self, prefix: &str, base: &str, suffix: &str) -> NodeId {
+        let name = self.identifier(&[]);
+        self.private_variables.insert(name, (format!("{prefix}{base}"), suffix.to_string()));
+        name
+    }
+
+    /// `default_1`, the name an anonymous class that is the default export is given.
+    pub fn default_name(&mut self, class: NodeId) -> Vec<u16> {
+        let key = self.original(class);
+        if let Some(name) = self.default_names.get(&key) {
+            return name.clone();
+        }
+        let name = self.unique_name("default");
+        self.default_names.insert(key, name.clone());
+        name
+    }
+
+    /// Gives a class that is the default export the name a transform already made for it.
+    pub fn set_default_name(&mut self, class: NodeId, name: Vec<u16>) {
+        let key = self.original(class);
+        self.default_names.insert(key, name);
+    }
+
+    fn optimistic_name(&mut self, stem: &str, suffix: &str) -> Vec<u16> {
+        let numbered = if stem.ends_with('_') { stem.to_string() } else { format!("{stem}_") };
+        let mut i = 0;
+        loop {
+            let text = if i == 0 { format!("{stem}{suffix}") } else { format!("{numbered}{i}{suffix}") };
+            let name: Vec<u16> = text.encode_utf16().collect();
+            let taken = self.tree.atoms.find(&name).is_some() && !self.temporary_names.contains(&name);
+            if !taken && !self.generated.contains(&name) && !self.reserved_names.contains(&name) {
+                self.generated.insert(name.clone());
+                return name;
+            }
+            i += 1;
+        }
+    }
+
     pub fn unique_name(&mut self, base: &str) -> Vec<u16> {
         for i in 1.. {
             let name: Vec<u16> = format!("{base}_{i}").encode_utf16().collect();
@@ -223,7 +274,7 @@ impl Factory {
 
     /// Names the temporaries `_a`, `_b`, … as they first appear in each function.
     pub fn name_temporaries(&mut self) {
-        if !self.temporaries.is_empty() || !self.unique_bases.is_empty() {
+        if !self.temporaries.is_empty() || !self.unique_bases.is_empty() || !self.private_variables.is_empty() {
             self.name_in_scope(self.tree.root, &mut 0);
         }
     }
@@ -261,6 +312,11 @@ impl Factory {
                 let name = self.tree.text(node).to_vec();
                 self.reserved_names.push(name);
             }
+        }
+        if let Some((stem, suffix)) = self.private_variables.remove(&node) {
+            let name = self.optimistic_name(&stem, &suffix);
+            let atom = self.tree.atoms.intern(&name);
+            self.tree.node_mut(node).text = atom;
         }
         if let Some(base) = self.unique_bases.remove(&node) {
             let name = self.scoped_name(&String::from_utf16_lossy(&base));

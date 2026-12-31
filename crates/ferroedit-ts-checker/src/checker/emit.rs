@@ -752,7 +752,8 @@ impl Resolver for FileResolver<'_, '_> {
         }
     }
 
-    fn class_references(&mut self, class: u32) -> Vec<u32> {
+    /// The names inside the members of `class` that refer to it, each with its member.
+    fn class_references(&mut self, class: u32) -> Vec<(u32, u32)> {
         let class = self.at(class);
         let symbol = self.checker.get_symbol_of_declaration(class);
         let name = self.checker.name(class);
@@ -766,7 +767,26 @@ impl Resolver for FileResolver<'_, '_> {
             if node != name && self.checker.kind(node) == k::IDENTIFIER && self.checker.text(node) == text && u::is_expression_node(self.checker.tree(node), node.id) {
                 let found = self.checker.get_resolved_symbol(node);
                 if self.checker.get_export_symbol_of_value_symbol_if_exported(found) == symbol {
-                    out.push(node.id);
+                    // `getThisContainer`: a computed name or a decorator is outside its member.
+                    let tree = self.checker.tree(node);
+                    let mut current = node.id;
+                    loop {
+                        let parent = tree.node(current).parent;
+                        if parent == 0 {
+                            break;
+                        }
+                        if parent == class.id {
+                            if tree.kind(current) != k::HERITAGE_CLAUSE && tree.kind(current) != k::DECORATOR {
+                                out.push((node.id, current));
+                            }
+                            break;
+                        }
+                        current = match tree.kind(parent) {
+                            k::COMPUTED_PROPERTY_NAME => tree.node(tree.node(parent).parent).parent,
+                            k::DECORATOR => tree.node(parent).parent,
+                            _ => parent,
+                        };
+                    }
                 }
             }
             self.checker.tree(node).for_each_child(node.id, &mut |child| {

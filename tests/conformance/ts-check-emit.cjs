@@ -226,6 +226,38 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push(one(`class-statics-${name}${suffix}`, source, { experimentalDecorators: true, ...options }));
     }
   }
+  // Private names, computed field names, `accessor` and `super` in static members.
+  for (const [name, source] of [
+    ['fields', 'export class C {\n  #a = 1; #b; static #s = 2; static #t;\n  get(o: C) { return o.#a + C.#s; }\n  set(v: number) { this.#a = v; this.#b += v; this.#a ||= 2; this.#b **= 2; C.#s -= v; }\n  inc(o: C) { this.#a++; ++this.#a; const x = o.#a--; let y; y = ++C.#s; for (this.#a = 0; this.#a < 3; this.#a++) {} return [x, y, (this.#a++, 1)]; }\n  chain(o?: C) { return o?.#a; }\n  has(o: any) { return #a in o && #s in o; }\n}\n'],
+    ['methods', 'export class M {\n  #n = 0;\n  #m(x) { return x + this.#n; }\n  get #g() { return this.#n; }\n  set #g(v) { this.#n = v; }\n  static #sm() { return 1; }\n  static get #sg() { return 2; }\n  async #am(a = 1) { await a; }\n  *#gen() { yield 1; }\n  run(o: M) { this.#m(1); o.#m.call(null, 2); this.#g += 1; this.#g++; M.#sm(); return M.#sg + this.#m`x`; }\n  write() { this.#m = null; [this.#g] = [1]; ({ a: this.#n, ...this.#g } = {}); }\n}\n'],
+    ['only-methods', 'export class A { #x() { return 1; } y() { return this.#x(); } }\nclass B extends A { constructor() { super(); } #z() {} }\nclass E extends A { #w() {} q = 1; }\n'],
+    ['destructuring', 'export class D {\n  #a; #b = []; static #c;\n  f(o: any) { [this.#a, ...this.#b] = o; ({ x: this.#a, y: D.#c = 1 } = o); [o.#a] = o; for ([this.#a] of o) {} }\n}\n'],
+    ['expression', 'export const E = class { #a = 1; static #b = 2; static s = E; };\nexport const F = class G { #c() {} static d = G; };\nfoo(class { #d = 1; });\nexport default class { #e = 1; m() { return this.#e; } }\n'],
+    ['statics', 'export class S {\n  static #count = 0;\n  static #inc() { this.#count++; return S.#count; }\n  static make() { return S.#inc(); }\n  static total = S.#inc();\n  static { this.#count = 10; }\n}\n'],
+    ['computed', 'declare const k: string, l: unique symbol;\nexport class A {\n  [k] = 1;\n  static [l] = 2;\n  ["lit"] = 3;\n  [1 + 1]: number;\n  [k + "x"]() {}\n  [k + "y"] = 4;\n  z = 5;\n}\nexport const B = class { [k] = 1; static [k + k] = 2; };\nexport class C { static [k + 1] = 1; get [k + 2]() { return 1; } }\n'],
+    ['accessor', 'declare const k: string;\nexport class A {\n  accessor x = 1;\n  static accessor y: number;\n  private accessor z = this.x;\n  accessor #w = 2;\n  static accessor #v = 3;\n  accessor [k + 1] = 4;\n  accessor "q r" = 5;\n  m() { return this.#w + A.#v; }\n}\nexport const B = class { static accessor s = 1; };\n'],
+    ['super', 'declare class Base { static x: number; static m(a?: any): number; static p: any; }\nexport class A extends Base {\n  static a = super.x;\n  static b = super.m(1) + super["x"];\n  static { super.x = 1; super.x += 2; super.x++; ++super["p"]; const y = super.m``; [super.x] = [1]; ({ a: super.x } = { a: 2 }); }\n  static c = () => super.m();\n}\nexport const B = class extends Base { static d = super.x++; };\n'],
+    ['named-eval', 'export const o = { k: class { static #a; }, "l m": class { static { } } };\nexport let v; v ||= class { static s = 1; }; v = class { #p; static q = 1 };\ndeclare const key: string;\nexport const c = { [key]: class { static s = 1; } };\nexport function f(a = class { static t = 1; }) { const { b = class { static u = 1; } } = {} as any; return a; }\nexport default (class { static #z = 1; });\n'],
+    ['references', 'export class R {\n  #a = R; static #b = () => R;\n  static c = R.name;\n  m() { return new R(); }\n}\nexport class T { #q() { return T; } }\n'],
+    ['loops', 'declare const fns: any[], a: any, k: string;\nfor (let i = 0; i < 3; i++) { class C { #x = i; static y = () => i; m() { return this.#x; } } fns.push(() => new C()); }\nwhile (a) { const D = class { static s = 1; }; const E = class { [k] = 1; }; const G = class { #p; #q() {} static #r = 2; }; }\nfor (const x of [1]) { class F { [k + x] = 1; #y() {} } const H = class { [k + x] = 1; #z = 2; accessor w = 3; static [k] = 4; }; }\ndo fns.push(class { #d; }); while (a);\nfunction g() { do { class H { static t = this; } } while (a); }\n'],
+    ['temps', 'declare const a: any, f: any;\nexport class P {\n  #v = a?.b ?? 1;\n  #w() { f().p.q ??= this.#v; return f()?.r; }\n  n(o: any) { o.x.#v += 1; f().#v++; f().#v = a?.c; }\n}\n'],
+  ]) {
+    for (const [suffix, options] of [['-es2015', { target: 2 }], ['-es2017', { target: 4 }], ['-es2021', { target: 8, sourceMap: true }], ['-es2021-define', { target: 8, useDefineForClassFields: true }], ['-es2022', { target: 9 }], ['-es2022-assigned', { target: 9, useDefineForClassFields: false }], ['-commonjs', { target: 3, module: 1 }], ['-next', { target: 99, useDefineForClassFields: false }]]) {
+      cases.push(one(`private-${name}${suffix}`, source, options));
+    }
+  }
+  // The same with `experimentalDecorators`, and parameter defaults that declare temporaries.
+  for (const [name, source] of [
+    ['fields', 'declare function d(...a: any[]): any; declare const k: string;\nexport class A { @d x = 1; @d static y = 2; @d [k] = 3; @d static [k + "s"] = 4; @d accessor z = 5; @d m() {} }\n'],
+    ['statics', 'declare function d(...a: any[]): any;\n@d export class B { #p = 1; static #q = this.name; static r = B.name; @d s: number = this.#p; static t = () => this; }\n'],
+    ['super', 'declare function d(...a: any[]): any; class Base { static v = 1 }\n@d export class C extends Base { static w = super.v; static u = this; #m() { return C; } }\nexport default @d class { static s = 1; #x }\n'],
+    ['accessor', 'declare function d(...a: any[]): any;\nexport const E = class { #a = 1; accessor [Symbol.iterator] = 2; };\n@d export class F { constructor(@d public p = 1) {} static accessor q = 3; }\n'],
+    ['parameters', 'export class G { #a; constructor(a = this.constructor?.name, { b } = a as any) { this.#a = b; } m(x = this.#a?.y) { return x; } }\n'],
+  ]) {
+    for (const [suffix, options] of [['-es2015', { target: 2 }], ['-es2021', { target: 8, sourceMap: true }], ['-es2022', { target: 9 }], ['-define', { target: 8, useDefineForClassFields: true, module: 1 }]]) {
+      cases.push(one(`private-decorated-${name}${suffix}`, source, { experimentalDecorators: true, ...options }));
+    }
+  }
   // Object rest before ES2018.
   for (const [name, source] of [
     ['declarations', 'declare const o: any;\nconst { a, ...r } = o;\nlet { b: { c, ...d } = {}, e = 1, ["f"]: g, 2: h, ...i } = o, z = 1;\nvar [{ ...j }, k = 2] = o;\nconst { ...l } = o.p;\n'],

@@ -3,11 +3,13 @@
 
 mod commonjs;
 mod decorators;
+mod es2015;
 mod downlevel;
 mod entities;
 mod es_decorators;
 mod esm;
 mod flatten;
+mod generators;
 mod helpers;
 mod jsx;
 mod metadata;
@@ -57,6 +59,24 @@ pub trait Resolver {
     fn external_module_name(&mut self, _specifier: NodeId) -> Option<Vec<u16>> {
         None
     }
+    /// Whether the checker marked the node with one of `NodeCheckFlags`.
+    fn has_node_check_flag(&mut self, _node: NodeId, _flag: u32) -> bool {
+        false
+    }
+    /// Whether the block-scoped name declared here is renamed where it becomes a `var`.
+    fn is_declaration_with_colliding_name(&mut self, _declaration: NodeId) -> bool {
+        false
+    }
+    /// The renamed declaration that a name refers to; 0 for none.
+    fn declaration_with_colliding_name(&mut self, _name: NodeId) -> NodeId {
+        0
+    }
+    fn is_binding_captured_by_node(&mut self, _node: NodeId, _declaration: NodeId) -> bool {
+        false
+    }
+    fn is_arguments_local_binding(&mut self, _name: NodeId) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,6 +103,7 @@ pub struct Options {
     pub import_helpers: bool,
     pub use_define_for_class_fields: bool,
     pub rewrite_import_extensions: bool,
+    pub downlevel_iteration: bool,
     /// Whether the program is written as one file (`outFile`).
     pub bundle: bool,
     /// The name of this file's module in that one.
@@ -121,9 +142,15 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     let disposed = using::transform(&mut factory, options);
     let decorated = es_decorators::transform(&mut factory, options);
     let lowered = downlevel::transform(&mut factory, resolver, options);
+    let written = (options.target < 2 && lowered).then(|| es2015::transform(&mut factory, resolver, options, text));
+    let catches = if written.is_some() { generators::transform(&mut factory) } else { Default::default() };
     rewrite::transform(&mut factory, options, tree.external_module_indicator != 0);
     esm::transform(&mut factory, &mut substitutions, tree, options);
     let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered && disposed && decorated;
+    let complete = complete && written.as_ref().is_none_or(|w| !w.unsupported);
+    if let Some(written) = written {
+        es2015::substitute(&mut factory, resolver, written, catches);
+    }
     factory.name_temporaries();
     factory.helpers.sort_by_key(|h| (h.0, h.1));
     let mut helpers: Vec<&'static str> = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.2).collect() };

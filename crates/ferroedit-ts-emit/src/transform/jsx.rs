@@ -295,19 +295,36 @@ impl Jsx<'_> {
         })
     }
 
+    /// An object of the attributes; before ES2018, where there are no spread properties, the
+    /// objects and what is spread between them, assigned together.
     fn attribute_properties(&mut self, attributes: &[NodeId], children: Option<NodeId>) -> NodeId {
+        let spreads = self.options.target >= 5;
+        let mut expressions = Vec::new();
         let mut properties = Vec::new();
         for &attribute in attributes {
             if self.kind(attribute) == k::JSX_SPREAD_ATTRIBUTE {
                 let expression = self.child(attribute, F::Expression);
                 if self.kind(expression) == k::OBJECT_LITERAL_EXPRESSION && !self.has_proto(expression) {
                     for property in self.elements(expression, F::Properties) {
+                        if !spreads && self.kind(property) == k::SPREAD_ASSIGNMENT {
+                            if !properties.is_empty() {
+                                expressions.push(self.object(std::mem::take(&mut properties)));
+                            }
+                            let spread = self.child(property, F::Expression);
+                            expressions.push(self.expression(spread));
+                            continue;
+                        }
                         let property = self.expression(property);
                         properties.push(property);
                     }
-                } else {
+                } else if spreads {
                     let expression = self.expression(expression);
                     properties.push(self.f.make(k::SPREAD_ASSIGNMENT, &[(F::Expression, expression)]));
+                } else {
+                    if !properties.is_empty() {
+                        expressions.push(self.object(std::mem::take(&mut properties)));
+                    }
+                    expressions.push(self.expression(expression));
                 }
                 continue;
             }
@@ -317,7 +334,34 @@ impl Jsx<'_> {
             properties.push(self.property(name, value));
         }
         properties.extend(children);
-        self.object(properties)
+        if spreads {
+            return self.object(properties);
+        }
+        if !properties.is_empty() {
+            expressions.push(self.object(properties));
+        }
+        if expressions.first().is_some_and(|&e| self.kind(e) != k::OBJECT_LITERAL_EXPRESSION) {
+            let empty = self.object(Vec::new());
+            expressions.insert(0, empty);
+        }
+        match expressions.len() {
+            1 => expressions[0],
+            _ => self.assign_call(expressions),
+        }
+    }
+
+    /// `createAssignHelper`: `Object.assign`, or `__assign` before ES2015.
+    fn assign_call(&mut self, arguments: Vec<NodeId>) -> NodeId {
+        let callee = if self.options.target >= 2 {
+            let object = self.f.identifier(&units("Object"));
+            let name = self.f.identifier(&units("assign"));
+            self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, object), (F::Name, name)])
+        } else {
+            self.f.helper(super::helpers::ASSIGN_PRIORITY, super::helpers::ASSIGN);
+            self.f.helper_name("__assign")
+        };
+        let arguments = self.f.list(arguments);
+        self.f.make(k::CALL_EXPRESSION, &[(F::Expression, callee), (F::Arguments, arguments)])
     }
 
     /// Whether a `key` follows a spread that could hold one, which only `createElement` can write.

@@ -271,6 +271,10 @@ impl Down<'_> {
         if kind == if this { k::THIS_KEYWORD } else { k::SUPER_KEYWORD } {
             return true;
         }
+        // A call of a `super` method passes `this` on.
+        if this && kind == k::CALL_EXPRESSION && self.is_super_member(self.child(n, F::Expression)) {
+            return true;
+        }
         if this && kind == k::ARROW_FUNCTION && self.has_modifier(n, k::ASYNC_KEYWORD) {
             return true;
         }
@@ -445,8 +449,19 @@ impl Down<'_> {
                 Visited::One(self.f.update(n, &changes))
             }
             k::THIS_KEYWORD => Visited::One(self.class_this(n)),
+            // `#x` where an expression stands, that no class took, is left out.
+            k::PRIVATE_IDENTIFIER if self.options.target < 9 && self.is_stray_private_name(n) => {
+                let empty = self.f.identifier(&[]);
+                self.f.set_original(empty, n);
+                Visited::One(empty)
+            }
             _ => Visited::One(visit_each_child(self, n)),
         }
+    }
+
+    fn is_stray_private_name(&self, n: NodeId) -> bool {
+        let parent = self.f.tree.node(n).parent;
+        parent != 0 && matches!(self.kind(parent), k::BINARY_EXPRESSION | k::CALL_EXPRESSION | k::NEW_EXPRESSION)
     }
 
     fn discarded(&mut self, n: NodeId) -> NodeId {
@@ -734,6 +749,15 @@ impl Down<'_> {
                 return invocation;
             }
         }
+        // Before ES2015 `super` is written later, and the `this` it is called with then is the class.
+        if self.options.target < 2 && self.is_super_member(callee) && self.is_static_initializer() {
+            let constructor = self.classes.environments.last().map_or(0, |e| if e.class_this != 0 { e.class_this } else { e.constructor });
+            let new = visit_each_child(self, n);
+            if constructor != 0 {
+                self.f.static_this.insert(new, constructor);
+            }
+            return new;
+        }
         visit_each_child(self, n)
     }
 
@@ -770,9 +794,12 @@ impl Down<'_> {
     /// Whether the visit is in a static field's value or a `static` block, where `super` is
     /// read through the class.
     fn in_static_element(&self) -> bool {
+        self.options.target >= 2 && self.is_static_initializer()
+    }
+
+    fn is_static_initializer(&self) -> bool {
         let element = self.classes.element;
         self.private_and_blocks()
-            && self.options.target >= 2
             && element != 0
             && !self.classes.environments.is_empty()
             && (self.kind(element) == k::CLASS_STATIC_BLOCK_DECLARATION
@@ -812,6 +839,14 @@ impl Down<'_> {
                 self.f.set_original(access, n);
                 self.f.range_of(access, n);
                 return access;
+            }
+            // A name that no class has declared is left out (`visitPrivateIdentifier`).
+            if self.options.target < 9 {
+                let receiver = self.child(n, F::Expression);
+                let receiver = self.one(receiver);
+                let empty = self.f.identifier(&[]);
+                self.f.set_original(empty, name);
+                return self.f.update(n, &[(F::Expression, receiver), (F::Name, empty)]);
             }
         }
         if self.is_super_member(n) && self.kind(name) == k::IDENTIFIER && self.in_static_element() {
@@ -2220,7 +2255,8 @@ impl Down<'_> {
         }
         let decorated = |n: NodeId| self.f.tree.elements(n, F::Modifiers).iter().any(|&m| self.kind(m) == k::DECORATOR);
         decorated(class)
-            || self.f.tree.elements(class, F::Members).iter().any(|&m| {
+            // (Parameters have decorators only the old way.)
+            || self.options.experimental_decorators && self.f.tree.elements(class, F::Members).iter().any(|&m| {
                 self.kind(m) == k::CONSTRUCTOR && self.f.tree.elements(m, F::Parameters).iter().any(|&p| decorated(p))
             })
     }

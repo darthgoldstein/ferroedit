@@ -54,6 +54,8 @@ struct CommonJs<'a> {
     /// Whether an `import()` of a UMD module reads `__syncRequire`.
     sync_require: bool,
     unsupported: bool,
+    /// Whether the `import()` being written reads `this`.
+    lexical_this: bool,
 }
 
 #[derive(Default)]
@@ -102,6 +104,7 @@ pub fn transform(
         functions: Vec::new(),
         system_declaring: false,
         unsupported: false,
+        lexical_this: false,
         dependencies: Vec::new(),
         assignments: Vec::new(),
         sync_require: false,
@@ -1855,9 +1858,9 @@ impl CommonJs<'_> {
                 }
             }
         }
-        if self.options.target < 2 {
-            self.unsupported = true;
-        }
+        // Whether the functions written for it read the `this` of where it stands.
+        let lexical_this = self.options.target < 2 && self.reads_this(n);
+        self.lexical_this = lexical_this;
         match self.options.module {
             SYSTEM => {
                 let name = self.context.clone();
@@ -1925,8 +1928,7 @@ impl CommonJs<'_> {
         let statement = self.statement(call);
         let statements = self.f.list(vec![statement]);
         let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
-        let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
-        let function = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, body)]);
+        let function = self.executor(parameters, body);
         let class = self.identifier("Promise");
         let arguments = self.f.list(vec![function]);
         let promise = self.f.make(k::NEW_EXPRESSION, &[(F::Expression, class), (F::Arguments, arguments)]);
@@ -1940,6 +1942,27 @@ impl CommonJs<'_> {
         let then = self.access(promise, name);
         let star = self.f.helper_name("__importStar");
         self.call(then, vec![star])
+    }
+
+    /// An arrow, or a `function` before there are arrows.
+    fn executor(&mut self, parameters: u32, body: NodeId) -> NodeId {
+        if self.options.target >= 2 {
+            let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
+            return self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, body)]);
+        }
+        let function = self.f.make(k::FUNCTION_EXPRESSION, &[(F::Parameters, parameters), (F::Body, body)]);
+        if self.lexical_this {
+            self.f.add_emit_flags(function, ef::CAPTURES_THIS);
+        }
+        function
+    }
+
+    fn reads_this(&self, n: NodeId) -> bool {
+        match self.f.tree.kind(n) {
+            k::THIS_KEYWORD => true,
+            k::FUNCTION_EXPRESSION | k::FUNCTION_DECLARATION => false,
+            _ => self.f.tree.for_each_child(n, &mut |c| self.reads_this(c)),
+        }
     }
 
     /// `Promise.resolve().then(() => require(m))`. An argument that has to be read at once goes
@@ -1956,7 +1979,14 @@ impl CommonJs<'_> {
             let tail = self.f.token(k::TEMPLATE_TAIL);
             let span = self.f.make(k::TEMPLATE_SPAN, &[(F::Expression, argument), (F::Literal, tail)]);
             let spans = self.f.list(vec![span]);
-            vec![self.f.make(k::TEMPLATE_EXPRESSION, &[(F::Head, head), (F::TemplateSpans, spans)])]
+            if self.options.target < 2 {
+                let empty = self.f.string(&[]);
+                let name = self.identifier("concat");
+                let concat = self.access(empty, name);
+                vec![self.call(concat, vec![argument])]
+            } else {
+                vec![self.f.make(k::TEMPLATE_EXPRESSION, &[(F::Head, head), (F::TemplateSpans, spans)])]
+            }
         } else {
             Vec::new()
         };
@@ -1973,8 +2003,14 @@ impl CommonJs<'_> {
             require = self.import_star(require);
         }
         let parameters = self.f.list(parameters);
-        let arrow = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
-        let function = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow), (F::Body, require)]);
+        let body = if self.options.target < 2 {
+            let statement = self.f.make(k::RETURN_STATEMENT, &[(F::Expression, require)]);
+            let statements = self.f.list(vec![statement]);
+            self.f.make(k::BLOCK, &[(F::Statements, statements)])
+        } else {
+            require
+        };
+        let function = self.executor(parameters, body);
         let name = self.identifier("then");
         let then = self.access(promise, name);
         self.call(then, vec![function])

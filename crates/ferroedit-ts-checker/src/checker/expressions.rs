@@ -738,6 +738,112 @@ impl<'p> Checker<'p> {
                 }
             }
         }
+        self.check_nested_block_scoped_binding(node, symbol);
+    }
+
+    /// Records what a `let`, `const` or class declared in a loop is captured by, which ES5
+    /// output is written by.
+    fn check_nested_block_scoped_binding(&mut self, node: Node, symbol: SymbolId) {
+        if self.program.options.emit_script_target() >= 2 {
+            return;
+        }
+        let symbol_data = self.symbol(symbol);
+        let declaration = symbol_data.value_declaration;
+        if symbol_data.flags & (sf::BLOCK_SCOPED_VARIABLE | sf::CLASS) == 0 || declaration.is_none() {
+            return;
+        }
+        if self.kind(declaration) == k::SOURCE_FILE || self.kind(self.parent(declaration)) == k::CATCH_CLAUSE {
+            return;
+        }
+        let container = self.enclosing_block_scope_container(declaration);
+        let mut is_captured = false;
+        let mut current = node;
+        while current.is_some() && current != container {
+            let parent = self.parent(current);
+            if self.is_function_like(current)
+                || parent.is_some() && self.kind(parent) == k::PROPERTY_DECLARATION && !self.has_modifier(parent, mf::STATIC) && self.initializer(parent) == current
+            {
+                is_captured = true;
+                break;
+            }
+            current = parent;
+        }
+        // `getEnclosingIterationStatement`
+        let mut iteration = container;
+        while iteration.is_some() {
+            let kind = self.kind(iteration);
+            if matches!(kind, k::CONSTRUCTOR | k::FUNCTION_EXPRESSION | k::FUNCTION_DECLARATION | k::ARROW_FUNCTION | k::METHOD_DECLARATION | k::GET_ACCESSOR | k::SET_ACCESSOR | k::MODULE_BLOCK | k::SOURCE_FILE) {
+                iteration = Node::NONE;
+                break;
+            }
+            if self.is_iteration_statement(iteration, false) {
+                break;
+            }
+            iteration = self.parent(iteration);
+        }
+        if iteration.is_some() {
+            let mut in_for_list = self.kind(container) == k::FOR_STATEMENT;
+            if in_for_list {
+                let mut list = declaration;
+                while list.is_some() && self.kind(list) != k::VARIABLE_DECLARATION_LIST {
+                    list = self.parent(list);
+                }
+                in_for_list = list.is_some() && self.parent(list) == container;
+            }
+            if is_captured {
+                let mut captures_in_body = true;
+                if in_for_list {
+                    let parts = [self.initializer(container), self.child(container, F::Condition), self.child(container, F::Incrementor), self.child(container, F::Statement)];
+                    let mut part = self.parent(node);
+                    while part.is_some() && part != container && !parts.contains(&part) {
+                        part = self.parent(part);
+                    }
+                    if part.is_some() && part != container {
+                        self.node_links_mut(part).flags |= ncf::CONTAINS_CAPTURED_BLOCK_SCOPE_BINDING;
+                        let captured = self.captured_bindings.entry(part).or_default();
+                        if !captured.contains(&symbol) {
+                            captured.push(symbol);
+                        }
+                        if part == parts[0] {
+                            captures_in_body = false;
+                        }
+                    }
+                }
+                if captures_in_body {
+                    self.node_links_mut(iteration).flags |= ncf::LOOP_WITH_CAPTURED_BLOCK_SCOPED_BINDING;
+                }
+            }
+            if in_for_list && self.is_assigned_in_body_of_for_statement(node, container) {
+                self.node_links_mut(declaration).flags |= ncf::NEEDS_LOOP_OUT_PARAMETER;
+            }
+            self.node_links_mut(declaration).flags |= ncf::BLOCK_SCOPED_BINDING_IN_LOOP;
+        }
+        if is_captured {
+            self.node_links_mut(declaration).flags |= ncf::CAPTURED_BLOCK_SCOPED_BINDING;
+        }
+    }
+
+    fn is_assigned_in_body_of_for_statement(&self, node: Node, container: Node) -> bool {
+        let mut current = node;
+        while self.kind(self.parent(current)) == k::PARENTHESIZED_EXPRESSION {
+            current = self.parent(current);
+        }
+        let parent = self.parent(current);
+        let assigned = self.assignment_target_kind(current) != 0
+            || matches!(self.kind(parent), k::PREFIX_UNARY_EXPRESSION | k::POSTFIX_UNARY_EXPRESSION)
+                && matches!(self.tree(parent).node(parent.id).aux as u16, k::PLUS_PLUS_TOKEN | k::MINUS_MINUS_TOKEN);
+        if !assigned {
+            return false;
+        }
+        let body = self.child(container, F::Statement);
+        let mut current = current;
+        while current.is_some() && current != container {
+            if current == body {
+                return true;
+            }
+            current = self.parent(current);
+        }
+        false
     }
 
     pub(crate) fn is_in_property_initializer_or_class_static_block(&self, node: Node) -> bool {

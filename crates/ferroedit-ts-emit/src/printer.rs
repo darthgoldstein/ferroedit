@@ -412,11 +412,17 @@ impl<'a> Printer<'a> {
             return self.token_text(token, pos);
         }
         let flags = self.emit_flags(context);
+        let range = if token == k::CLOSE_BRACE_TOKEN { self.info(context).and_then(|e| e.close_brace_range) } else { None };
+        // A synthesized end of the range maps to nothing.
+        let place = |at: u32| if at == crate::node::SYNTHESIZED { -1 } else { i64::from(at) };
+        let mapped = range.map_or(pos, |r| place(r.0));
+        let mapped = if mapped < 0 { mapped } else { self.skip(mapped) };
         let pos = if pos < 0 { pos } else { self.skip(pos) };
         if flags & ef::NO_TOKEN_LEADING_SOURCE_MAPS == 0 {
-            self.map_position(pos);
+            self.map_position(mapped);
         }
         let pos = self.token_text(token, pos);
+        let pos = range.map_or(pos, |r| place(r.1));
         if flags & ef::NO_TOKEN_TRAILING_SOURCE_MAPS == 0 {
             self.map_position(pos);
         }
@@ -493,6 +499,12 @@ impl<'a> Printer<'a> {
         let flags = self.emit_flags(n);
         let range = self.comment_range(n);
         self.leading_comments_of_node(n, flags, range);
+        if let Some(info) = self.info(n) {
+            for comment in &info.leading_comments {
+                self.writer.write_comment(&[units("/*"), comment.clone(), units("*/")].concat());
+                self.space();
+            }
+        }
         if flags & ef::NO_NESTED_COMMENTS != 0 {
             self.comments_disabled = true;
         }

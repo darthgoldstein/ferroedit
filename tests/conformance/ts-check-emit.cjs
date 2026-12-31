@@ -470,6 +470,7 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
     'temps': 'declare const a: any, f: any;\nconst g = (p: any) => p.q?.r ?? f()?.s;\nfunction h() { return [a.b?.c, a.d?.e, f() ?? 2]; }\nconst i = async () => await a.b?.c ?? (await f())?.x;\nasync function j() { try { await a; } catch { return a.x?.y; } finally { f()?.(); } }\nconst k = a.b!?.c.d(); const l = (a?.b).c; const m = a?.b!.c;\nclass N { o = a.p?.q; r() { return this.o?.s?.(); } }\nfor (const x of a ?? []) { x?.y; }\n',
     'async-more': 'declare const a: any;\n// lead\nexport async function f() { // open\n  // inside\n  return await a; // tail\n}\nexport default async function () {}\nexport const g = async function named(x: number): Promise<number> { return x; };\nclass C { static m = async () => 1; async [a]() {} get x() { return async () => { await 1; }; } }\nif (a) { (async () => { for (const x of a) { await x; } })(); }\n',
     'async-parameters': 'declare const d: any;\nasync function a(x, y = 1, ...z) { return await x; }\nasync function b({ p, q }, r) { const s = d.m?.n; return p; }\nasync function c(x) { async function inner(x, w = 2) { return x; } return inner(x); }\nconst e = async (x = d) => x;\nconst f = async (x, ...rest) => rest;\nconst g = async ([y], z: number = 0) => y + z;\nclass C { async m(x = 1) {} static async s({ a }) { return a ?? 1; } }\nconst h = async function (this: any, n = 2, m?: string) { return this.n + n; };\n',
+    'decorated-members': 'declare const a: any, d: any;\nclass D { constructor(@a x: number) {} @a constructor2() {} }\nclass E { @d m() {} }\n@d class F { @d static s = 1; }\n',
     'plain': 'declare const a: any;\nconst { b, c } = a; for (const d of a) {} const e = `t${a}`; class F { m() {} } export default F;\nlet n = 1_000_000;\n',
   };
   for (const [name, source] of Object.entries(older)) {
@@ -479,11 +480,50 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
     cases.push(one(`older-${name}-define`, source, { useDefineForClassFields: false }));
     cases.push(one(`older-${name}-commonjs`, source, { target: 3, module: 1 }));
   }
+  // ES5: each construct that has to be written another way.
+  const older5 = {
+    'let-const': 'let a = 1; const b = 2; let c;\nfunction f() { let d; if (d) { let a = 2; const b = 3; a + b; } return d; }\n{ let c = 1; c++; }\n',
+    'arrows': 'const a = () => 1;\nconst b = (x, y) => { return x + y; };\nconst c = x => ({ x });\nclass C { m() { return () => this; } }\nfunction f() { return () => () => this.a; }\nvar g = () => {\n  return 2;\n};\n[1].map(v => v * 2);\n',
+    'templates': 'declare const x: any;\nconst a = `a`; const b = `a${x}b${x}c`; const c = `${x}`; const d = "x" + `y`;\nfunction tag(s: any, ...v: any[]) { return s; }\ntag`a${x}b`; tag`\\u{41}`;\nconst e = 0b101, f = 0o17, g = "\\u{1F600}";\n',
+    'templates-module': 'declare const tag: any;\nexport const a = tag`a\r\nb`;\nexport const b = tag`c${1}`;\n',
+    'classes': 'class A { x = 1; static y = 2; constructor(a) { this.x = a; } m() { return this.x; } static s() {} get g() { return 1; } set g(v) {} ["k"]() {} }\nclass B extends A { constructor() { super(1); this.m(); } m() { return super.m() + 1; } static s() { super.s(); } }\nclass C extends A {}\nclass D extends B { z = 3; }\nconst E = class { }; const F = class Named { n() { return Named; } };\n',
+    'classes-more': 'class A { constructor(x?) {} p: any; }\nclass B extends A { constructor(public q) { super(); } }\nclass C extends A { constructor(y) { if (y) { super(y); } else { super(); } } }\nclass D extends A { constructor() { super(); return; } }\nclass E extends A { constructor() { super(); const f = () => this; } }\nclass F extends null { constructor() { return Object.create(null); } }\nclass G extends A { f = () => super.constructor; }\nexport default class extends A {}\nexport class H {}\n',
+    'for-of': 'declare const xs: any;\nfor (const x of xs) { x; }\nfor (let x of [1, 2]) x;\nvar y; for (y of xs) {}\nfor (const { a, b } of xs) {}\nfor ([y] of xs) ;\nlabel: for (const x of xs) { for (const x2 of x) { continue label; } }\nfor (const z of f()) {}\ndeclare function f(): any;\n',
+    'spread': 'declare const a: any, f: any, o: any;\nconst b = [...a]; const c = [1, ...a, 2, ...a]; const d = [...[1, 2]];\nf(...a); f(1, ...a); o.m(...a); o.p.m(1, ...a, 2); new f(...a); new o.C(1, ...a);\n',
+    'destructuring': 'declare const o: any;\nconst { a, b: c = 2, d: { e } } = o;\nconst [f, , g = 1, ...h] = o;\nlet x, y; [x, y] = [y, x]; ({ x, y } = o);\nfunction i({ p, q = 1 }, [r], s = 2) { return p; }\ntry {} catch ({ message }) {}\nexport const [z] = o;\n',
+    'parameters': 'function f(a, b = 1, ...c) { return arguments; }\nfunction g(...[a, b]) {}\nconst h = (a = () => 1, ...rest) => rest;\nfunction k(x = this) {}\n',
+    'objects': 'declare const k: any, v: any;\nconst a = { k, v, m() { return 1; }, *g() {}, get x() { return 1; }, [k]: v, z: 1, [k + 1]() {}, get [k + 2]() { return 1; }, set [k + 2](w) {}, k2: () => this };\nconst b = { a: 1, [k]: 2 };\n',
+    'new-target': 'function f() { return new.target; }\nclass C { constructor() { new.target; } m() { new.target; } }\n',
+    'scoping': 'let a = 1; { let a = 2; a++; } function f(b) { { let b = 3; b; } return b; }\nfor (let i = 0; i < 3; i++) { let j = i; }\nswitch (a) { case 1: let a = 4; break; }\n',
+    'loop-closures': 'declare const fs: any[];\nfor (let i = 0; i < 3; i++) { fs.push(() => i); }\nfor (const x in fs) { fs.push(() => x); }\nlet n = 0; while (n < 3) { const m = n++; fs.push(function () { return m; }); }\ndo { let d = 1; fs.push(() => d); } while (false);\nfor (const y of fs) { fs.push(() => y); }\n',
+    'loop-jumps': 'declare const fs: any[], c: any;\nfunction f() { outer: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { fs.push(() => i + j); if (c) break; if (c) continue outer; if (c) return i; if (c) break outer; switch (c) { case 1: break; } } } }\nfunction g() { for (let i = 0; i < 3; i++) { if (c) return; fs.push(() => i); i++; var v = 1, w; fs.push(() => this.x + arguments.length + v); } }\nfor (let i = 0; i < 2; fs.push(() => i), i++) { }\nfor (let i = 0, n = () => i; n() < 2; i++) { }\n',
+    'super-properties': 'class A { a: any; }\nclass B extends A { m() { super.a; super["a"]; super.a = 1; return [super.toString, () => super.valueOf()]; } static s = super.name; }\nconst o = { __proto__: {}, m() { return super.toString(); } };\n',
+    'generators': 'function* a() {}\nfunction* b() { yield; yield 1; return 2; }\nfunction* c(x) { const y = yield x; yield* x; var z = yield* b(); return y + z; }\nexport const d = function* () { yield 1; };\nconst e = { *f(x = 1) { yield x; } };\nclass G { *h() { yield this; } static *i(...r) { yield* r; } }\nfunction* j() { \'use strict\'; function k() { return 1; } let v; yield k(); }\n',
+    'generators-expressions': 'declare const a: any, f: any, o: any;\nfunction* g() { a(yield 1, 2); a(1, yield 2); o.m(yield); o[yield].m(1, yield); new a(1, yield 2); new o.C(yield);\n  const x = [1, yield 2, 3, yield]; const y = { p: 1, q: yield, r: yield 2, [yield]: 3 }; const z = (yield 1) + (yield 2);\n  o.p = yield; o[a] += yield; o[yield] = yield; o.n **= yield;\n  a && (yield); a || (yield 1); (yield) ?? 2; const c = a ? yield 1 : yield 2; const d = (yield, a, yield); f(...a, yield); -(yield); typeof (yield); `t${yield}u`; a[yield]; (yield).b; delete a[yield]; }\n',
+    'generators-control': 'declare const c: any, xs: any;\nfunction* g() { if (c) { yield 1; } if (c) yield 2; else { yield 3; } while (c) { yield; if (c) break; if (c) continue; } do { yield; } while (c);\n  for (let i = 0; i < 3; i++) { yield i; } for (;;) { yield; break; } for (var k in xs) { yield k; } for (const v of xs) { yield v; }\n  switch (yield) { case 1: yield 2; break; case yield 3: case 4: return 5; default: yield 6; } switch (c) { case 1: yield 7; }\n  L: for (const a of xs) { for (;;) { if (a) continue L; if (c) break L; yield a; } } M: { if (c) break M; yield; }\n  if (c) return; while (c) { c(); if (c) break; } yield; throw c; }\n',
+    'generators-try': 'declare const c: any;\nfunction* g() { try { yield 1; } catch (e) { e; yield e; const f = () => e; } try { yield 2; } finally { c(); } try { yield 3; } catch { c(); } finally { yield 4; }\n  try { try { yield; } catch (e) { e; } } catch (e) { e; } try { c(); } catch (x) { x; } try { yield; } catch ({ message }) { message; return message; } }\n',
+    'async': 'declare const a: any;\nasync function b() { await a; return await a + 1; }\nexport async function c(x = 1, ...r) { try { await x; } catch (e) { await e; } finally { a(); } }\nconst d = async () => { for (const v of a) { await v; } };\nconst e = async x => x;\nclass F { async g() { return this.h; } static async i() { super.toString(); } h: any; }\nasync function j() { return arguments.length + await a; }\nconst k = async function () { return () => this; };\n',
+    'async-generators': 'declare const a: any;\nasync function* b() { await a; yield 1; yield* a; return 2; }\nasync function c() { for await (const x of a) { x; } }\nconst d = { async *e() { yield await a; } };\n',
+    'misc': 'declare const a: any, b: any;\nconst c = a ** 2; let d = 1; d **= 2; const e = a?.b?.c ?? b; a ||= b; a &&= b; a ??= b;\nconst { f, ...g } = a; const h = { ...a, i: 1, ...b }; let j; ({ j, ...a.k } = b);\nfunction l({ m, ...n }) { return n; }\ntry { a(); } catch { b(); }\nclass O { #p = 1; static q = 2; r = () => this.#p; }\n',
+    'exports': 'export class A {}\nexport const b = 1, c = () => 2;\nexport let [d] = [3];\nexport function e() {}\nclass F {}\nexport { F, F as G };\n',
+  };
+  for (const [name, source] of Object.entries(older5)) {
+    cases.push(one(`es5-${name}`, source, { target: 1 }));
+    cases.push(one(`es5-${name}-iteration`, source, { target: 1, downlevelIteration: true }));
+    cases.push(one(`es5-${name}-commonjs`, source, { target: 1, module: 1 }));
+  }
+  for (const [name, source] of Object.entries(older)) {
+    cases.push(one(`es5-older-${name}`, source, { target: 1 }));
+  }
   cases.push({ name: 'commonjs-jsx', files: [['file:///main.tsx', 'import React from "react";\nexport const a = <div />, b = <></>;\n'], ['file:///react.d.ts', 'declare module "react" { const React: any; export default React; }\ndeclare namespace JSX { interface IntrinsicElements { div: any } }\n']], options: { module: 1, jsx: 2 } });
   cases.push(one('commonjs-jsx-automatic', 'export const a = <div><span /></div>;\n', { module: 1, jsx: 4 }, 'tsx'));
   cases.push(one('tsx', 'const a: number = 1;\nexport const b = <div id={a as any}>x</div>;\n', { jsx: 1 }, 'tsx'));
   // Programs of the other checks: mostly types, classes and expressions.
   cases.push(...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')());
+  // The same programs written for ES5.
+  for (const c of [...require('./ts-check-cases.cjs')(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-real.cjs')()]) {
+    cases.push({ ...c, name: `es5-prog-${c.name}`, options: { ...c.options, target: 1 } });
+  }
   // Source maps of the other cases.
   const mapped = cases.filter((c, i) => i % 3 === 0 && !c.options?.noEmit);
   for (const c of mapped) {

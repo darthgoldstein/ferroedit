@@ -8,7 +8,7 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
 
-use super::{Options, Resolver};
+use super::{helpers, Options, Resolver};
 use crate::paren::Paren;
 use crate::factory::{visit_each_child, Factory, Visited, Visitor};
 use crate::node::emit as ef;
@@ -338,7 +338,9 @@ impl Down<'_> {
                 if generator {
                     self.async_super(self.child(n, F::Body), true, &mut access);
                 }
-                container = Some(std::mem::replace(&mut self.super_access, access.found.then_some(access)));
+                // Before ES2015 `super` is written another way, with the classes.
+                let helpers = access.found && self.options.target >= 2;
+                container = Some(std::mem::replace(&mut self.super_access, helpers.then_some(access)));
             } else if kind != k::ARROW_FUNCTION {
                 container = Some(self.super_access.take());
             }
@@ -364,7 +366,9 @@ impl Down<'_> {
                 if asynchronous && self.child(n, F::AsteriskToken) != 0 {
                     access.found = false;
                 }
-                container = Some(std::mem::replace(&mut self.super_access, access.found.then_some(access)));
+                // Before ES2015 `super` is written another way, with the classes.
+                let helpers = access.found && self.options.target >= 2;
+                container = Some(std::mem::replace(&mut self.super_access, helpers.then_some(access)));
             } else if kind != k::ARROW_FUNCTION {
                 container = Some(self.super_access.take());
             }
@@ -717,6 +721,9 @@ impl Down<'_> {
             }
             Some(_) => self.identifier("arguments"),
         };
+        if let Some(alias) = replaced {
+            self.f.static_this.insert(generator, alias);
+        }
         let third = self.void_zero();
         let callee = self.f.helper_name("__awaiter");
         let call = self.call(callee, vec![first, second, third, generator]);
@@ -771,7 +778,8 @@ impl Down<'_> {
     }
 
     fn await_expression(&mut self, n: NodeId) -> NodeId {
-        if !self.in_async || self.kind(n) != k::AWAIT_EXPRESSION {
+        // (In any function, whether or not it may `await`.)
+        if !self.in_async && self.hoisted.len() == 1 || self.kind(n) != k::AWAIT_EXPRESSION {
             return visit_each_child(self, n);
         }
         let expression = self.child(n, F::Expression);
@@ -917,12 +925,22 @@ impl Down<'_> {
         }
         let mut expression = segments[0];
         if segments.len() == 1 {
-            return self.method_call("Object", "assign", segments);
+            return self.object_assign(segments);
         }
         for &segment in &segments[1..] {
-            expression = self.method_call("Object", "assign", vec![expression, segment]);
+            expression = self.object_assign(vec![expression, segment]);
         }
         expression
+    }
+
+    /// `createAssignHelper`: `Object.assign`, or `__assign` before ES2015.
+    fn object_assign(&mut self, arguments: Vec<NodeId>) -> NodeId {
+        if self.options.target >= 2 {
+            return self.method_call("Object", "assign", arguments);
+        }
+        self.f.helper(helpers::ASSIGN_PRIORITY, helpers::ASSIGN);
+        let callee = self.f.helper_name("__assign");
+        self.call(callee, arguments)
     }
 
     fn object(&mut self, properties: Vec<NodeId>) -> NodeId {

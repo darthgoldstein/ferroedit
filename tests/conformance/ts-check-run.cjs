@@ -410,7 +410,7 @@ const FEATURES = {
   },
   // The JavaScript of each file, as `getEmitOutput` writes it.
   emit: {
-    cases: () => require('./ts-check-emit.cjs')().filter((c) => (c.options?.target ?? 99) >= 2),
+    cases: () => require('./ts-check-emit.cjs')(),
     expected: (ts, c) => {
       const s = service(ts, c);
       const program = s.getProgram();
@@ -464,8 +464,6 @@ function corpus() {
     ...mutations(samples, 11, Number(option('mutations', 600))).filter((m) => !hangsTypeScript(m.source) && m.source.isWellFormed()).map((m, i) => one(`${i}:${m.name}`, 'ts', m.source)),
   ];
 }
-// Older targets are not ported: these show what is left.
-FEATURES['emit-older'] = { onDemand: true, cases: () => require('./ts-check-emit.cjs')().filter((c) => (c.options?.target ?? 99) < 2), expected: FEATURES.emit.expected };
 FEATURES.corpus = { onDemand: true, cases: corpus, expected: FEATURES.diagnostics.expected };
 
 function cases() {
@@ -535,7 +533,7 @@ async function main() {
           skipped++;
           continue;
         }
-        lines.push(manifest(dir, libDir, name === 'corpus' ? 'diagnostics' : name === 'emit-older' ? 'emit' : name, c, run.length));
+        lines.push(manifest(dir, libDir, name === 'corpus' ? 'diagnostics' : name, c, run.length));
         expected.push(value);
         run.push(c);
       }

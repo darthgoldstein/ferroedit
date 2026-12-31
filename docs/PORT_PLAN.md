@@ -1584,19 +1584,20 @@ divergences.
     at every name of the 15 real packages given as extra cases
     (`MORE_CASES`, 2026-12-30). Emit: `getEmitOutput` writes JavaScript for
     ECMAScript, CommonJS, AMD, UMD, System and Node-format modules (and
-    `preserve`) of targets ES2015 to ESNext, with
+    `preserve`) of targets ES5 to ESNext, with
     types removed; `enum`, `namespace`, parameter properties, JSX and
     `experimentalDecorators` (with `emitDecoratorMetadata`)
     transformed; and standard decorators, class fields, private names, `accessor`, `static` blocks, `super` in static
     members, optional
     chains, `??`, logical assignment, `**`, object spread, `catch`
-    without a binding, `using` declarations and `async` functions lowered for older targets;
+    without a binding, `using` declarations and `async` functions lowered for older targets,
+    and classes, arrows, block scoping, destructuring, spread, `for...of`, template literals and
+    generators for ES5;
     helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (2,130 of 2,130 cases). Not ported, and answered with nothing
-    written: ES5 and ES3 (`--feature=emit-older` compares them);
-    declaration files. Source maps are written beside the source or inline. Where
+    output (2,432 of 2,432 cases, 6 more skipped). Not ported, and answered with nothing
+    written: ES3; declaration files. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The
     pinned file stays until the gaps close.

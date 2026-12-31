@@ -14,9 +14,9 @@ use super::data::Node;
 use super::option_diagnostics::{emitted_files, source_directory};
 use crate::diagnostics::{Diagnostic, MessageChain};
 use crate::program::{combine_paths, directory_path, normalize_path, root_length, Program};
-use crate::options::{CompilerOptions, TARGET_ES2015};
+use crate::options::{CompilerOptions, TARGET_ES5};
 use super::{Checker, LiteralValue};
-use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf, type_flags as tf};
+use crate::generated::flags::{modifier_flags as mf, node_check_flags as ncf, symbol_flags as sf, type_flags as tf};
 
 fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -576,6 +576,45 @@ impl FileResolver<'_, '_> {
         self.checker.symbol(symbol).flags & sf::CONST_ENUM != 0
     }
 
+    /// `isSymbolOfDeclarationWithCollidingName`: whether a block-scoped name has to be renamed
+    /// where it becomes a `var`.
+    fn symbol_has_colliding_name(&mut self, symbol: u32) -> bool {
+        let c = &mut *self.checker;
+        let data = c.symbol(symbol);
+        let declaration = data.value_declaration;
+        if data.flags & sf::BLOCK_SCOPED != 0 && declaration.is_some() && c.kind(declaration) != k::SOURCE_FILE {
+            let name = data.name;
+            let container = c.enclosing_block_scope_container(declaration);
+            // `isSymbolOfDestructuredElementOfCatchBinding`
+            let of_catch = c.kind(declaration) == k::BINDING_ELEMENT && {
+                let mut current = declaration;
+                while c.kind(current) == k::BINDING_ELEMENT {
+                    let pattern = c.parent(current);
+                    current = c.parent(pattern);
+                }
+                c.kind(c.parent(current)) == k::CATCH_CLAUSE
+            };
+            if matches!(c.kind(container), k::BLOCK | k::CASE_BLOCK | k::FOR_STATEMENT | k::FOR_IN_STATEMENT | k::FOR_OF_STATEMENT) || of_catch {
+                let outer = c.parent(container);
+                if c.resolve_name(outer, name, sf::VALUE, None, false, false) != 0 {
+                    return true;
+                }
+                let flags = c.node_links(declaration).flags;
+                if flags & ncf::CAPTURED_BLOCK_SCOPED_BINDING != 0 {
+                    let in_loop = flags & ncf::BLOCK_SCOPED_BINDING_IN_LOOP != 0;
+                    let loop_initializer = c.is_iteration_statement(container, false);
+                    let loop_body = c.kind(container) == k::BLOCK && {
+                        let parent = c.parent(container);
+                        c.is_iteration_statement(parent, false)
+                    };
+                    let top_level = matches!(c.kind(container), k::SOURCE_FILE | k::MODULE_BLOCK | k::CLASS_STATIC_BLOCK_DECLARATION) || c.is_function_like(container);
+                    return !top_level && (!in_loop || !loop_initializer && !loop_body);
+                }
+            }
+        }
+        false
+    }
+
     /// `getReferencedValueSymbol`
     fn value_symbol(&mut self, name: Node) -> u32 {
         let text = self.checker.text(name);
@@ -598,6 +637,40 @@ impl Resolver for FileResolver<'_, '_> {
             return None;
         }
         module_name_of(self.checker.program, file.file as usize)
+    }
+
+    fn has_node_check_flag(&mut self, node: u32, flag: u32) -> bool {
+        let node = self.at(node);
+        self.checker.node_links(node).flags & flag != 0
+    }
+
+    fn is_declaration_with_colliding_name(&mut self, declaration: u32) -> bool {
+        let declaration = self.at(declaration);
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        symbol != 0 && self.symbol_has_colliding_name(symbol)
+    }
+
+    fn declaration_with_colliding_name(&mut self, name: u32) -> u32 {
+        let name = self.at(name);
+        let symbol = self.value_symbol(name);
+        if symbol == 0 || !self.symbol_has_colliding_name(symbol) {
+            return 0;
+        }
+        let declaration = self.checker.symbol(symbol).value_declaration;
+        if declaration.file == self.file { declaration.id } else { 0 }
+    }
+
+    fn is_binding_captured_by_node(&mut self, node: u32, declaration: u32) -> bool {
+        let (node, declaration) = (self.at(node), self.at(declaration));
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        self.checker.captured_bindings.get(&node).is_some_and(|captured| captured.contains(&symbol))
+    }
+
+    fn is_arguments_local_binding(&mut self, name: u32) -> bool {
+        let name = self.at(name);
+        let parent = self.checker.parent(name);
+        let is_property_name = matches!(self.checker.kind(parent), k::PROPERTY_ACCESS_EXPRESSION | k::PROPERTY_ASSIGNMENT) && self.checker.name(parent) == name;
+        !is_property_name && self.value_symbol(name) == self.checker.arguments_symbol
     }
 
     fn is_referenced_alias_declaration(&mut self, node: u32) -> bool {
@@ -920,7 +993,7 @@ impl EmitOutput {
 /// target, without declarations, source maps or legacy decorators. The rest is not ported yet.
 fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
-    options.emit_script_target() >= TARGET_ES2015
+    options.emit_script_target() >= TARGET_ES5
         && (matches!(module, 0..=7 | 99..=102 | 199 | 200))
         && !["declaration", "out", "composite"]
             .iter()
@@ -1122,6 +1195,7 @@ impl Checker<'_> {
             import_helpers: options.import_helpers,
             use_define_for_class_fields: options.use_define_for_class_fields(),
             rewrite_import_extensions: options.rewrite_relative_import_extensions,
+            downlevel_iteration: options.downlevel_iteration,
             ..Options::default()
         };
         let root = Node { file: file as u32, id: source.tree.root };

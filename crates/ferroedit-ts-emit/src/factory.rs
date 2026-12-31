@@ -19,6 +19,9 @@ pub enum NameKind {
     /// `base`, or the next free `base_1`, within its function (`Optimistic |
     /// ReservedInNestedScopes`).
     OfTheScope,
+    /// The name of another generated name, numbered again (`getGeneratedNameForNode` of a
+    /// generated name).
+    Again(usize),
 }
 
 /// What a visitor makes of a node.
@@ -55,6 +58,7 @@ pub struct Factory {
     /// the base of each, and the identifiers that write it.
     ordered_names: Vec<(Vec<u16>, NameKind, Vec<NodeId>)>,
     ordered_of: HashMap<NodeId, usize>,
+    chosen_names: HashMap<usize, u32>,
     /// The names given out for the whole file, which may be given again.
     file_names: HashSet<Vec<u16>>,
     /// The private names that decorators chose for what an `accessor` member holds, by the
@@ -67,10 +71,17 @@ pub struct Factory {
     /// The assignments of `enum` and namespace objects that are also exports.
     pub exported_locals: HashMap<NodeId, Vec<NodeId>>,
     /// The hoisted `var` statements, which stay with the prologue.
+    /// Copies of temporaries, which are written with the same names.
+    temporary_copies: HashMap<NodeId, NodeId>,
     pub custom_prologue: HashSet<NodeId>,
     /// Functions whose temporaries carry on from the ones around them.
     pub reuse_temporaries: HashSet<NodeId>,
+    /// What a `this` that is yet to be made stands for, for what a static initializer holds: the
+    /// generator function of an `async` arrow, or a call of a `super` method.
+    pub static_this: HashMap<NodeId, NodeId>,
     temporaries: HashSet<NodeId>,
+    /// The temporaries that count a loop, which are named `_i` where that is free.
+    loop_temporaries: HashSet<NodeId>,
     temporary_names: HashSet<Vec<u16>>,
     /// Names made from a base, such as `x_1`, given out in print order.
     unique_bases: HashMap<NodeId, Vec<u16>>,
@@ -148,7 +159,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, late_helpers: HashSet::default(), block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), file_names: HashSet::default(), accessor_storage: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), temporary_copies: HashMap::default(), static_this: HashMap::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, late_helpers: HashSet::default(), block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), chosen_names: HashMap::default(), file_names: HashSet::default(), accessor_storage: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), loop_temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
@@ -196,6 +207,22 @@ impl Factory {
         let name = self.identifier(&[]);
         self.temporaries.insert(name);
         name
+    }
+
+    /// `createLoopVariable`
+    pub fn loop_variable(&mut self) -> NodeId {
+        let name = self.temporary();
+        self.loop_temporaries.insert(name);
+        name
+    }
+
+    /// Makes `node` one more identifier that writes an [`Factory::ordered_name`], in place.
+    pub fn rename(&mut self, node: NodeId, name: usize) {
+        let data = self.tree.node_mut(node);
+        data.kind = k::IDENTIFIER;
+        data.parent = 0;
+        self.ordered_names[name].2.push(node);
+        self.ordered_of.insert(node, name);
     }
 
     /// `var _a, _b;` after the directives of `statements`.
@@ -341,14 +368,7 @@ impl Factory {
             if let Some(&name) = self.ordered_of.get(&node) {
                 let nodes = std::mem::take(&mut self.ordered_names[name].2);
                 if !nodes.is_empty() {
-                    let (base, kind, _) = &self.ordered_names[name];
-                    let (base, kind) = (String::from_utf16_lossy(base), *kind);
-                    let text = match kind {
-                        NameKind::Numbered => self.unique_name(&base),
-                        NameKind::OfTheFile => self.file_name(&base),
-                        NameKind::OfTheScope => self.free_in_scope(&base),
-                    };
-                    let atom = self.tree.atoms.intern(&text);
+                    let atom = self.name_atom(name);
                     for node in nodes {
                         self.tree.node_mut(node).text = atom;
                     }
@@ -365,6 +385,28 @@ impl Factory {
             self.name_in_order(function);
         }
         self.reserved_names.truncate(reserved);
+    }
+
+    /// The text of an ordered name, chosen the first time it is asked for.
+    fn name_atom(&mut self, name: usize) -> u32 {
+        if let Some(&atom) = self.chosen_names.get(&name) {
+            return atom;
+        }
+        let (base, kind, _) = &self.ordered_names[name];
+        let (base, kind) = (String::from_utf16_lossy(base), *kind);
+        let text = match kind {
+            NameKind::Numbered => self.unique_name(&base),
+            NameKind::OfTheFile => self.file_name(&base),
+            NameKind::OfTheScope => self.free_in_scope(&base),
+            NameKind::Again(other) => {
+                let other = self.name_atom(other);
+                let base = String::from_utf16_lossy(self.tree.atoms.get(other));
+                self.unique_name(&base)
+            }
+        };
+        let atom = self.tree.atoms.intern(&text);
+        self.chosen_names.insert(name, atom);
+        atom
     }
 
     /// `name`, or `name_1`, where the source has neither (`isFileLevelUniqueName`).
@@ -397,8 +439,13 @@ impl Factory {
 
     /// Whether the name is one that is made up once everything is transformed
     /// (`isGeneratedIdentifier`): it has no text yet, so it cannot be copied.
+    /// Whether the name is one the transforms make up (`isGeneratedIdentifier`).
+    pub fn is_generated(&self, n: NodeId) -> bool {
+        self.is_temporary(n) || self.ordered_of.contains_key(&n) || n >= self.parsed && self.tree.kind(n) == k::IDENTIFIER && self.generated.contains(self.tree.text(n))
+    }
+
     pub fn is_temporary(&self, n: NodeId) -> bool {
-        self.temporaries.contains(&n) || self.unique_bases.contains_key(&n) || self.private_variables.contains_key(&n)
+        self.temporaries.contains(&n) || self.temporary_copies.contains_key(&n) || self.unique_bases.contains_key(&n) || self.private_variables.contains_key(&n)
     }
 
     /// Names the temporaries `_a`, `_b`, … as they first appear in each function.
@@ -407,14 +454,27 @@ impl Factory {
             self.name_in_order(self.tree.root);
         }
         if !self.temporaries.is_empty() || !self.unique_bases.is_empty() || !self.private_variables.is_empty() {
-            self.name_in_scope(self.tree.root, &mut 0);
+            let count = &mut (0, false);
+            self.name_declared(self.tree.root, count);
+            self.name_in_scope(self.tree.root, count);
         }
     }
 
-    fn name(&mut self, temporary: NodeId, count: &mut u32) {
+    fn name(&mut self, temporary: NodeId, count: &mut (u32, bool)) {
+        // `_i`, once in each function, for a variable that counts a loop.
+        if self.loop_temporaries.contains(&temporary) && !count.1 {
+            let name: Vec<u16> = "_i".encode_utf16().collect();
+            if !self.reserved_names.contains(&name) && (self.tree.atoms.find(&name).is_none() || self.temporary_names.contains(&name)) {
+                count.1 = true;
+                self.temporary_names.insert(name.clone());
+                let atom = self.tree.atoms.intern(&name);
+                self.tree.node_mut(temporary).text = atom;
+                return;
+            }
+        }
         loop {
-            let i = *count;
-            *count += 1;
+            let i = count.0;
+            count.0 += 1;
             // `_i` and `_n` are kept for loops.
             if i == 8 || i == 13 {
                 continue;
@@ -437,7 +497,8 @@ impl Factory {
         }
     }
 
-    fn name_in_scope(&mut self, node: NodeId, count: &mut u32) {
+    /// Gives `node` the name it is waiting for, if it is waiting for one.
+    fn name_now(&mut self, node: NodeId, count: &mut (u32, bool)) {
         if self.temporaries.remove(&node) {
             self.name(node, count);
             if self.reserved.contains(&node) {
@@ -455,17 +516,55 @@ impl Factory {
             let atom = self.tree.atoms.intern(&name);
             self.tree.node_mut(node).text = atom;
         }
+    }
+
+    /// The names a scope declares are picked, in the order it declares them, as soon as it is
+    /// entered: the emitter does that before it writes anything (`generateNames`).
+    fn name_declared(&mut self, scope: NodeId, count: &mut (u32, bool)) {
+        let mut stack = vec![scope];
+        let mut declared = Vec::new();
+        while let Some(node) = stack.pop() {
+            if matches!(self.tree.kind(node), k::VARIABLE_DECLARATION | k::PARAMETER | k::BINDING_ELEMENT) {
+                declared.push(self.tree.child(node, F::Name));
+            }
+            let mut children = Vec::new();
+            self.tree.for_each_child(node, &mut |child| {
+                children.push(child);
+                false
+            });
+            stack.extend(children.into_iter().rev().filter(|&c| !ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(c))));
+        }
+        for name in declared {
+            let source = self.temporary_copies.get(&name).copied().unwrap_or(name);
+            self.name_now(source, count);
+        }
+    }
+
+    fn name_in_scope(&mut self, node: NodeId, count: &mut (u32, bool)) {
+        self.name_now(node, count);
+        if let Some(&source) = self.temporary_copies.get(&node) {
+            self.name_now(source, count);
+            let atom = self.tree.node(source).text;
+            self.tree.node_mut(node).text = atom;
+        }
         let mut children = Vec::new();
         self.tree.for_each_child(node, &mut |child| {
             children.push(child);
             false
         });
         for child in children {
-            if ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(child)) && !self.reuse_temporaries.contains(&child) {
+            // (A function that a later transform rewrote is known by the one it was made from.)
+            let reuses = self.reuse_temporaries.contains(&child) || self.reuse_temporaries.contains(&self.original(child));
+            if ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(child)) && !reuses {
                 let reserved = self.reserved_names.len();
-                self.name_in_scope(child, &mut 0);
+                let count = &mut (0, false);
+                self.name_declared(child, count);
+                self.name_in_scope(child, count);
                 self.reserved_names.truncate(reserved);
             } else {
+                if reuses {
+                    self.name_declared(child, count);
+                }
                 self.name_in_scope(child, count);
             }
         }
@@ -477,6 +576,10 @@ impl Factory {
 
     pub fn add_emit_flags(&mut self, n: NodeId, flags: u32) {
         self.info(n).flags |= flags;
+    }
+
+    pub fn is_class_wrapper(&self, n: NodeId) -> bool {
+        self.nodes.get(&n).is_some_and(|e| e.class_wrapper)
     }
 
     pub fn emit_flags(&self, n: NodeId) -> u32 {
@@ -573,6 +676,10 @@ impl Factory {
             self.ordered_names[name].2.push(id);
             self.ordered_of.insert(id, name);
         }
+        let source = self.temporary_copies.get(&n).copied().unwrap_or(n);
+        if self.temporaries.contains(&source) || self.unique_bases.contains_key(&source) {
+            self.temporary_copies.insert(id, source);
+        }
         id
     }
 
@@ -601,6 +708,11 @@ impl Factory {
                 info.assigned_name = from.assigned_name;
             }
             info.private_statics |= from.private_statics;
+            info.class_wrapper |= from.class_wrapper;
+            if info.leading_comments.is_empty() {
+                info.leading_comments = from.leading_comments;
+            }
+            info.close_brace_range = info.close_brace_range.or(from.close_brace_range);
             if info.class_this == 0 {
                 info.class_this = from.class_this;
             }
@@ -640,6 +752,14 @@ impl Factory {
         }
         self.set_original(id, n);
         id
+    }
+
+    /// The operand of a made prefix operator, in parentheses where it needs them.
+    pub fn parenthesize_operand(&mut self, n: NodeId) -> NodeId {
+        let operand = self.tree.child(n, F::Operand);
+        let wrapped = self.parenthesize(operand, Paren::PrefixOperand);
+        self.tree.set(n, F::Operand, wrapped);
+        n
     }
 
     /// `n` as written in `place`: in parentheses where the rules ask for them.

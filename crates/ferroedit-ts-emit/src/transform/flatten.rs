@@ -50,6 +50,17 @@ pub(super) trait Flattener {
     /// What one part of a pattern assigns (`createAssignmentCallback`).
     fn flatten_assign(&mut self, target: NodeId, value: NodeId, location: NodeId, original: NodeId) -> NodeId;
 
+    /// Whether arrays are read with `__read` where a pattern is all taken apart
+    /// (`downlevelIteration` before ES2015).
+    fn read_arrays(&self) -> bool {
+        false
+    }
+
+    /// Where among the helpers one asked for at `place` in the source stands.
+    fn helper_order(&mut self, place: u32) -> u32 {
+        place
+    }
+
     // ---- the pieces --------------------------------------------------------------------------
 
     fn kind(&self, n: NodeId) -> u16 {
@@ -356,6 +367,7 @@ pub(super) trait Flattener {
     /// `__rest(value, ["a", "b"])`
     fn rest_call(&mut self, value: NodeId, elements: &[NodeId], computed: &[NodeId], location: NodeId) -> NodeId {
         let place = self.f().tree.node(location).pos;
+        let place = self.helper_order(place);
         self.fm().helper_at(place, REST);
         let mut names = Vec::new();
         let mut computed = computed.iter();
@@ -408,7 +420,22 @@ pub(super) trait Flattener {
     fn flatten_array(&mut self, context: &mut Flatten, parent: NodeId, pattern: NodeId, mut value: NodeId, location: NodeId) {
         let elements = self.elements_of(pattern);
         let count = elements.len();
-        if count != 1 && (context.all || count == 0) || elements.iter().all(|&e| self.kind(e) == k::OMITTED_EXPRESSION) {
+        if context.all && self.read_arrays() {
+            let rest = elements.last().is_some_and(|&e| self.is_rest_element(e));
+            let place = self.f().tree.node(location).pos;
+            let order = self.helper_order(place);
+            self.fm().helper_at(order, super::helpers::READ);
+            let callee = self.fm().helper_name("__read");
+            let mut arguments = vec![value];
+            if !rest {
+                arguments.push(self.fm().number(&count.to_string()));
+            }
+            let read = self.call(callee, arguments);
+            if location != 0 {
+                self.fm().range_of(read, location);
+            }
+            value = self.ensure(context, read, false, location);
+        } else if count != 1 && (context.all || count == 0) || elements.iter().all(|&e| self.kind(e) == k::OMITTED_EXPRESSION) {
             let reuse = !self.is_declaration_element(parent) || count != 0;
             value = self.ensure(context, value, reuse, location);
         }

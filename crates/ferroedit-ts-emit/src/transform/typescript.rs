@@ -3,6 +3,7 @@
 
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, LIST_BIT};
 use ferroedit_ts_syntax::hash::HashMap;
+use ferroedit_ts_syntax::chars::skip_trivia;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
@@ -401,11 +402,112 @@ impl TypeScript<'_> {
             let name = self.f.identifier(&text);
             new = self.f.update(new, &[(F::Name, name)]);
         }
+        // Before ES2015 a class that statements follow is wrapped with them in a function.
+        let decorated = self.has_modifier(n, k::DECORATOR) || self.elements(n, F::Members).into_iter().any(|m| self.is_decorated(m));
+        if self.options.target < 2 && (initialized || decorated) {
+            return self.wrapped_class(n, new);
+        }
         if self.is_namespace_export(n) {
             let assignment = self.export_member_assignment(n);
             return Visited::Many(vec![new, assignment]);
         }
         Visited::One(new)
+    }
+
+    /// Whether a member or one of its parameters has a decorator.
+    fn is_decorated(&self, member: NodeId) -> bool {
+        self.has_modifier(member, k::DECORATOR)
+            || matches!(self.kind(member), k::CONSTRUCTOR | k::METHOD_DECLARATION | k::SET_ACCESSOR)
+                && self.child(member, F::Body) != 0
+                && self.f.tree.elements(member, F::Parameters).iter().any(|&p| self.has_modifier(p, k::DECORATOR))
+    }
+
+    /// `let C = (() => { class C {}; …; return C; })();`
+    fn wrapped_class(&mut self, n: NodeId, mut class: NodeId) -> Visited {
+        let exported = self.has_modifier(n, k::EXPORT_KEYWORD);
+        let default = self.has_modifier(n, k::DEFAULT_KEYWORD);
+        let namespace = self.is_namespace_export(n);
+        // A class that nothing was done to is the node that what holds it is made from, and the
+        // wrapper's statements leave out the trailing mapping with it.
+        let untouched = class == n && !exported && self.child(n, F::Name) != 0;
+        let modifiers: Vec<NodeId> = self.elements(class, F::Modifiers).into_iter().filter(|&m| self.kind(m) == k::DECORATOR).collect();
+        let modifiers = if modifiers.is_empty() { 0 } else { self.f.list(modifiers) };
+        class = self.f.update(class, &[(F::Modifiers, modifiers)]);
+        if self.child(class, F::Name) == 0 {
+            let text = self.f.default_name(n);
+            let name = self.f.identifier(&text);
+            class = self.f.update(class, &[(F::Name, name)]);
+        }
+        let name = self.child(class, F::Name);
+        let text = self.f.tree.text(name).to_vec();
+        let (members_end, end) = (self.f.tree.list(n, F::Members).map_or(-1, |l| l.end), self.f.tree.node(n).end);
+        let _ = end;
+        let closing = if members_end >= 0 { skip_trivia(self.text, members_end as usize) as u32 } else { SYNTHESIZED };
+        let returned = self.f.identifier(&text);
+        self.f.add_emit_flags(returned, ef::LOCAL_NAME | ef::INTERNAL_NAME);
+        let outer = self.f.make(k::PARTIALLY_EMITTED_EXPRESSION, &[(F::Expression, returned)]);
+        if closing != SYNTHESIZED {
+            self.f.set_range(outer, SYNTHESIZED, closing + 1);
+        }
+        self.f.add_emit_flags(outer, ef::NO_COMMENTS);
+        let statement = self.f.make(k::RETURN_STATEMENT, &[(F::Expression, outer)]);
+        self.f.set_range(statement, closing, SYNTHESIZED);
+        self.f.add_emit_flags(statement, ef::NO_COMMENTS | ef::NO_TOKEN_LEADING_SOURCE_MAPS | ef::NO_TOKEN_TRAILING_SOURCE_MAPS);
+        let statements = self.f.list(vec![class, statement]);
+        let body = self.f.make(k::BLOCK, &[(F::Statements, statements)]);
+        self.f.tree.node_mut(body).bits |= bits::MULTI_LINE;
+        let parameters = self.f.list(Vec::new());
+        let arrow_token = self.f.token(k::EQUALS_GREATER_THAN_TOKEN);
+        let arrow = self.f.make(k::ARROW_FUNCTION, &[(F::Parameters, parameters), (F::EqualsGreaterThanToken, arrow_token), (F::Body, body)]);
+        let arguments = self.f.list(Vec::new());
+        let call = self.f.make(k::CALL_EXPRESSION, &[(F::Expression, arrow), (F::Arguments, arguments)]);
+        self.f.info(call).class_wrapper = true;
+        let local = self.f.identifier(&text);
+        self.f.add_emit_flags(local, ef::LOCAL_NAME | ef::NO_COMMENTS | ef::NO_LEADING_SOURCE_MAP | ef::NO_TRAILING_SOURCE_MAP);
+        if self.child(n, F::Name) != 0 {
+            let from = self.child(n, F::Name);
+            self.f.range_of(local, from);
+            self.f.set_original(local, from);
+        }
+        let declaration = self.f.make(k::VARIABLE_DECLARATION, &[(F::Name, local), (F::Initializer, call)]);
+        self.f.set_original(declaration, n);
+        let declarations = self.f.list(vec![declaration]);
+        let list = self.f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+        self.f.tree.node_mut(list).flags |= flags::LET;
+        let variable = self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]);
+        self.f.set_original(variable, n);
+        let range = (self.f.tree.node(n).pos, self.f.tree.node(n).end);
+        // (`moveRangePastDecorators`)
+        let mapped = self.elements(n, F::Modifiers).into_iter().rfind(|&m| self.kind(m) == k::DECORATOR).map_or(range.0, |m| self.f.tree.node(m).end);
+        let info = self.f.info(variable);
+        info.comment_range = Some(range);
+        info.source_map_range = Some((mapped, range.1));
+        info.starts_on_new_line = Some(true);
+        if !untouched {
+            info.flags &= !ef::NO_TRAILING_SOURCE_MAP;
+            self.f.info(declaration).flags &= !ef::NO_TRAILING_SOURCE_MAP;
+        }
+        let mut out = vec![variable];
+        if namespace {
+            out.push(self.export_member_assignment(n));
+        } else if exported {
+            let value = self.f.identifier(&text);
+            self.f.add_emit_flags(value, ef::LOCAL_NAME);
+            let written = self.child(n, F::Name);
+            if written != 0 {
+                self.f.range_of(value, written);
+                self.f.set_original(value, written);
+            }
+            out.push(if default {
+                self.f.make(k::EXPORT_ASSIGNMENT, &[(F::Expression, value)])
+            } else {
+                let specifier = self.f.make(k::EXPORT_SPECIFIER, &[(F::Name, value)]);
+                let specifiers = self.f.list(vec![specifier]);
+                let exports = self.f.make(k::NAMED_EXPORTS, &[(F::Elements, specifiers)]);
+                self.f.make(k::EXPORT_DECLARATION, &[(F::ExportClause, exports)])
+            });
+        }
+        Visited::Many(out)
     }
 
     /// A class without its type parameters, with its parameter properties declared before the

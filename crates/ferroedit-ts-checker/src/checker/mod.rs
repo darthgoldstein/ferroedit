@@ -205,6 +205,8 @@ pub struct Checker<'p> {
     /// The number of arguments signature help says that call has.
     pub(crate) apparent_argument_count: Option<usize>,
     pub arguments_symbol: SymbolId,
+    /// The bindings of loops that a part of a `for` statement captures.
+    pub(crate) captured_bindings: HashMap<Node, Vec<SymbolId>>,
     pub require_symbol: SymbolId,
     pub unknown_symbol: SymbolId,
     pub resolving_symbol: SymbolId,
@@ -406,6 +408,7 @@ impl<'p> Checker<'p> {
             candidates_found: Vec::new(),
             apparent_argument_count: None,
             arguments_symbol: 0,
+            captured_bindings: HashMap::default(),
             require_symbol: 0,
             unknown_symbol: 0,
             resolving_symbol: 0,

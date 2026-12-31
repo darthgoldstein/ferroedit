@@ -32,6 +32,8 @@ pub mod emit {
     pub const NO_HOISTING: u32 = 4194304;
     pub const ITERATOR: u32 = 8388608;
     pub const NO_ASCII_ESCAPING: u32 = 16777216;
+    /// `this` in the function is written as the `_this` that stands for it.
+    pub const CAPTURES_THIS: u32 = 16;
 }
 
 /// `ListFormat`
@@ -112,6 +114,8 @@ pub struct EmitNode {
     pub starts_on_new_line: Option<bool>,
     /// A made string literal written with single quotes.
     pub single_quote: bool,
+    /// Block comments written before the node (`addSyntheticLeadingComment`).
+    pub leading_comments: Vec<Vec<u16>>,
     /// Block comments written after the node (`addSyntheticTrailingComment`).
     pub trailing_comments: Vec<Vec<u16>>,
     /// The range of the type annotation that stood after the node (`setTypeNode`).
@@ -123,6 +127,10 @@ pub struct EmitNode {
     /// A class whose private `static` members are written another way whatever the target
     /// (`TransformPrivateStaticElements`).
     pub private_statics: bool,
+    /// The range the source map gives the closing brace of a block that was not written.
+    pub close_brace_range: Option<(u32, u32)>,
+    /// A call of the function a class is wrapped in (`InternalEmitFlags.TypeScriptClassWrapper`).
+    pub class_wrapper: bool,
 }
 
 pub type EmitNodes = HashMap<NodeId, EmitNode>;

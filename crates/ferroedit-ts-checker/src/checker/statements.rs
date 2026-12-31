@@ -351,7 +351,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn is_iteration_statement(&self, node: Node, look_in_labels: bool) -> bool {
+    pub(crate) fn is_iteration_statement(&self, node: Node, look_in_labels: bool) -> bool {
         match self.kind(node) {
             k::FOR_STATEMENT | k::FOR_IN_STATEMENT | k::FOR_OF_STATEMENT | k::DO_STATEMENT | k::WHILE_STATEMENT => true,
             k::LABELED_STATEMENT => look_in_labels && self.is_iteration_statement(self.child(node, F::Statement), look_in_labels),

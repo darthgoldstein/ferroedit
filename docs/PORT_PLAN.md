@@ -1656,6 +1656,13 @@ divergences.
     - Gates: the markdown and diff conformance cases are identical, and the main thread loads nothing
       from `web/pinned` but third-party packages, language definitions and assets.
 
+17. **Architecture and design review.** Go over the whole project and make sure it has a clean
+    architecture and design (the owner's request, 2026-12-31). Not started.
+    - Cover the Rust crates and how they depend on each other, the JavaScript shell and its
+      WebAssembly interface, the tests and build scripts, and the documentation.
+    - Record what is unclear, duplicated or in the wrong place, then fix it without changing behaviour.
+    - Gates: every conformance suite passes as before, and nothing is added to the divergence register.
+
 ## 8. Timeline
 
 This section records measured progress. The earlier two-week estimate was a judgement made before any port work,

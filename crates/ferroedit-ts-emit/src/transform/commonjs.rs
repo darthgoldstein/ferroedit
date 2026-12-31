@@ -677,6 +677,10 @@ impl CommonJs<'_> {
             }
             return;
         }
+        // The temporaries that flattening a pattern declares are not exported.
+        if self.f.is_temporary(name) {
+            return;
+        }
         let original = self.f.original(declaration);
         if self.add_name(info, original, name) {
             info.names.push(name);
@@ -1048,7 +1052,7 @@ impl CommonJs<'_> {
         if elements.len() != 1 || all_omitted {
             value = self.readable(value, !elements.is_empty(), at, out);
         }
-        for (i, element) in elements.into_iter().enumerate() {
+        for (i, element) in elements.clone().into_iter().enumerate() {
             if self.kind(element) != k::BINDING_ELEMENT {
                 continue;
             }
@@ -1057,11 +1061,8 @@ impl CommonJs<'_> {
             let part = if object {
                 let property = self.child(element, F::PropertyName);
                 let property = if property != 0 { property } else { name };
-                if rest {
-                    self.unsupported = true;
-                    continue;
-                }
                 match self.kind(property) {
+                    _ if rest => self.rest(value, &elements, pattern),
                     k::IDENTIFIER => {
                         let text = self.text(property);
                         let member = self.f.identifier(&text);
@@ -1104,7 +1105,10 @@ impl CommonJs<'_> {
                     part = self.readable(part, true, element, out);
                 }
             }
-            if self.kind(name) == k::IDENTIFIER {
+            if self.kind(name) == k::IDENTIFIER && self.f.is_temporary(name) {
+                // A temporary that the flattening before this made, which is not exported.
+                out.push(self.assign(name, part));
+            } else if self.kind(name) == k::IDENTIFIER {
                 let exports = self.identifier("exports");
                 let target = self.access(exports, name);
                 self.f.range_of(target, name);
@@ -1123,6 +1127,27 @@ impl CommonJs<'_> {
                 self.destructure(name, element, Some(part), out);
             }
         }
+    }
+
+    /// `__rest(value, ["a", "b"])`, for the rest of an object pattern.
+    fn rest(&mut self, value: NodeId, elements: &[NodeId], pattern: NodeId) -> NodeId {
+        self.f.helper(u8::MAX, h::REST);
+        let mut names = Vec::new();
+        for &element in &elements[..elements.len() - 1] {
+            let property = self.child(element, F::PropertyName);
+            let property = if property != 0 { property } else { self.child(element, F::Name) };
+            match self.kind(property) {
+                k::IDENTIFIER | k::STRING_LITERAL | k::NUMERIC_LITERAL => {
+                    let text = self.text(property);
+                    names.push(self.f.string(&text));
+                }
+                _ => self.unsupported = true,
+            }
+        }
+        let list = self.f.list(names);
+        let names = self.f.make(k::ARRAY_LITERAL_EXPRESSION, &[(F::Elements, list)]);
+        self.f.range_of(names, pattern);
+        self.call_helper("__rest", vec![value, names])
     }
 
     fn import_declaration(&mut self, n: NodeId, out: &mut Vec<NodeId>) {

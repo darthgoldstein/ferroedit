@@ -226,6 +226,25 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push(one(`class-statics-${name}${suffix}`, source, { experimentalDecorators: true, ...options }));
     }
   }
+  // Object rest before ES2018.
+  for (const [name, source] of [
+    ['declarations', 'declare const o: any;\nconst { a, ...r } = o;\nlet { b: { c, ...d } = {}, e = 1, ["f"]: g, 2: h, ...i } = o, z = 1;\nvar [{ ...j }, k = 2] = o;\nconst { ...l } = o.p;\n'],
+    ['computed', 'declare const o: any, key: string;\nconst { [key]: a, [key + "x"]: b = 2, ...r } = o;\nlet { [key]: c } = o;\n'],
+    ['self', 'declare let o: any;\nvar { o, ...p } = o;\n'],
+    ['exported', 'declare const o: any;\nexport const { a, b: { ...c } } = o;\nexport let { d = 1, ...e } = o, f = 2;\nexport const [{ ...g }] = o;\n'],
+    ['assignment', 'declare let a: any, b: any, r: any, o: any, f: any;\n({ a, ...r } = o);\nb = { x: a.y = 1, ...r } = o;\n[a, { ...r }] = o;\n({ a: o.p, b: [b] = [], ...o.q } = f());\nfor ({ a, ...r } = o; a; { b, ...r } = o) { }\n'],
+    ['loops', 'declare const list: any[];\nfor (const { a, ...r } of list) { a; }\nfor (var [{ ...s }, t] of list) s;\ndeclare let u: any, v: any;\nfor ({ u, ...v } of list) {\n  u; // tail\n}\n'],
+    ['catch', 'try { } catch ({ message, ...rest }) { rest; }\ntry { } catch ([{ ...a }]) { }\n'],
+    ['parameters', 'function f({ a, ...r }: any, b = 1, { c }: any = {}, d?: any, [e]: any = [], ...g: any[]) { "use strict"; return r; }\nconst h = ({ ...a }) => a;\nconst i = async ({ a, ...b }: any, c = a) => { await c; };\nclass C { constructor({ ...x }: any, y = 2) { } m({ p: { ...q } }: any) { } set s({ ...v }: any) { } }\nfunction j(k = { ...{} }, l = 3) { }\n'],
+  ]) {
+    for (const [suffix, options] of [['', { target: 3 }], ['-mapped', { target: 4, sourceMap: true }], ['-es2017', { target: 4 }], ['-commonjs', { target: 3, module: 1, sourceMap: true }], ['-amd', { target: 2, module: 2 }], ['-helpers', { target: 3, importHelpers: true }]]) {
+      cases.push(one(`object-rest-${name}${suffix}`, `${source}export {};\n`, options));
+    }
+  }
+  // Object rest in an exported destructuring, which CommonJS takes apart itself.
+  for (const [name, options] of [['es2018-commonjs', { target: 5, module: 1 }], ['es2022-amd', { target: 9, module: 2, sourceMap: true }], ['es2018-helpers', { target: 5, module: 1, importHelpers: true }]]) {
+    cases.push(one(`object-rest-export-${name}`, 'declare const o: any;\nexport const { a, ...r } = o;\nexport let { b: { c, ...d }, "e f": g, ...h } = o.p;\n', options));
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

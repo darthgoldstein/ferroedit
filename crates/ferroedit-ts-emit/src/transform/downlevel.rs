@@ -3,7 +3,7 @@
 //! nothing rather than wrongly.
 
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, LIST_BIT};
-use ferroedit_ts_syntax::hash::HashMap;
+use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
@@ -13,12 +13,16 @@ use crate::paren::Paren;
 use crate::factory::{visit_each_child, Factory, Visited, Visitor};
 use crate::node::emit as ef;
 
+#[path = "destructuring.rs"]
+mod destructuring;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Pass {
     ClassFields,
     LogicalAssignment,
     Optional,
     CatchBinding,
+    ObjectRest,
     Spread,
     Async,
     Power,
@@ -45,6 +49,10 @@ struct Down<'a> {
     this_alias: Option<(NodeId, bool)>,
     /// Inside a `static` block, where the replacement is not mapped.
     in_static_block: bool,
+    /// The expressions whose value nothing reads.
+    unused: HashSet<NodeId>,
+    /// Inside the declarations of an exported variable statement.
+    exported_variables: bool,
     /// The class expression being visited that is named by where it is written.
     assigned_name: Option<(NodeId, Vec<u16>)>,
     /// What follows the variable statement a decorated class declaration became.
@@ -78,6 +86,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
         passes.push(Pass::CatchBinding);
     }
     if target < 5 {
+        passes.push(Pass::ObjectRest);
         passes.push(Pass::Spread);
     }
     if target < 4 {
@@ -100,7 +109,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
             || f.tree.elements(f.tree.root, F::Statements).first().is_some_and(|&s| {
                 f.tree.kind(s) == k::EXPRESSION_STATEMENT && f.tree.text(f.tree.child(s, F::Expression)) == units("use strict").as_slice()
             });
-        let mut t = Down { f, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
+        let mut t = Down { f, unused: HashSet::default(), exported_variables: false, static_facts: false, resolver: &mut *resolver, class_aliases: HashMap::default(), options, pass, hoisted: vec![Vec::new()], in_async: false, has_this: !strict, this_alias: None, in_static_block: false, assigned_name: None, after_decorated: None, unsupported: false };
         let root = t.f.tree.root;
         let new = visit_each_child(&mut t, root);
         t.f.tree.root = new;
@@ -119,8 +128,7 @@ pub fn transform(f: &mut Factory, resolver: &mut dyn Resolver, options: &Options
     true
 }
 
-/// What no pass here writes: `using`, standard decorators, object rest, async generators and
-/// private names.
+/// What no pass here writes: `using`, standard decorators, async generators and private names.
 fn needs_more(f: &Factory, options: &Options, node: NodeId) -> bool {
     let tree = &f.tree;
     let target = options.target;
@@ -129,17 +137,6 @@ fn needs_more(f: &Factory, options: &Options, node: NodeId) -> bool {
         k::VARIABLE_DECLARATION_LIST => tree.flags(node) & flags::USING != 0,
         k::DECORATOR => !options.experimental_decorators,
         k::PRIVATE_IDENTIFIER => target < 9,
-        k::OBJECT_BINDING_PATTERN => {
-            target < 5 && tree.elements(node, F::Elements).iter().any(|&e| tree.child(e, F::DotDotDotToken) != 0)
-        }
-        // `({ ...rest } = value)`
-        k::BINARY_EXPRESSION => {
-            let left = tree.child(node, F::Left);
-            target < 5
-                && tree.kind(tree.child(node, F::OperatorToken)) == k::EQUALS_TOKEN
-                && tree.kind(left) == k::OBJECT_LITERAL_EXPRESSION
-                && tree.elements(left, F::Properties).iter().any(|&p| tree.kind(p) == k::SPREAD_ASSIGNMENT)
-        }
         k::FOR_OF_STATEMENT => target < 5 && tree.child(node, F::AwaitModifier) != 0,
         k::FUNCTION_DECLARATION | k::FUNCTION_EXPRESSION | k::METHOD_DECLARATION => {
             target < 5 && tree.child(node, F::AsteriskToken) != 0 && tree.elements(node, F::Modifiers).iter().any(|&m| tree.kind(m) == k::ASYNC_KEYWORD)
@@ -208,6 +205,7 @@ impl Visitor for Down<'_> {
                 }
                 Visited::One(visit_each_child(self, n))
             }
+            Pass::ObjectRest => self.object_rest(n),
             Pass::Spread => Visited::One(self.spread(n)),
             Pass::Async => Visited::One(self.await_expression(n)),
             Pass::Power => Visited::One(self.power(n)),
@@ -330,6 +328,9 @@ impl Down<'_> {
         let this = self.has_this;
         (self.in_async, self.has_this) = saved;
         self.this_alias = outer_alias;
+        if self.pass == Pass::ObjectRest {
+            new = self.rest_parameters(new, n);
+        }
         if self.pass == Pass::Async && asynchronous && self.child(n, F::AsteriskToken) == 0 {
             new = self.awaiter(new, n, this);
         }
@@ -590,6 +591,9 @@ impl Down<'_> {
             segments.insert(0, empty);
         }
         let mut expression = segments[0];
+        if segments.len() == 1 {
+            return self.method_call("Object", "assign", segments);
+        }
         for &segment in &segments[1..] {
             expression = self.method_call("Object", "assign", vec![expression, segment]);
         }

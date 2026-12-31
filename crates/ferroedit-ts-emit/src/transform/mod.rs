@@ -6,6 +6,7 @@ mod decorators;
 mod downlevel;
 mod entities;
 mod esm;
+mod flatten;
 mod helpers;
 mod jsx;
 mod metadata;
@@ -104,6 +105,10 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered;
     factory.name_temporaries();
     factory.helpers.sort_by_key(|h| (h.0, h.1));
-    let helpers = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.2).collect() };
+    let mut helpers: Vec<&'static str> = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.2).collect() };
+    if factory.module_body != 0 && !helpers.is_empty() {
+        factory.block_helpers.insert(factory.module_body, helpers.join("\n"));
+        helpers.clear();
+    }
     Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, block_helpers: factory.block_helpers, unsupported: !complete }
 }

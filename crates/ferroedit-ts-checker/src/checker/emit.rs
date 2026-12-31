@@ -851,7 +851,7 @@ impl EmitOutput {
 fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
-        && (matches!(module, 1..=3 | 5..=7 | 99..=102 | 199 | 200))
+        && (matches!(module, 1..=7 | 99..=102 | 199 | 200))
         && !["declaration", "outFile", "out", "composite", "rewriteRelativeImportExtensions"]
             .iter()
             .any(|name| options.text(name).is_some())

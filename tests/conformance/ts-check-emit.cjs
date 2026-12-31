@@ -28,7 +28,7 @@ module.exports = () => {
   for (const [name, source] of Object.entries(written)) {
     const files = source.includes('"./m"') ? [[`file:///main.ts`, source], dependency] : [[`file:///main.ts`, source]];
     for (const [suffix, options] of [['', {}], ['-strict', { alwaysStrict: true }], ['-preserve', { preserveConstEnums: true }], ['-isolated', { isolatedModules: true }],
-      ['-verbatim', { verbatimModuleSyntax: true }], ['-nocomments', { removeComments: true }], ['-crlf', { newLine: 0 }]]) {
+      ['-verbatim', { verbatimModuleSyntax: true }], ['-nocomments', { removeComments: true }], ['-crlf', { newLine: 0 }], ['-system', { module: 4 }]]) {
       cases.push({ name: `${name}${suffix}`, files, options });
     }
   }
@@ -64,6 +64,21 @@ module.exports = () => {
     'dynamic-computed': 'declare const name: string, names: string[];\nexport const a = () => import(name);\nexport const b = () => import("./" + name);\nexport const c = import(names[0]);\n',
     'destructured': 'declare const o: any, f: () => any, arr: any[];\nexport const { a, b: c } = o;\nexport const [d, , e, ...g] = arr;\nexport const { h } = f(), i = 1;\nexport const { j = 2, k: { l = f() } = {} } = o;\nexport const [m = "x", [n] = arr] = f();\nexport const { "p q": q, 0: r } = o;\nexport let {} = o;\n',
     'destructured-reexported': 'declare const o: any;\nconst { s, t: [u] } = o;\nexport const { v } = o;\nexport { s as w, u, v as x };\n',
+    'destructured-assigned': 'export let a: any, b: any;\nlet c: any, d: any;\nexport { c, c as e };\ndeclare const o: any;\n({ a, b = 1 } = o);\n[a, , ...b] = o;\n({ x: c, ...d } = o);\n[c] = [d];\nfunction f() { ({ a } = o); return [b] = o; }\nconst v = ({ y: a, z: { w: b } } = o);\n({ k: a = 2 } = o);\n[c.p, o.q] = o;\n',
+    'destructured-rest': 'declare const o: any, k: string, f: () => string;\nexport const { a, ...b } = o;\nexport const [{ [k]: c, ...d }] = o;\nexport const { [f()]: e = 1, "x y": g, ...h } = o;\n',
+    'hoisting': 'export let a = 1, b: number;\nlet c = 2;\nfor (var i = 0, j; i < 3; i++) { var k = i; let l = i; }\nfor (var p in {}) p;\nfor (const q of [a]) var r = q;\nif (a) { var s = 1; let t = 2; } else var u = 3;\nwhile (a) var w = 4;\ndo var x = 5; while (!a);\nlabel: var y = 6;\nswitch (a) { case 1: var z = 7; break; default: let aa = 8; }\ntry { var bb = 9 } catch (e) { var cc = 10 } finally { var dd }\nif (a) var ee;\nlet ff;\nexport { c as C, i, k, s, u, w, x, y, z, bb, cc, ff };\nff = 1;\n',
+    'exported-writes': 'export let n = 0;\nlet m = 0;\nexport { m as mm, m as "m m" };\nexport function f() { return n++ + m++ + ++n; }\nexport function g() { n += 2; m = n = 3; n ||= 4; m ??= 5; n **= 2; }\nfor (n = 0; n < 3; n++) m--;\nconst v = [n++, --m];\nn++, m++;\n(n++);\nvoid n++;\nexport class C { static s = ++n; [n++]() {} }\nexport enum E { a }\nE = 1 as any;\n',
+    'import-uses': 'import d, { a, b as c } from "./m";\nimport * as ns from "./m";\nimport m = require("./m");\nexport import n = require("./m");\nexport { d, a, c as e, ns, m };\nexport const o = { a, c, d, ns, m, n };\nexport function f() { return new (a as any)(c, d, ns, m.x, n); }\nimport.meta.url;\n',
+    'export-star-only': 'export * from "./m";\nexport * from "./side";\n',
+    'export-star-names': 'export * from "./m";\nexport const a = 1;\nexport default function f() {}\nfunction g() {}\nfunction h() {}\nexport { g as gg, h as default2 };\nexport class K {}\n',
+    'export-star-clause': 'export * from "./m";\nexport { x } from "./m";\n',
+    'top-await': 'export const a = await 1;\nfor await (const b of []) b;\n',
+    'async': 'export async function f() { await import("./m"); }\nexport const g = async () => { for await (const x of []) x; };\n',
+    'spread': 'declare const o: any;\nexport const { a, ...rest } = o;\nconst [b, ...c] = o;\nexport { c };\n',
+    'jsdoc': '/** one */\nexport const a = 1;\n\n// two\nexport default a; // three\n/* four */\nexport class B {} // five\n/** six */\nexport function c() {} // seven\n// eight\nimport "./side"; // nine\nlet d = 1; /* ten */\n// eleven\n',
+    'exported-positions': 'export const a: any = 1, k = "k";\nexport default a;\nexport const o = { ...a, [a]: a, a, b: [...a] };\nexport class C extends (a as any) { [k] = a; [a]() { return a; } }\nexport const t = `${a} ${a.b?.[a]}`;\nif (a in o) {}\nexport const x = [typeof a, delete (o as any)[a], new (a as any)(a), a ?? a, !a, +a, a ? a : a, a!, a as any, (a, a), a < a, void a];\nfor (const v in a) {}\nfor (const w of a) {}\nswitch (a) { case a: break; }\nwhile (a) {}\ndo {} while (a);\nif (a) throw a;\nk += a;\n',
+    'nested-exports': 'declare const o: any;\nfor (var i = 0; i < 1; i++) {}\nfor (var j in o) j;\nfor (var l of o) { l; }\nfor (var { m } of o);\nif (o) var n = 1;\ntry { var p = 2 } finally {}\nswitch (o) { default: var q = 3 }\nlabel: for (var r = 0; ; ) break label;\n{ var s = 4; class T {} }\nwith (o) var u = 5;\nexport { i, j, l, m, n, p, q, r, s, u };\n',
+    'nested-temporaries': 'export let a = 0;\nexport function f() { return a++; }\nfunction g() { return a++; }\nexport const h = () => a++;\nexport class C { m() { return a++; } static s = a++; }\nif (a) { function q() { return a++; } }\nnamespace N { export function r() { return a++; } }\n',
     'dynamic-script': 'const p = import("./m");\n',
     'script': 'var a = 1;\nfunction f() { return a; }\n',
     'nested': 'export const a = 1;\nif (a) { const b = a; function f() { return a; } f(); }\nfor (const k of [a]) { k; a; }\n',
@@ -75,12 +90,12 @@ module.exports = () => {
     for (const [suffix, options] of [['', { module: 1 }], ['-interop', { module: 1, esModuleInterop: true }]]) {
       cases.push({ name: `commonjs-${name}${suffix}`, files, options });
     }
-    for (const [kind, module] of [['amd', 2], ['umd', 3]]) {
+    for (const [kind, module] of [['amd', 2], ['umd', 3], ['system', 4]]) {
       cases.push({ name: `${kind}-${name}`, files, options: { module } });
       cases.push({ name: `${kind}-${name}-interop`, files, options: { module, esModuleInterop: true } });
     }
   }
-  for (const [name, module] of [['commonjs', 1], ['amd', 2], ['umd', 3]]) {
+  for (const [name, module] of [['commonjs', 1], ['amd', 2], ['umd', 3], ['system', 4]]) {
     cases.push({ name: `quotes-${name}`, files: [['file:///main.ts', "import { x } from './m';\nimport \"./side\";\nexport * from './m';\nexport const y = x;\nexport const z = () => import('./m');\n"], dependency, ['file:///side.ts', 'export {};\n']], options: { module, sourceMap: true } });
   }
   // The Node formats write a file by its extension; `preserve` keeps `require` as written.
@@ -300,6 +315,7 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
     }
   }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
+  cases.push(one('system-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 4 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {
     'collisions': 'import { a } from "./m";\nimport { x } from "./side/m";\nconst m_1 = 1;\na; x; m_1;\n',

@@ -1,5 +1,6 @@
-//! `transformModule` for CommonJS. What it cannot write yet (destructured exports) it reports, and
-//! the file is then written as nothing rather than wrongly.
+//! `transformModule` for CommonJS, AMD and UMD, and in `system` what it shares with
+//! `transformSystemModule`. What cannot be written yet is reported, and the file is then written as
+//! nothing rather than wrongly.
 
 use ferroedit_ts_syntax::ast::{bits, flags, NodeId, Tree};
 use ferroedit_ts_syntax::hash::{HashMap, HashSet};
@@ -7,6 +8,7 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
 
+use super::flatten::Flattener;
 use super::helpers as h;
 use super::{Options, Resolver};
 use crate::factory::{visit_each_child, Factory, Visited, Visitor};
@@ -16,6 +18,10 @@ use crate::paren::Paren;
 const COMMONJS: u32 = 1;
 const AMD: u32 = 2;
 const UMD: u32 = 3;
+const SYSTEM: u32 = 4;
+
+#[path = "system.rs"]
+mod system;
 
 struct CommonJs<'a> {
     f: &'a mut Factory,
@@ -32,6 +38,15 @@ struct CommonJs<'a> {
     bindings: HashMap<NodeId, Vec<NodeId>>,
     export_equals: NodeId,
     hoisted: Vec<NodeId>,
+    /// Whether the pattern being flattened is one an exported variable statement declares.
+    declaring: bool,
+    /// The names a System module body exports through and reads its context by.
+    export_function: Vec<u16>,
+    context: Vec<u16>,
+    /// The functions a System module hoists, with their exports.
+    functions: Vec<NodeId>,
+    /// Whether the pattern being flattened is one a System module declares.
+    system_declaring: bool,
     /// The modules an AMD or UMD module needs, with the parameter each is bound to.
     dependencies: Vec<(NodeId, Option<NodeId>)>,
     /// What AMD does to its parameters before the body.
@@ -61,7 +76,7 @@ pub fn transform(
     resolver: &mut dyn Resolver,
     options: &Options,
 ) -> bool {
-    if !matches!(options.module, COMMONJS | AMD | UMD) || f.tree.is_declaration_file {
+    if !matches!(options.module, COMMONJS | AMD | UMD | SYSTEM) || f.tree.is_declaration_file {
         return true;
     }
     let external = parsed.external_module_indicator != 0;
@@ -81,18 +96,80 @@ pub fn transform(
         bindings: HashMap::default(),
         export_equals: 0,
         hoisted: Vec::new(),
+        declaring: false,
+        export_function: Vec::new(),
+        context: Vec::new(),
+        functions: Vec::new(),
+        system_declaring: false,
         unsupported: false,
         dependencies: Vec::new(),
         assignments: Vec::new(),
         sync_require: false,
     };
-    t.module(external);
+    if options.module == SYSTEM {
+        t.system(external);
+    } else {
+        t.module(external);
+    }
     !t.unsupported
 }
 
 fn contains_import_call(tree: &Tree, node: NodeId) -> bool {
     tree.kind(node) == k::CALL_EXPRESSION && tree.kind(tree.child(node, F::Expression)) == k::IMPORT_KEYWORD
         || tree.for_each_child(node, &mut |child| contains_import_call(tree, child))
+}
+
+impl Flattener for CommonJs<'_> {
+    fn f(&self) -> &Factory {
+        self.f
+    }
+
+    fn fm(&mut self) -> &mut Factory {
+        self.f
+    }
+
+    fn visit_one(&mut self, n: NodeId) -> NodeId {
+        self.one(n)
+    }
+
+    fn flatten_temporary(&mut self, declare: bool) -> NodeId {
+        if declare { self.variable() } else { self.f.temporary() }
+    }
+
+    fn declare_temporary(&mut self, name: NodeId) {
+        self.hoisted.push(name);
+    }
+
+    /// `createAllExportExpressions`: what a part of a pattern assigns is exported with it.
+    fn flatten_assign(&mut self, target: NodeId, value: NodeId, location: NodeId, _original: NodeId) -> NodeId {
+        if self.f.is_temporary(target) {
+            return self.assign(target, value);
+        }
+        if self.system_declaring {
+            return self.system_declared(target, value, location);
+        }
+        // The names exported beside the one assigned to.
+        let (to, names) = if self.declaring {
+            let text = self.text(target);
+            let listed = self.specifiers.get(&text).cloned().unwrap_or_default();
+            let names = listed.into_iter().map(|s| self.child(s, F::Name)).collect();
+            let exports = self.identifier("exports");
+            let to = self.access(exports, target);
+            self.f.range_of(to, target);
+            (to, names)
+        } else {
+            let names = self.exports_assigned(target);
+            (self.one(target), names)
+        };
+        let mut assignment = self.assign(to, value);
+        for name in names {
+            assignment = self.export_expression(name, assignment, false);
+            if location != 0 && !self.is_system() {
+                self.f.range_of(assignment, location);
+            }
+        }
+        assignment
+    }
 }
 
 impl Visitor for CommonJs<'_> {
@@ -128,6 +205,10 @@ impl CommonJs<'_> {
 
     fn parsed_node(&self, n: NodeId) -> bool {
         n < self.f.parsed
+    }
+
+    fn is_system(&self) -> bool {
+        self.options.module == SYSTEM
     }
 
     // ---- the pieces --------------------------------------------------------------------------
@@ -230,7 +311,9 @@ impl CommonJs<'_> {
         if !self.options.import_helpers {
             return None;
         }
-        let needed = !self.f.helpers.is_empty() || statements.iter().any(|&s| self.exports_star(s) || self.options.es_module_interop && self.imports_with_helper(s));
+        // A System module asks for no helper of its own when it takes a module apart.
+        let needed = !self.f.helpers.is_empty()
+            || !self.is_system() && statements.iter().any(|&s| self.exports_star(s) || self.options.es_module_interop && self.imports_with_helper(s));
         if !needed {
             return None;
         }
@@ -681,7 +764,9 @@ impl CommonJs<'_> {
         if self.f.is_temporary(name) {
             return;
         }
-        let original = self.f.original(declaration);
+        // A System module reaches an exported variable by its own name, so binds only the names
+        // of an `enum` or namespace to their declarations.
+        let original = if self.is_system() && self.parsed_node(name) { 0 } else { self.f.original(declaration) };
         if self.add_name(info, original, name) {
             info.names.push(name);
         }
@@ -727,7 +812,7 @@ impl CommonJs<'_> {
     fn export_statement(&mut self, name: NodeId, value: NodeId, at: NodeId, comments: bool, live: bool) -> NodeId {
         let expression = self.export_expression(name, value, live);
         let statement = self.statement(expression);
-        if at != 0 {
+        if at != 0 && !self.is_system() {
             self.f.range_of(statement, at);
         }
         self.f.info(statement).starts_on_new_line = Some(true);
@@ -738,6 +823,9 @@ impl CommonJs<'_> {
     }
 
     fn export_expression(&mut self, name: NodeId, value: NodeId, live: bool) -> NodeId {
+        if self.is_system() {
+            return self.system_export(name, value);
+        }
         if !live {
             // TypeScript names the member with a clone, which is not mapped.
             let exports = self.identifier("exports");
@@ -843,67 +931,8 @@ impl CommonJs<'_> {
                     out.push(statement);
                 }
             }
-            k::VARIABLE_STATEMENT => self.variable_statement(n, out),
-            k::FUNCTION_DECLARATION => {
-                if self.has_modifier(n, k::EXPORT_KEYWORD) {
-                    let new = visit_each_child(self, n);
-                    let declaration = self.without_export(new, n);
-                    out.push(declaration);
-                } else {
-                    let new = visit_each_child(self, n);
-                    out.push(new);
-                }
-            }
-            k::CLASS_DECLARATION => {
-                let new = visit_each_child(self, n);
-                if self.has_modifier(n, k::EXPORT_KEYWORD) {
-                    let declaration = self.without_export(new, n);
-                    out.push(declaration);
-                } else {
-                    out.push(new);
-                }
-                self.exports_of_hoisted(n, out);
-            }
-            _ => {
-                let new = self.one(n);
-                out.push(new);
-                self.nested_exports(n, out);
-            }
+            _ => self.nested_statement(n, true, out),
         }
-    }
-
-    /// Exports of the variables declared inside a top-level statement.
-    fn nested_exports(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
-        if self.specifiers.is_empty() {
-            return;
-        }
-        let mut found = Vec::new();
-        let mut stack = vec![n];
-        while let Some(node) = stack.pop() {
-            let kind = self.kind(node);
-            if kind == k::VARIABLE_DECLARATION_LIST && self.f.tree.flags(node) & flags::BLOCK_SCOPED == 0 {
-                found.push(node);
-            }
-            if !u::is_function_like_kind(kind) {
-                let mut children = Vec::new();
-                self.f.tree.for_each_child(node, &mut |c| {
-                    children.push(c);
-                    false
-                });
-                children.reverse();
-                stack.extend(children);
-            }
-        }
-        for list in found {
-            for declaration in self.elements(list, F::Declarations) {
-                let name = self.child(declaration, F::Name);
-                if self.kind(name) == k::IDENTIFIER && self.specifiers.contains_key(self.f.tree.text(name)) {
-                    // Written inside the statement by TypeScript, which is not ported.
-                    self.unsupported = true;
-                }
-            }
-        }
-        let _ = out;
     }
 
     fn without_export(&mut self, n: NodeId, original: NodeId) -> NodeId {
@@ -932,8 +961,9 @@ impl CommonJs<'_> {
             for declaration in self.elements(list, F::Declarations) {
                 let (name, initializer) = (self.child(declaration, F::Name), self.child(declaration, F::Initializer));
                 if self.kind(name) != k::IDENTIFIER {
-                    let value = if initializer != 0 { Some(self.one(initializer)) } else { None };
-                    self.destructure(name, declaration, value, &mut expressions);
+                    self.declaring = true;
+                    expressions.extend(self.flatten_declaration(declaration));
+                    self.declaring = false;
                 } else if !self.parsed_node(name) {
                     // The variable of an `enum` or namespace: its assignment is exported.
                     local = true;
@@ -1019,8 +1049,6 @@ impl CommonJs<'_> {
         }
     }
 
-    // ---- destructured exports ----------------------------------------------------------------
-
     /// A hoisted `_a`.
     fn variable(&mut self) -> NodeId {
         let name = self.f.temporary();
@@ -1028,126 +1056,37 @@ impl CommonJs<'_> {
         name
     }
 
-    /// `value` as something that can be read more than once.
-    fn readable(&mut self, value: NodeId, reuse: bool, at: NodeId, out: &mut Vec<NodeId>) -> NodeId {
-        if reuse && self.kind(value) == k::IDENTIFIER {
-            return value;
-        }
-        let name = self.variable();
-        let assignment = self.assign(name, value);
-        self.f.range_of(assignment, at);
-        out.push(assignment);
-        name
-    }
-
-    /// `export const { a, b: [c] } = value` as the assignments to `exports`.
-    fn destructure(&mut self, pattern: NodeId, at: NodeId, value: Option<NodeId>, out: &mut Vec<NodeId>) {
-        let Some(mut value) = value else {
-            self.unsupported = true;
-            return;
-        };
-        let elements = self.elements(pattern, F::Elements);
-        let object = self.kind(pattern) == k::OBJECT_BINDING_PATTERN;
-        let all_omitted = !object && elements.iter().all(|&e| self.kind(e) != k::BINDING_ELEMENT);
-        if elements.len() != 1 || all_omitted {
-            value = self.readable(value, !elements.is_empty(), at, out);
-        }
-        for (i, element) in elements.clone().into_iter().enumerate() {
-            if self.kind(element) != k::BINDING_ELEMENT {
-                continue;
-            }
-            let rest = self.child(element, F::DotDotDotToken) != 0;
-            let name = self.child(element, F::Name);
-            let part = if object {
-                let property = self.child(element, F::PropertyName);
-                let property = if property != 0 { property } else { name };
-                match self.kind(property) {
-                    _ if rest => self.rest(value, &elements, pattern),
-                    k::IDENTIFIER => {
-                        let text = self.text(property);
-                        let member = self.f.identifier(&text);
-                        self.access(value, member)
-                    }
-                    k::STRING_LITERAL | k::NUMERIC_LITERAL => {
-                        let property = self.f.clone_node(property);
-                        self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, value), (F::ArgumentExpression, property)])
-                    }
-                    _ => {
-                        self.unsupported = true;
-                        continue;
-                    }
+    /// Whether `destructuringNeedsFlattening`: a pattern that assigns an exported name. What a
+    /// default is given to is not looked at.
+    fn pattern_assigns_export(&mut self, n: NodeId) -> bool {
+        // A System module looks for the names declared as exported, through defaults
+        // (`hasExportedReferenceInDestructuringTarget`).
+        if self.is_system() {
+            match self.kind(n) {
+                k::IDENTIFIER => return self.parsed_node(n) && self.resolver.referenced_export_container(n) == self.parsed.root,
+                k::BINARY_EXPRESSION if self.kind(self.child(n, F::OperatorToken)) == k::EQUALS_TOKEN => {
+                    return self.pattern_assigns_export(self.child(n, F::Left));
                 }
-            } else if rest {
-                let member = self.identifier("slice");
-                let callee = self.access(value, member);
-                let from = self.f.number(&i.to_string());
-                self.call(callee, vec![from])
-            } else {
-                let index = self.f.number(&i.to_string());
-                self.f.make(k::ELEMENT_ACCESS_EXPRESSION, &[(F::Expression, value), (F::ArgumentExpression, index)])
-            };
-            let mut part = part;
-            let initializer = self.child(element, F::Initializer);
-            if initializer != 0 {
-                let initializer_kind = self.kind(initializer);
-                let initializer = self.one(initializer);
-                let read = self.readable(part, true, element, out);
-                let void = self.void_zero();
-                let missing = self.binary(read, k::EQUALS_EQUALS_EQUALS_TOKEN, void);
-                let question = self.f.token(k::QUESTION_TOKEN);
-                let colon = self.f.token(k::COLON_TOKEN);
-                part = self.f.make(
-                    k::CONDITIONAL_EXPRESSION,
-                    &[(F::Condition, missing), (F::QuestionToken, question), (F::WhenTrue, initializer), (F::ColonToken, colon), (F::WhenFalse, read)],
-                );
-                let inline = matches!(initializer_kind, k::STRING_LITERAL | k::NUMERIC_LITERAL | k::NO_SUBSTITUTION_TEMPLATE_LITERAL | k::TRUE_KEYWORD | k::FALSE_KEYWORD | k::NULL_KEYWORD);
-                if !inline && self.kind(name) != k::IDENTIFIER {
-                    part = self.readable(part, true, element, out);
-                }
-            }
-            if self.kind(name) == k::IDENTIFIER && self.f.is_temporary(name) {
-                // A temporary that the flattening before this made, which is not exported.
-                out.push(self.assign(name, part));
-            } else if self.kind(name) == k::IDENTIFIER {
-                let exports = self.identifier("exports");
-                let target = self.access(exports, name);
-                self.f.range_of(target, name);
-                let mut assignment = self.assign(target, part);
-                // `export { name as other }` assigns along with the declaration.
-                let text = self.text(name);
-                for specifier in self.specifiers.get(&text).cloned().unwrap_or_default() {
-                    let exported = self.child(specifier, F::Name);
-                    let exports = self.identifier("exports");
-                    let target = self.access(exports, exported);
-                    assignment = self.assign(target, assignment);
-                    self.f.range_of(assignment, element);
-                }
-                out.push(assignment);
-            } else {
-                self.destructure(name, element, Some(part), out);
+                _ => {}
             }
         }
-    }
-
-    /// `__rest(value, ["a", "b"])`, for the rest of an object pattern.
-    fn rest(&mut self, value: NodeId, elements: &[NodeId], pattern: NodeId) -> NodeId {
-        self.f.helper(u8::MAX, h::REST);
-        let mut names = Vec::new();
-        for &element in &elements[..elements.len() - 1] {
-            let property = self.child(element, F::PropertyName);
-            let property = if property != 0 { property } else { self.child(element, F::Name) };
-            match self.kind(property) {
-                k::IDENTIFIER | k::STRING_LITERAL | k::NUMERIC_LITERAL => {
-                    let text = self.text(property);
-                    names.push(self.f.string(&text));
-                }
-                _ => self.unsupported = true,
-            }
+        match self.kind(n) {
+            k::OBJECT_LITERAL_EXPRESSION => self.elements(n, F::Properties).into_iter().any(|p| {
+                let target = match self.kind(p) {
+                    k::PROPERTY_ASSIGNMENT => self.child(p, F::Initializer),
+                    k::SHORTHAND_PROPERTY_ASSIGNMENT => self.child(p, F::Name),
+                    k::SPREAD_ASSIGNMENT => self.child(p, F::Expression),
+                    _ => 0,
+                };
+                target != 0 && self.pattern_assigns_export(target)
+            }),
+            k::ARRAY_LITERAL_EXPRESSION => self.elements(n, F::Elements).into_iter().any(|e| {
+                let target = if self.kind(e) == k::SPREAD_ELEMENT { self.child(e, F::Expression) } else { e };
+                self.pattern_assigns_export(target)
+            }),
+            k::IDENTIFIER => !self.exports_assigned(n).is_empty(),
+            _ => false,
         }
-        let list = self.f.list(names);
-        let names = self.f.make(k::ARRAY_LITERAL_EXPRESSION, &[(F::Elements, list)]);
-        self.f.range_of(names, pattern);
-        self.call_helper("__rest", vec![value, names])
     }
 
     fn import_declaration(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
@@ -1221,9 +1160,16 @@ impl CommonJs<'_> {
             variables.push(self.declaration(&name, value));
         }
         if !variables.is_empty() {
+            // AMD places the one declaration it writes, not the statement, at the import.
+            if amd {
+                self.f.range_of(variables[0], n);
+                self.f.set_original(variables[0], n);
+            }
             let statement = self.declarations(variables, true);
-            self.f.range_of(statement, n);
-            self.f.set_original(statement, n);
+            if !amd {
+                self.f.range_of(statement, n);
+                self.f.set_original(statement, n);
+            }
             out.push(statement);
         }
 
@@ -1264,7 +1210,9 @@ impl CommonJs<'_> {
             self.require(n)
         };
         if self.has_modifier(n, k::EXPORT_KEYWORD) {
-            let target = self.exports_member(name);
+            // The member is named by a clone, which is not mapped.
+            let exports = self.identifier("exports");
+            let target = self.access(exports, name);
             let value = self.assign(target, require);
             let statement = self.statement(value);
             self.f.range_of(statement, n);
@@ -1370,22 +1318,218 @@ impl CommonJs<'_> {
         }
     }
 
+    // ---- nested statements -------------------------------------------------------------------
+
+    /// `topLevelNestedVisitor`: a statement of the file or of one of its blocks and loops, whose
+    /// variables are still the file's.
+    fn nested_statement(&mut self, n: NodeId, at_file: bool, out: &mut Vec<NodeId>) {
+        match self.kind(n) {
+            k::VARIABLE_STATEMENT | k::FUNCTION_DECLARATION | k::CLASS_DECLARATION | k::FOR_STATEMENT | k::FOR_IN_STATEMENT | k::FOR_OF_STATEMENT
+                if self.is_system() =>
+            {
+                self.system_statement(n, at_file, out)
+            }
+            k::VARIABLE_STATEMENT => self.variable_statement(n, out),
+            k::FUNCTION_DECLARATION => {
+                let new = self.function_declaration(n);
+                out.push(new);
+            }
+            k::CLASS_DECLARATION => {
+                let mut new = visit_each_child(self, n);
+                if self.has_modifier(n, k::EXPORT_KEYWORD) {
+                    new = self.without_export(new, n);
+                }
+                out.push(new);
+                self.exports_of_hoisted(n, out);
+            }
+            k::FOR_STATEMENT => self.for_statement(n, out),
+            k::FOR_IN_STATEMENT | k::FOR_OF_STATEMENT => self.for_each_statement(n, out),
+            k::DO_STATEMENT | k::WHILE_STATEMENT | k::LABELED_STATEMENT | k::WITH_STATEMENT => {
+                let mut new = self.lifted_field(n, F::Statement);
+                let expression = self.child(n, F::Expression);
+                if expression != 0 {
+                    let expression = self.one(expression);
+                    new = self.f.update(new, &[(F::Expression, expression)]);
+                }
+                out.push(new);
+            }
+            k::IF_STATEMENT => {
+                let expression = self.child(n, F::Expression);
+                let expression = self.one(expression);
+                let new = self.f.update(n, &[(F::Expression, expression)]);
+                let new = self.lifted_field(new, F::ThenStatement);
+                out.push(self.lifted_field(new, F::ElseStatement));
+            }
+            k::SWITCH_STATEMENT => {
+                let expression = self.child(n, F::Expression);
+                let expression = self.one(expression);
+                let block = self.child(n, F::CaseBlock);
+                let old = self.elements(block, F::Clauses);
+                let mut clauses = Vec::new();
+                for &clause in &old {
+                    let mut new = self.statement_list(clause, false);
+                    let label = self.child(clause, F::Expression);
+                    if label != 0 {
+                        let label = self.one(label);
+                        new = self.f.update(new, &[(F::Expression, label)]);
+                    }
+                    clauses.push(new);
+                }
+                let block = if clauses == old {
+                    block
+                } else {
+                    let list = self.f.tree.list(block, F::Clauses).map_or((-1, -1), |l| (l.pos, l.end));
+                    let slot = self.f.list_at(clauses, list.0, list.1);
+                    self.f.update(block, &[(F::Clauses, slot)])
+                };
+                out.push(self.f.update(n, &[(F::Expression, expression), (F::CaseBlock, block)]));
+            }
+            k::TRY_STATEMENT => {
+                let mut new = n;
+                for field in [F::TryBlock, F::CatchClause, F::FinallyBlock] {
+                    let child = self.child(n, field);
+                    if child == 0 {
+                        continue;
+                    }
+                    let value = if field == F::CatchClause {
+                        let block = self.child(child, F::Block);
+                        let block = self.statement_list(block, false);
+                        self.f.update(child, &[(F::Block, block)])
+                    } else {
+                        self.statement_list(child, false)
+                    };
+                    new = self.f.update(new, &[(field, value)]);
+                }
+                out.push(new);
+            }
+            k::BLOCK => out.push(self.statement_list(n, false)),
+            _ => {
+                let new = self.one(n);
+                if new != 0 {
+                    out.push(new);
+                }
+            }
+        }
+    }
+
+
+    /// `liftToBlock`
+    fn lifted(&mut self, n: NodeId) -> Option<NodeId> {
+        let mut out = Vec::new();
+        self.nested_statement(n, false, &mut out);
+        match out.len() {
+            0 => None,
+            1 => Some(out[0]),
+            _ => Some(self.block(out, false)),
+        }
+    }
+
+    fn lifted_field(&mut self, n: NodeId, field: F) -> NodeId {
+        let child = self.child(n, field);
+        if child == 0 {
+            return n;
+        }
+        let new = match self.lifted(child) {
+            Some(new) => new,
+            None if field == F::ElseStatement => 0,
+            None if self.kind(n) == k::LABELED_STATEMENT => {
+                let name = self.identifier("");
+                self.statement(name)
+            }
+            None => self.block(Vec::new(), false),
+        };
+        self.f.update(n, &[(field, new)])
+    }
+
+    fn statement_list(&mut self, n: NodeId, at_file: bool) -> NodeId {
+        let old = self.elements(n, F::Statements);
+        let mut new = Vec::new();
+        for &statement in &old {
+            self.nested_statement(statement, at_file, &mut new);
+        }
+        if new == old {
+            return n;
+        }
+        let list = self.f.tree.list(n, F::Statements).map_or((-1, -1), |l| (l.pos, l.end));
+        let slot = self.f.list_at(new, list.0, list.1);
+        self.f.update(n, &[(F::Statements, slot)])
+    }
+
+    /// The exports of the names a list of declarations binds. A declaration without a value is
+    /// exported only as the binding of a `for`-`in` or `for`-`of`.
+    fn exports_of_list(&mut self, list: NodeId, each: bool, out: &mut Vec<NodeId>) {
+        if self.export_equals != 0 || self.specifiers.is_empty() || self.f.tree.flags(list) & flags::BLOCK_SCOPED != 0 {
+            return;
+        }
+        for declaration in self.elements(list, F::Declarations) {
+            let name = self.child(declaration, F::Name);
+            if self.kind(name) != k::IDENTIFIER {
+                self.exports_of_pattern(name, out);
+            } else if each || self.child(declaration, F::Initializer) != 0 {
+                let text = self.text(name);
+                let location = if self.parsed_node(name) { name } else { 0 };
+                self.exports_of(&text, location, &mut HashSet::default(), false, out);
+            }
+        }
+    }
+
+    /// The parts of a `for` other than its body.
+    fn for_head(&mut self, n: NodeId) -> NodeId {
+        let mut new = n;
+        for (field, discarded) in [(F::Initializer, true), (F::Condition, false), (F::Incrementor, true), (F::Expression, false)] {
+            if self.child(n, field) != 0 {
+                new = self.expression_field(new, field, discarded);
+            }
+        }
+        new
+    }
+
+    /// `visitForStatement`: exported variables of the initializer are declared before the loop.
+    fn for_statement(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        let initializer = self.child(n, F::Initializer);
+        let mut exports = Vec::new();
+        if initializer != 0 && self.kind(initializer) == k::VARIABLE_DECLARATION_LIST {
+            self.exports_of_list(initializer, false, &mut exports);
+        }
+        let mut new = self.for_head(n);
+        if !exports.is_empty() {
+            let list = self.child(new, F::Initializer);
+            out.push(self.f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)]));
+            out.append(&mut exports);
+            new = self.f.update(new, &[(F::Initializer, 0)]);
+        }
+        out.push(self.lifted_field(new, F::Statement));
+    }
+
+    /// `visitForInStatement` and `visitForOfStatement`: exported bindings are exported at the
+    /// top of the body.
+    fn for_each_statement(&mut self, n: NodeId, out: &mut Vec<NodeId>) {
+        let initializer = self.child(n, F::Initializer);
+        let mut exports = Vec::new();
+        if self.kind(initializer) == k::VARIABLE_DECLARATION_LIST {
+            self.exports_of_list(initializer, true, &mut exports);
+        }
+        let new = self.for_head(n);
+        let mut new = self.lifted_field(new, F::Statement);
+        if !exports.is_empty() {
+            let body = self.child(new, F::Statement);
+            let body = if self.kind(body) == k::BLOCK {
+                exports.extend(self.elements(body, F::Statements));
+                // A list of its own, which has no place in the source.
+                let slot = self.f.list(exports);
+                self.f.update(body, &[(F::Statements, slot)])
+            } else {
+                exports.push(body);
+                self.block(exports, true)
+            };
+            new = self.f.update(new, &[(F::Statement, body)]);
+        }
+        out.push(new);
+    }
+
     // ---- expressions -------------------------------------------------------------------------
 
     /// The names an assignment to `name` must also assign in `exports`.
-    /// Whether a pattern may assign a name that is exported.
-    fn assigns_export(&mut self, n: NodeId) -> bool {
-        if self.kind(n) == k::IDENTIFIER {
-            return !self.exports_assigned(n).is_empty();
-        }
-        let mut children = Vec::new();
-        self.f.tree.for_each_child(n, &mut |child| {
-            children.push(child);
-            false
-        });
-        children.into_iter().any(|child| self.assigns_export(child))
-    }
-
     fn exports_assigned(&mut self, name: NodeId) -> Vec<NodeId> {
         if let Some(names) = self.f.exported_locals.get(&name) {
             let mut names = names.clone();
@@ -1400,10 +1544,19 @@ impl CommonJs<'_> {
         let text = self.text(name);
         let import = self.resolver.referenced_import(name, &text);
         let declaration = if import != 0 { import } else { self.resolver.referenced_value_declaration(name) };
-        if declaration == 0 || self.resolver.referenced_export_container(name) == self.parsed.root {
+        if declaration == 0 {
             return Vec::new();
         }
-        self.bindings.get(&declaration).cloned().unwrap_or_default()
+        let exported = self.resolver.referenced_export_container(name) == self.parsed.root;
+        if exported && !self.is_system() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        if exported {
+            names.push(self.parsed.child(declaration, F::Name));
+        }
+        names.extend(self.bindings.get(&declaration).into_iter().flatten().copied());
+        names
     }
 
     /// What a use of a name is written as, where not as itself.
@@ -1415,7 +1568,10 @@ impl CommonJs<'_> {
             return Some(self.imported_member(specifier, n));
         }
         let location = if self.parsed_node(n) {
+            // The emitter substitutes what it writes as an expression, which an export
+            // assignment's is too.
             if !u::is_expression_node(self.parsed, n)
+                && self.parsed.kind(self.parsed.node(n).parent) != k::EXPORT_ASSIGNMENT
                 && !(self.parsed.kind(self.parsed.node(n).parent) == k::SHORTHAND_PROPERTY_ASSIGNMENT
                     && self.parsed.child(self.parsed.node(n).parent, F::Name) == n)
             {
@@ -1426,7 +1582,8 @@ impl CommonJs<'_> {
             *self.f.reference_locations.get(&n)?
         };
         let text = self.text(n);
-        if self.resolver.referenced_export_container(location) == self.parsed.root {
+        // A System module declares what it exports, and reads it by name.
+        if !self.is_system() && self.resolver.referenced_export_container(location) == self.parsed.root {
             let exports = self.identifier("exports");
             let access = self.access(exports, n);
             self.f.range_of(access, n);
@@ -1474,6 +1631,12 @@ impl CommonJs<'_> {
     fn expression_like(&mut self, n: NodeId, discarded: bool) -> Visited {
         let kind = self.kind(n);
         match kind {
+            k::META_PROPERTY if self.is_system() && self.f.tree.node(n).aux == u32::from(k::IMPORT_KEYWORD) => {
+                let name = self.context.clone();
+                let context = self.f.identifier(&name);
+                let meta = self.identifier("meta");
+                Visited::One(self.access(context, meta))
+            }
             k::IDENTIFIER => {
                 if let Some(access) = self.substitution(n) {
                     self.substitutions.insert(n, access);
@@ -1486,6 +1649,13 @@ impl CommonJs<'_> {
                 let initializer = self.one(initializer);
                 let Some(access) = self.substitution(name) else {
                     return Visited::One(self.f.update(n, &[(F::ObjectAssignmentInitializer, initializer)]));
+                };
+                // A System module names the property by a clone, and reads an import unmapped.
+                let name = if self.is_system() {
+                    self.f.set_range(access, u32::MAX, u32::MAX);
+                    self.f.clone_node(name)
+                } else {
+                    name
                 };
                 let value = if initializer != 0 { self.assign(access, initializer) } else { access };
                 let property = self.f.make(k::PROPERTY_ASSIGNMENT, &[(F::Name, name), (F::Initializer, value)]);
@@ -1500,7 +1670,7 @@ impl CommonJs<'_> {
                     return Visited::One(self.import_call(n));
                 }
                 if self.kind(callee) == k::IDENTIFIER {
-                    if let Some(access) = self.substitution(callee) {
+                    if let Some(access) = self.substitution(callee).filter(|_| !self.is_system()) {
                         let callee = self.indirect(access);
                         let new = visit_each_child_except(self, n, field);
                         return Visited::One(self.f.update(new, &[(field, callee)]));
@@ -1512,8 +1682,11 @@ impl CommonJs<'_> {
                 let operator = self.kind(self.child(n, F::OperatorToken));
                 let left = self.child(n, F::Left);
                 if u::is_assignment_operator(operator) {
-                    if matches!(self.kind(left), k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION) && !self.bindings.is_empty() && self.assigns_export(left) {
-                        self.unsupported = true;
+                    if matches!(self.kind(left), k::OBJECT_LITERAL_EXPRESSION | k::ARRAY_LITERAL_EXPRESSION)
+                        && operator == k::EQUALS_TOKEN
+                        && self.pattern_assigns_export(left)
+                    {
+                        return Visited::One(self.flatten_assignment(n, true, !discarded));
                     }
                     if self.kind(left) == k::IDENTIFIER {
                         let names = self.exports_assigned(left);
@@ -1521,7 +1694,9 @@ impl CommonJs<'_> {
                         let mut value = new;
                         for name in names {
                             value = self.export_expression(name, value, false);
-                            self.f.range_of(value, n);
+                            if !self.is_system() {
+                                self.f.range_of(value, n);
+                            }
                         }
                         return Visited::One(value);
                     }
@@ -1550,7 +1725,9 @@ impl CommonJs<'_> {
                         }
                         for name in names {
                             expression = self.export_expression(name, expression, false);
-                            self.f.range_of(expression, n);
+                            if !self.is_system() {
+                                self.f.range_of(expression, n);
+                            }
                         }
                         if let Some(name) = temporary {
                             expression = self.binary(expression, k::COMMA_TOKEN, name);
@@ -1561,23 +1738,56 @@ impl CommonJs<'_> {
                 }
                 Visited::One(visit_each_child(self, n))
             }
-            k::EXPRESSION_STATEMENT => {
-                let expression = self.child(n, F::Expression);
-                let new = match self.expression_like(expression, true) {
-                    Visited::One(e) => e,
-                    _ => expression,
-                };
-                Visited::One(self.f.update(n, &[(F::Expression, new)]))
+            k::EXPRESSION_STATEMENT => Visited::One(self.expression_field(n, F::Expression, true)),
+            k::PARENTHESIZED_EXPRESSION | k::PARTIALLY_EMITTED_EXPRESSION => Visited::One(self.expression_field(n, F::Expression, discarded)),
+            k::FOR_STATEMENT => {
+                let mut new = n;
+                for field in [F::Initializer, F::Incrementor] {
+                    let child = self.child(n, field);
+                    if child != 0 && self.kind(child) != k::VARIABLE_DECLARATION_LIST {
+                        new = self.expression_field(new, field, true);
+                    }
+                }
+                Visited::One(visit_each_child(self, new))
             }
             _ if u::is_function_like_kind(kind) && self.child(n, F::Body) != 0 => Visited::One(self.function_scope(n)),
             _ => Visited::One(visit_each_child(self, n)),
         }
     }
 
+    /// A function of the file itself. TypeScript visits an exported one without opening a scope
+    /// for it, so that its temporaries are declared by the file.
+    fn function_declaration(&mut self, n: NodeId) -> NodeId {
+        if !self.has_modifier(n, k::EXPORT_KEYWORD) {
+            return self.one(n);
+        }
+        let new = visit_each_child(self, n);
+        self.without_export(new, n)
+    }
+
+    /// The node with one of its expressions visited, its value read or not.
+    fn expression_field(&mut self, n: NodeId, field: F, discarded: bool) -> NodeId {
+        let expression = self.child(n, field);
+        let new = match self.expression_like(expression, discarded) {
+            Visited::One(e) => e,
+            _ => expression,
+        };
+        self.f.update(n, &[(field, new)])
+    }
+
     /// A function, whose temporaries are its own.
     fn function_scope(&mut self, n: NodeId) -> NodeId {
+        // A computed name is read where the member stands.
+        let name = self.child(n, F::Name);
+        let computed = name != 0 && self.kind(name) == k::COMPUTED_PROPERTY_NAME;
+        let n = if computed {
+            let name = self.one(name);
+            self.f.update(n, &[(F::Name, name)])
+        } else {
+            n
+        };
         let outer = std::mem::take(&mut self.hoisted);
-        let mut new = visit_each_child(self, n);
+        let mut new = if computed { visit_each_child_except(self, n, F::Name) } else { visit_each_child(self, n) };
         let hoisted = std::mem::replace(&mut self.hoisted, outer);
         if !hoisted.is_empty() {
             let mut body = self.child(new, F::Body);
@@ -1602,6 +1812,13 @@ impl CommonJs<'_> {
             self.unsupported = true;
         }
         match self.options.module {
+            SYSTEM => {
+                let name = self.context.clone();
+                let context = self.f.identifier(&name);
+                let import = self.identifier("import");
+                let callee = self.access(context, import);
+                return self.call(callee, if argument == 0 { Vec::new() } else { vec![argument] });
+            }
             AMD => return self.asynchronous_require(argument),
             UMD => {
                 // Both forms read the argument.

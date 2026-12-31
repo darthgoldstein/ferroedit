@@ -67,6 +67,8 @@ impl Visitor for Decorators<'_> {
                         self.f.tree.node_mut(new).pos = end;
                         self.f.info(new).comment_range = Some(range);
                     }
+                    let name = self.child(new, F::Name);
+                    self.f.add_emit_flags(name, ef::NO_TRAILING_SOURCE_MAP);
                 }
                 Visited::One(new)
             }

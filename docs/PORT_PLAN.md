@@ -1583,7 +1583,7 @@ divergences.
     a config file, which the worker has none of. Hover also matches
     at every name of the 15 real packages given as extra cases
     (`MORE_CASES`, 2026-12-30). Emit: `getEmitOutput` writes JavaScript for
-    ECMAScript, CommonJS, AMD, UMD and Node-format modules (and
+    ECMAScript, CommonJS, AMD, UMD, System and Node-format modules (and
     `preserve`) of targets ES2015 to ESNext, with
     types removed; `enum`, `namespace`, parameter properties, JSX and
     `experimentalDecorators` (with `emitDecoratorMetadata`)
@@ -1594,9 +1594,9 @@ divergences.
     helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (1,438 of 1,438 cases). Not ported, and answered with nothing
-    written: ES5 and ES3 (`--feature=emit-older` compares them), the
-    System module format; for older targets `using` and
+    output (1,675 of 1,675 cases). Not ported, and answered with nothing
+    written: ES5 and ES3 (`--feature=emit-older` compares them);
+    for older targets `using` and
     standard decorators; declaration files, `outFile` and
     `rewriteRelativeImportExtensions`. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic

@@ -1,11 +1,15 @@
 //! `transformECMAScriptModule`
 
-use ferroedit_ts_syntax::ast::{Tree, FORCED_MODULE};
+use ferroedit_ts_syntax::ast::{bits, flags, Tree, FORCED_MODULE};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
 use super::Options;
 use crate::factory::Factory;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
 
 /// `isExternalModuleIndicator` for a statement.
 fn indicates_module(f: &Factory, n: u32) -> bool {
@@ -50,6 +54,121 @@ fn namespace_export(f: &mut Factory, n: u32) -> Vec<u32> {
     vec![import, export]
 }
 
+/// `_createRequire`, or `_createRequire_1` where the file has that name (`Optimistic`).
+fn optimistic_identifier(f: &mut Factory, base: &str) -> u32 {
+    let mut name: Vec<u16> = base.encode_utf16().collect();
+    for i in 1.. {
+        // The source's names that start with two underscores are kept with one more.
+        let escaped: Vec<u16> = wide("_").into_iter().chain(name.iter().copied()).collect();
+        if f.tree.atoms.find(&name).is_none() && !(name.starts_with(&wide("__")) && f.tree.atoms.find(&escaped).is_some()) {
+            break;
+        }
+        name = format!("{base}_{i}").encode_utf16().collect();
+    }
+    f.identifier(&name)
+}
+
+fn constant(f: &mut Factory, name: u32, value: u32, target: u32) -> u32 {
+    let declaration = f.make(k::VARIABLE_DECLARATION, &[(F::Name, name), (F::Initializer, value)]);
+    let declarations = f.list(vec![declaration]);
+    let list = f.make(k::VARIABLE_DECLARATION_LIST, &[(F::Declarations, declarations)]);
+    if target >= 2 {
+        f.tree.node_mut(list).flags |= flags::CONST;
+    }
+    f.make(k::VARIABLE_STATEMENT, &[(F::DeclarationList, list)])
+}
+
+/// `export =` and `import =` of a module mean nothing to ECMAScript modules, but for the Node
+/// formats, where `import =` calls a `require` of its own, and `preserve`, which keeps both as
+/// CommonJS writes them.
+fn require_statements(f: &mut Factory, statements: Vec<u32>, options: &Options) -> Vec<u32> {
+    let mut result = Vec::new();
+    // The names `createRequire` is imported as and its result is kept as.
+    let mut helper: Option<(Vec<u16>, Vec<u32>)> = None;
+    for s in statements {
+        let kind = f.tree.kind(s);
+        if kind == k::EXPORT_ASSIGNMENT && f.tree.node(s).bits & bits::EXPORT_EQUALS != 0 {
+            if options.module_option == 200 {
+                let module = f.identifier(&wide("module"));
+                let exports = f.identifier(&wide("exports"));
+                let target = f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, module), (F::Name, exports)]);
+                let operator = f.token(k::EQUALS_TOKEN);
+                let value = f.tree.child(s, F::Expression);
+                let assignment = f.make(k::BINARY_EXPRESSION, &[(F::Left, target), (F::OperatorToken, operator), (F::Right, value)]);
+                result.push(f.make(k::EXPRESSION_STATEMENT, &[(F::Expression, assignment)]));
+            }
+            continue;
+        }
+        let external = kind == k::IMPORT_EQUALS_DECLARATION && f.tree.kind(f.tree.child(s, F::ModuleReference)) == k::EXTERNAL_MODULE_REFERENCE;
+        if !external {
+            result.push(s);
+            continue;
+        }
+        if options.module_option < 100 {
+            continue;
+        }
+        let reference = f.tree.child(s, F::ModuleReference);
+        let specifier = f.tree.child(reference, F::Expression);
+        let require = if options.module_option == 200 {
+            f.identifier(&wide("require"))
+        } else {
+            if helper.is_none() {
+                let create = optimistic_identifier(f, "_createRequire");
+                let create_name = f.tree.text(create).to_vec();
+                let imported = f.identifier(&wide("createRequire"));
+                let binding = f.make(k::IMPORT_SPECIFIER, &[(F::PropertyName, imported), (F::Name, create)]);
+                let elements = f.list(vec![binding]);
+                let named = f.make(k::NAMED_IMPORTS, &[(F::Elements, elements)]);
+                let clause = f.make(k::IMPORT_CLAUSE, &[(F::NamedBindings, named)]);
+                let module = f.string(&wide("module"));
+                let import = f.make(k::IMPORT_DECLARATION, &[(F::ImportClause, clause), (F::ModuleSpecifier, module)]);
+                let name = optimistic_identifier(f, "__require");
+                let require_name = f.tree.text(name).to_vec();
+                let meta_name = f.identifier(&wide("meta"));
+                let meta = f.make(k::META_PROPERTY, &[(F::Name, meta_name)]);
+                f.tree.node_mut(meta).aux = u32::from(k::IMPORT_KEYWORD);
+                let url = f.identifier(&wide("url"));
+                let url = f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, meta), (F::Name, url)]);
+                let callee = f.identifier(&create_name);
+                let arguments = f.list(vec![url]);
+                let call = f.make(k::CALL_EXPRESSION, &[(F::Expression, callee), (F::Arguments, arguments)]);
+                let statement = constant(f, name, call, options.target);
+                helper = Some((require_name, vec![import, statement]));
+            }
+            let name = helper.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
+            f.identifier(&name)
+        };
+        // The name and the specifier are copies, which the source map leaves out.
+        let specifier = f.clone_node(specifier);
+        let arguments = f.list(vec![specifier]);
+        let call = f.make(k::CALL_EXPRESSION, &[(F::Expression, require), (F::Arguments, arguments)]);
+        let name = f.tree.child(s, F::Name);
+        let text = f.tree.text(name).to_vec();
+        let local = f.identifier(&text);
+        let statement = constant(f, local, call, options.target);
+        f.range_of(statement, s);
+        f.set_original(statement, s);
+        result.push(statement);
+        if f.tree.elements(s, F::Modifiers).iter().any(|&m| f.tree.kind(m) == k::EXPORT_KEYWORD) {
+            let exported = f.identifier(&text);
+            let specifier = f.make(k::EXPORT_SPECIFIER, &[(F::Name, exported)]);
+            let elements = f.list(vec![specifier]);
+            let named = f.make(k::NAMED_EXPORTS, &[(F::Elements, elements)]);
+            result.push(f.make(k::EXPORT_DECLARATION, &[(F::ExportClause, named)]));
+        }
+    }
+    if let Some((_, helpers)) = helper {
+        let prologue = result
+            .iter()
+            .take_while(|&&s| {
+                f.custom_prologue.contains(&s) || f.tree.kind(s) == k::EXPRESSION_STATEMENT && f.tree.kind(f.tree.child(s, F::Expression)) == k::STRING_LITERAL
+            })
+            .count();
+        result.splice(prologue..prologue, helpers);
+    }
+    result
+}
+
 pub fn transform(f: &mut Factory, parsed: &Tree, options: &Options) {
     let indicator = parsed.external_module_indicator;
     let external = indicator != 0 || indicator == FORCED_MODULE;
@@ -60,15 +179,10 @@ pub fn transform(f: &mut Factory, parsed: &Tree, options: &Options) {
     let mut statements = f.tree.elements(root, F::Statements).to_vec();
     let before = statements.clone();
     // `export * as ns from "m"` is written as an import and an export before ES2020.
-    if !options.module_set || options.module <= 5 {
+    if !options.module_set || options.module_option <= 5 {
         statements = statements.into_iter().flat_map(|s| namespace_export(f, s)).collect();
     }
-    // `export =` and `import =` of a module mean nothing to ECMAScript modules.
-    statements.retain(|&s| {
-        let export_equals = f.tree.kind(s) == k::EXPORT_ASSIGNMENT && f.tree.node(s).bits & ferroedit_ts_syntax::ast::bits::EXPORT_EQUALS != 0;
-        let import_equals = f.tree.kind(s) == k::IMPORT_EQUALS_DECLARATION && options.module < 100;
-        !(export_equals || import_equals) || options.module == 200
-    });
+    statements = require_statements(f, statements, options);
     if external && !statements.iter().any(|&s| indicates_module(f, s)) && options.module != 200 {
         // `export {};`
         let elements = f.list(Vec::new());

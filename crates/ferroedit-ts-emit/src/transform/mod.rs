@@ -52,6 +52,9 @@ pub struct Options {
     pub module: u32,
     /// Whether `module` was set, rather than computed from the target.
     pub module_set: bool,
+    /// The `module` option as it stands for the program. `module` is the format of this file,
+    /// which differs from it for the Node formats and for `.mts` and `.cts` files.
+    pub module_option: u32,
     pub jsx: u32,
     /// The module of the automatic runtime, where the file is made with it.
     pub jsx_import: Option<Vec<u16>>,

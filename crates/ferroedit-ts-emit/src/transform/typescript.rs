@@ -992,7 +992,7 @@ impl TypeScript<'_> {
 
     /// `"use strict"` at the top, where `alwaysStrict` asks for it.
     fn use_strict(&mut self, root: NodeId) {
-        let module = self.f.tree.external_module_indicator != 0 && self.options.module >= 5;
+        let module = self.f.tree.external_module_indicator != 0 && self.options.module_option >= 5;
         if !self.options.always_strict || module || self.f.tree.script_kind == 6 {
             return;
         }

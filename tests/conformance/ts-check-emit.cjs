@@ -83,6 +83,23 @@ module.exports = () => {
   for (const [name, module] of [['commonjs', 1], ['amd', 2], ['umd', 3]]) {
     cases.push({ name: `quotes-${name}`, files: [['file:///main.ts', "import { x } from './m';\nimport \"./side\";\nexport * from './m';\nexport const y = x;\nexport const z = () => import('./m');\n"], dependency, ['file:///side.ts', 'export {};\n']], options: { module, sourceMap: true } });
   }
+  // The Node formats write a file by its extension; `preserve` keeps `require` as written.
+  const formats = {
+    'imports': 'import a from "./m";\nimport * as ns from "./m";\nimport { x } from "./m";\nexport const y = [a, ns, x, import("./m")];\n',
+    'import-equals': '"use strict";\nimport r = require("./m");\nexport import s = require("./m");\nimport t = require("./m");\nexport const y = [r, s];\n',
+    'export-equals': 'import r = require("./m");\nexport = r;\n',
+    'comments': '// one\nimport r = require("./m"); // two\n\n/** three */\nexport import s = require(\'./m\'); /* four */\nexport const y = [r, s];\n// five\nexport = r; // six\n',
+    'reexports': 'export * from "./m";\nexport * as ns from "./m";\nexport { x, default as d } from "./m";\n',
+    'taken-names': 'declare const _createRequire: any, __require: any;\nimport r = require("./m");\nexport const y = [r, _createRequire, __require];\n',
+    'script': 'const a = import("./m");\nimport.meta;\n',
+  };
+  for (const [name, source] of Object.entries(formats)) {
+    for (const [kind, module] of [['node16', 100], ['nodenext', 199], ['preserve', 200], ['commonjs', 1], ['esnext', 99]]) {
+      for (const ext of ['ts', 'mts', 'cts']) {
+        cases.push({ ...one(`format-${name}-${kind}-${ext}`, source, { module }, ext), ...{ files: [[`file:///main.${ext}`, source], dependency] } });
+      }
+    }
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

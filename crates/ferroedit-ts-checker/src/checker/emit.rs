@@ -538,12 +538,25 @@ pub struct EmitOutput {
 fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
-        && (matches!(module, 1..=3 | 5..=7 | 99 | 200))
+        && (matches!(module, 1..=3 | 5..=7 | 99..=102 | 199 | 200))
         && !(options.experimental_decorators && options.emit_decorator_metadata)
         && !(options.text("sourceMap").is_some() && options.text("inlineSourceMap").is_some())
-        && !["declaration", "mapRoot", "outDir", "outFile", "out", "importHelpers", "composite"]
+        && !["declaration", "mapRoot", "outDir", "outFile", "out", "importHelpers", "composite", "rewriteRelativeImportExtensions"]
             .iter()
             .any(|name| options.text(name).is_some())
+}
+
+/// The module format a file is written in (`getEmitModuleFormatOfFile`). The worker has no
+/// `package.json`, so under the Node formats only `.mts` files are ECMAScript modules.
+fn module_format(module: u32, name: &str) -> u32 {
+    let lower = name.to_ascii_lowercase();
+    match module {
+        2..=4 | 200 => module,
+        _ if lower.ends_with(".mts") || lower.ends_with(".mjs") => 99,
+        _ if lower.ends_with(".cts") || lower.ends_with(".cjs") => 1,
+        100..=199 => 1,
+        _ => module,
+    }
 }
 
 impl Checker<'_> {
@@ -617,7 +630,8 @@ impl Checker<'_> {
         let target = options.emit_script_target();
         let transform_options = Options {
             target,
-            module: options.emit_module_kind(),
+            module: module_format(options.emit_module_kind(), &source.file_name),
+            module_option: options.emit_module_kind(),
             module_set: options.module.is_some(),
             always_strict: options.always_strict(),
             preserve_const_enums: options.preserve_const_enums(),

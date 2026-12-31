@@ -1384,7 +1384,8 @@ impl CommonJs<'_> {
             k::CALL_EXPRESSION | k::TAGGED_TEMPLATE_EXPRESSION => {
                 let field = if kind == k::CALL_EXPRESSION { F::Expression } else { F::Tag };
                 let callee = self.child(n, field);
-                if self.kind(callee) == k::IMPORT_KEYWORD {
+                // The Node formats and `preserve` leave `import()` as it is.
+                if self.kind(callee) == k::IMPORT_KEYWORD && !matches!(self.options.module_option, 100..=199 | 200) {
                     return Visited::One(self.import_call(n));
                 }
                 if self.kind(callee) == k::IDENTIFIER {

@@ -1589,17 +1589,18 @@ divergences.
     `experimentalDecorators` (with `emitDecoratorMetadata`)
     transformed; and class fields, optional
     chains, `??`, logical assignment, `**`, object spread, `catch`
-    without a binding and `async` functions lowered for older targets
+    without a binding and `async` functions lowered for older targets;
+    helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (992 of 992 cases). Not ported, and answered with nothing
+    output (1,099 of 1,099 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them), the
     System module format; for older targets `using`,
     standard decorators, private names, `accessor`, static blocks,
     object rest, async generators, `async` functions that use
     `arguments` or `super`, and some static initializers;
     object rest in a destructured export;
-    `importHelpers`, declaration files, `outFile` and
+ declaration files, `outFile` and
     `rewriteRelativeImportExtensions`. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The

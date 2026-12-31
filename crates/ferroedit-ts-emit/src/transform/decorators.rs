@@ -211,7 +211,7 @@ impl Decorators<'_> {
                     Visited::One(e) => e,
                     _ => expression,
                 };
-                let callee = self.f.identifier(&units("__param"));
+                let callee = self.f.helper_name("__param");
                 let position = self.f.number(&index.to_string());
                 let arguments = self.f.list(vec![position, value]);
                 let call = self.f.make(k::CALL_EXPRESSION, &[(F::Expression, callee), (F::Arguments, arguments)]);
@@ -233,7 +233,7 @@ impl Decorators<'_> {
         let mut arguments = vec![array, target];
         arguments.extend_from_slice(rest);
         let arguments = self.f.list(arguments);
-        let callee = self.f.identifier(&units("__decorate"));
+        let callee = self.f.helper_name("__decorate");
         self.f.make(k::CALL_EXPRESSION, &[(F::Expression, callee), (F::Arguments, arguments)])
     }
 

@@ -219,16 +219,73 @@ impl CommonJs<'_> {
         self.call(callee, arguments)
     }
 
+    fn call_helper(&mut self, name: &str, arguments: Vec<NodeId>) -> NodeId {
+        let callee = self.f.helper_name(name);
+        self.call(callee, arguments)
+    }
+
+    /// `import tslib_1 = require("tslib")`, where the file takes its helpers from there
+    /// (`getOrCreateExternalHelpersModuleNameIfNeeded`), and the name it binds.
+    fn helper_import(&mut self, statements: &[NodeId]) -> Option<(NodeId, Vec<u16>)> {
+        if !self.options.import_helpers {
+            return None;
+        }
+        let needed = !self.f.helpers.is_empty() || statements.iter().any(|&s| self.exports_star(s) || self.options.es_module_interop && self.imports_with_helper(s));
+        if !needed {
+            return None;
+        }
+        let name = self.unique("tslib");
+        let local = self.f.identifier(&name);
+        let module = self.f.string(&units("tslib"));
+        let reference = self.f.make(k::EXTERNAL_MODULE_REFERENCE, &[(F::Expression, module)]);
+        let import = self.f.make(k::IMPORT_EQUALS_DECLARATION, &[(F::Name, local), (F::ModuleReference, reference)]);
+        self.f.external_helpers = true;
+        Some((import, name))
+    }
+
+    /// `export * from "m"`
+    fn exports_star(&self, statement: NodeId) -> bool {
+        self.kind(statement) == k::EXPORT_DECLARATION && self.child(statement, F::ModuleSpecifier) != 0 && self.child(statement, F::ExportClause) == 0
+    }
+
+    /// Whether an import or re-export asks for `__importStar` or `__importDefault`.
+    fn imports_with_helper(&self, statement: NodeId) -> bool {
+        let is_default = |specifier: NodeId| {
+            let property = self.child(specifier, F::PropertyName);
+            let name = if property != 0 { property } else { self.child(specifier, F::Name) };
+            self.f.tree.text(name) == units("default").as_slice()
+        };
+        match self.kind(statement) {
+            k::IMPORT_DECLARATION => {
+                let clause = self.child(statement, F::ImportClause);
+                if clause == 0 {
+                    return false;
+                }
+                let bindings = self.child(clause, F::NamedBindings);
+                self.child(clause, F::Name) != 0
+                    || bindings != 0 && (self.kind(bindings) == k::NAMESPACE_IMPORT || self.elements(bindings, F::Elements).into_iter().any(is_default))
+            }
+            k::EXPORT_DECLARATION => {
+                let clause = self.child(statement, F::ExportClause);
+                if self.child(statement, F::ModuleSpecifier) == 0 || clause == 0 {
+                    return false;
+                }
+                self.kind(clause) == k::NAMESPACE_EXPORT || self.elements(clause, F::Elements).into_iter().any(is_default)
+            }
+            _ => false,
+        }
+    }
+
     fn import_star(&mut self, value: NodeId) -> NodeId {
         self.f.helper(h::CREATE_BINDING_PRIORITY, h::CREATE_BINDING);
         self.f.helper(h::SET_MODULE_DEFAULT_PRIORITY, h::SET_MODULE_DEFAULT);
         self.f.helper(h::IMPORT_STAR_PRIORITY, h::IMPORT_STAR);
-        self.helper_call("__importStar", vec![value])
+        self.call_helper("__importStar", vec![value])
     }
 
     fn import_default(&mut self, value: NodeId) -> NodeId {
         self.f.helper(h::IMPORT_DEFAULT_PRIORITY, h::IMPORT_DEFAULT);
-        self.helper_call("__importDefault", vec![value])
+        self.call_helper("__importDefault", vec![value])
     }
 
     /// A name made from a module's, such as `m_1` for `"./m"`.
@@ -433,6 +490,7 @@ impl CommonJs<'_> {
         let root = self.f.tree.root;
         let statements = self.elements(root, F::Statements);
         let mut info = self.collect(&statements);
+        let helpers = if external || self.options.common_js { self.helper_import(&statements) } else { None };
 
         let mut out = Vec::new();
         let prologue = statements
@@ -475,6 +533,9 @@ impl CommonJs<'_> {
             self.exports_of_hoisted(function, &mut out);
         }
         let body_start = out.len();
+        if let Some((import, _)) = &helpers {
+            self.top_level(*import, &mut out);
+        }
         for &statement in &statements[prologue + hoisted..] {
             self.top_level(statement, &mut out);
         }
@@ -506,6 +567,16 @@ impl CommonJs<'_> {
                 .collect();
             let statement = self.declarations(declarations, false);
             out.insert(prologue_end, statement);
+        }
+        // The helpers that were called are members of what was imported.
+        if let Some((_, name)) = helpers {
+            for reference in std::mem::take(&mut self.f.helper_references) {
+                let module = self.f.identifier(&name);
+                let member = self.f.tree.text(reference).to_vec();
+                let member = self.f.identifier(&member);
+                let access = self.f.make(k::PROPERTY_ACCESS_EXPRESSION, &[(F::Expression, module), (F::Name, member)]);
+                self.substitutions.insert(reference, access);
+            }
         }
         if wrapped {
             out = self.wrap(out);
@@ -1266,7 +1337,7 @@ impl CommonJs<'_> {
                 self.require(n)
             };
             let exports = self.identifier("exports");
-            let call = self.helper_call("__exportStar", vec![require, exports]);
+            let call = self.call_helper("__exportStar", vec![require, exports]);
             let statement = self.statement(call);
             self.f.range_of(statement, n);
             self.f.set_original(statement, n);
@@ -1565,7 +1636,7 @@ impl CommonJs<'_> {
         self.f.helper(h::IMPORT_STAR_PRIORITY, h::IMPORT_STAR);
         let name = self.identifier("then");
         let then = self.access(promise, name);
-        let star = self.identifier("__importStar");
+        let star = self.f.helper_name("__importStar");
         self.call(then, vec![star])
     }
 

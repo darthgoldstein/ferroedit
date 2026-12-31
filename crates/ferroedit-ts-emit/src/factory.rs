@@ -23,6 +23,10 @@ pub struct Factory {
     pub parsed: NodeId,
     /// The helpers asked for, with the priority each is written by.
     pub helpers: Vec<(u8, &'static str)>,
+    /// The identifiers made by [`Factory::helper_name`].
+    pub helper_references: Vec<NodeId>,
+    /// Whether the file imports its helpers, which it then does not define.
+    pub external_helpers: bool,
     /// Names made by the transforms that refer to something declared, and where they are made.
     pub reference_locations: HashMap<NodeId, NodeId>,
     /// The identifiers that stand for an import the JSX transform added, with its specifier.
@@ -106,13 +110,30 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
         if !self.helpers.iter().any(|h| h.1 == text) {
             self.helpers.push((priority, text));
         }
+    }
+
+    /// An identifier that names a helper where it is called (`EmitFlags.HelperName`): with
+    /// `importHelpers` it is reached through `tslib`.
+    pub fn helper_name(&mut self, name: &str) -> NodeId {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let node = self.identifier(&name);
+        self.helper_references.push(node);
+        node
+    }
+
+    /// The names the helpers asked for so far are imported by.
+    pub fn helper_import_names(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self.helpers.iter().filter_map(|h| h.1.strip_prefix("var ")?.split_whitespace().next()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// A temporary whose name is given by [`Factory::name_temporaries`].

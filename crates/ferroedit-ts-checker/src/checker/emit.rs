@@ -832,7 +832,7 @@ fn ported(options: &CompilerOptions) -> bool {
     let module = options.emit_module_kind();
     options.emit_script_target() >= TARGET_ES2015
         && (matches!(module, 1..=3 | 5..=7 | 99..=102 | 199 | 200))
-        && !["declaration", "outFile", "out", "importHelpers", "composite", "rewriteRelativeImportExtensions"]
+        && !["declaration", "outFile", "out", "composite", "rewriteRelativeImportExtensions"]
             .iter()
             .any(|name| options.text(name).is_some())
 }
@@ -938,6 +938,7 @@ impl Checker<'_> {
             emit_decorator_metadata: options.emit_decorator_metadata,
             strict_null_checks: self.strict_null_checks(),
             es_module_interop: options.es_module_interop(),
+            import_helpers: options.import_helpers,
             use_define_for_class_fields: options.use_define_for_class_fields(),
         };
         let root = Node { file: file as u32, id: source.tree.root };

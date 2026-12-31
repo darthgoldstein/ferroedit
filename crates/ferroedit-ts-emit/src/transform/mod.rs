@@ -70,6 +70,7 @@ pub struct Options {
     pub emit_decorator_metadata: bool,
     pub strict_null_checks: bool,
     pub es_module_interop: bool,
+    pub import_helpers: bool,
     pub use_define_for_class_fields: bool,
     pub always_strict: bool,
     pub preserve_const_enums: bool,
@@ -96,10 +97,10 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     decorators::transform(&mut factory, &mut substitutions, resolver, options);
     jsx::transform(&mut factory, text, resolver, options);
     let lowered = downlevel::transform(&mut factory, options);
-    esm::transform(&mut factory, tree, options);
+    esm::transform(&mut factory, &mut substitutions, tree, options);
     let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered;
     factory.name_temporaries();
     factory.helpers.sort_by_key(|h| h.0);
-    let helpers = factory.helpers.iter().map(|h| h.1).collect();
+    let helpers = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.1).collect() };
     Transformed { tree: factory.tree, nodes: factory.nodes, substitutions, helpers, unsupported: !complete }
 }

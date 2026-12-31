@@ -184,6 +184,33 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push(one(`decorated-export-${name}${suffix}`, `declare function d(...x: any[]): any;\n${source}`, { experimentalDecorators: true, sourceMap: true, ...options }));
     }
   }
+  // importHelpers: the helpers come from `tslib`, imported as the module format imports.
+  for (const [name, source] of [
+    ['decorators', 'declare function d(...x: any[]): any;\n@d export class A { @d m(@d p: string) {} }\n'],
+    ['star', 'import * as ns from "./m";\nimport def, { a } from "./m";\nexport * from "./m";\nexport * as all from "./m";\nexport { default as other } from "./m";\nns; def; a;\n'],
+    ['plain', 'import * as ns from "./m";\nns;\n'],
+    ['dynamic', 'export const load = () => import("./m");\n'],
+    ['async', 'export async function f() { await 1; }\n'],
+    ['taken', 'declare function d(...x: any[]): any;\nexport const __decorate = 1, tslib_1 = 2;\n@d export class A {}\n'],
+    ['script', 'declare function d(...x: any[]): any;\n@d class A {}\n'],
+    ['none', 'export const x = 1;\n'],
+    ['prologue', '"use strict";\nimport x = require("./m");\ndeclare function d(...x: any[]): any;\n@d export class A { p = x; }\n'],
+  ]) {
+    for (const [suffix, options] of [['', {}], ['-commonjs', { module: 1 }], ['-amd', { module: 2 }], ['-umd', { module: 3 }], ['-interop', { module: 1, esModuleInterop: true }], ['-es2016', { target: 3, module: 1, esModuleInterop: true }], ['-es2016-esm', { target: 3 }], ['-isolated', { isolatedModules: true }]]) {
+      cases.push(one(`import-helpers-${name}${suffix}`, source, { importHelpers: true, experimentalDecorators: true, ...options }));
+    }
+  }
+  // Fields of a class expression before ES2022.
+  for (const [name, source] of [
+    ['instance', 'export const A = class { p = 1; q; "r" = this.p; };\n'],
+    ['constructor', 'export const A = class B extends Object { p = 1; constructor(public x = 2) { super(); this.p++; } };\n'],
+    ['derived', 'class Base {}\nexport const A = class extends Base { p = 1; };\n'],
+    ['defined', 'export class A { p = 1; q; static s = 2; }\n'],
+  ]) {
+    for (const [suffix, options] of [['-es2016', { target: 3 }], ['-es2021', { target: 8, sourceMap: true }]]) {
+      cases.push(one(`class-fields-${name}${suffix}`, source, options));
+    }
+  }
   cases.push(one('amd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\n/// <amd-dependency path="b"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 2 }));
   cases.push(one('umd-pragmas', '/// <amd-module name="Named"/>\n/// <amd-dependency path="a" name="a"/>\nimport { x } from "./m";\nexport const y = x;\n', { module: 3 }));
   const more = {

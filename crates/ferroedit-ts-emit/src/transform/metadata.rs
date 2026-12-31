@@ -73,7 +73,7 @@ impl Decorators<'_> {
 
     fn metadata_call(&mut self, key: &str, value: NodeId) -> NodeId {
         self.f.helper(3, METADATA);
-        let callee = self.name_of("__metadata");
+        let callee = self.f.helper_name("__metadata");
         let key = self.f.string(&units(key));
         let arguments = self.f.list(vec![key, value]);
         self.f.make(k::CALL_EXPRESSION, &[(F::Expression, callee), (F::Arguments, arguments)])

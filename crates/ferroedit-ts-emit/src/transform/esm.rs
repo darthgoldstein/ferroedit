@@ -1,11 +1,12 @@
 //! `transformECMAScriptModule`
 
-use ferroedit_ts_syntax::ast::{bits, flags, Tree, FORCED_MODULE};
+use ferroedit_ts_syntax::ast::{bits, flags, NodeId, Tree, FORCED_MODULE};
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 
 use super::Options;
 use crate::factory::Factory;
+use crate::node::Substitutions;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
@@ -169,7 +170,58 @@ fn require_statements(f: &mut Factory, statements: Vec<u32>, options: &Options) 
     result
 }
 
-pub fn transform(f: &mut Factory, parsed: &Tree, options: &Options) {
+/// Whether no name in the file is `name` (`isFileLevelUniqueName`).
+fn unused(parsed: &Tree, name: &str) -> bool {
+    let name = wide(name);
+    let escaped: Vec<u16> = wide("_").into_iter().chain(name.iter().copied()).collect();
+    parsed.atoms.find(&name).is_none() && !(name.starts_with(&wide("__")) && parsed.atoms.find(&escaped).is_some())
+}
+
+/// The name a helper is reached by: its own, or `__name_1` where the file has that.
+fn helper_local(parsed: &Tree, name: &str) -> String {
+    if unused(parsed, name) {
+        return name.to_string();
+    }
+    (1..).map(|i| format!("{name}_{i}")).find(|n| unused(parsed, n)).unwrap_or_default()
+}
+
+/// `importHelpers`: the calls read the names `import { __a } from "tslib"` binds, which is
+/// returned where the file is a module that calls any.
+fn import_helpers(f: &mut Factory, substitutions: &mut Substitutions, parsed: &Tree, external: bool) -> Option<NodeId> {
+    for reference in std::mem::take(&mut f.helper_references) {
+        let name = String::from_utf16_lossy(f.tree.text(reference));
+        let local = helper_local(parsed, &name);
+        if local != name {
+            let local = f.identifier(&wide(&local));
+            substitutions.insert(reference, local);
+        }
+    }
+    let names = f.helper_import_names();
+    if !external || names.is_empty() {
+        return None;
+    }
+    let specifiers = names
+        .into_iter()
+        .map(|name| {
+            let local = helper_local(parsed, name);
+            let local_name = f.identifier(&wide(&local));
+            if local == name {
+                f.make(k::IMPORT_SPECIFIER, &[(F::Name, local_name)])
+            } else {
+                let imported = f.identifier(&wide(name));
+                f.make(k::IMPORT_SPECIFIER, &[(F::PropertyName, imported), (F::Name, local_name)])
+            }
+        })
+        .collect();
+    let elements = f.list(specifiers);
+    let named = f.make(k::NAMED_IMPORTS, &[(F::Elements, elements)]);
+    let clause = f.make(k::IMPORT_CLAUSE, &[(F::NamedBindings, named)]);
+    let module = f.string(&wide("tslib"));
+    f.external_helpers = true;
+    Some(f.make(k::IMPORT_DECLARATION, &[(F::ImportClause, clause), (F::ModuleSpecifier, module)]))
+}
+
+pub fn transform(f: &mut Factory, substitutions: &mut Substitutions, parsed: &Tree, options: &Options) {
     let indicator = parsed.external_module_indicator;
     let external = indicator != 0 || indicator == FORCED_MODULE;
     if !external && !options.isolated_modules || options.module < 5 {
@@ -181,6 +233,17 @@ pub fn transform(f: &mut Factory, parsed: &Tree, options: &Options) {
     // `export * as ns from "m"` is written as an import and an export before ES2020.
     if !options.module_set || options.module_option <= 5 {
         statements = statements.into_iter().flat_map(|s| namespace_export(f, s)).collect();
+    }
+    if options.import_helpers {
+        if let Some(import) = import_helpers(f, substitutions, parsed, external) {
+            let prologue = statements
+                .iter()
+                .take_while(|&&s| {
+                    f.custom_prologue.contains(&s) || f.tree.kind(s) == k::EXPRESSION_STATEMENT && f.tree.kind(f.tree.child(s, F::Expression)) == k::STRING_LITERAL
+                })
+                .count();
+            statements.insert(prologue, import);
+        }
     }
     statements = require_statements(f, statements, options);
     if external && !statements.iter().any(|&s| indicates_module(f, s)) && options.module != 200 {

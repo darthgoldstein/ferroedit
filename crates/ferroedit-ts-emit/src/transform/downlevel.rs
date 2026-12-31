@@ -147,21 +147,15 @@ impl Visitor for Down<'_> {
             Pass::ClassFields => match kind {
                 k::CLASS_DECLARATION => self.class(n),
                 k::CLASS_EXPRESSION => {
-                    let mut class = n;
-                    if self.has_fields(n) {
-                        // Without `useDefineForClassFields`, a field that is only declared is
-                        // written as nothing.
-                        let members = self.f.tree.elements(n, F::Members).to_vec();
-                        let kept: Vec<NodeId> = members.iter().copied().filter(|&m| !self.is_field(m) || !self.only_declares(m)).collect();
-                        if kept.iter().any(|&m| self.is_field(m)) {
-                            self.unsupported = true;
-                        } else {
-                            let list = self.f.tree.list(n, F::Members).map_or((-1, -1), |l| (l.pos, l.end));
-                            let slot = self.f.list_at(kept, list.0, list.1);
-                            class = self.f.update(n, &[(F::Members, slot)]);
-                        }
+                    // A static field is written after the class, which an expression has no
+                    // place for without a name of its own.
+                    if self.f.tree.elements(n, F::Members).iter().any(|&m| {
+                        self.options.target < 9 && self.is_field(m) && !self.only_declares(m) && self.has_modifier(m, k::STATIC_KEYWORD)
+                    }) {
+                        self.unsupported = true;
+                        return Visited::One(n);
                     }
-                    Visited::One(visit_each_child(self, class))
+                    self.class(n)
                 }
                 _ => Visited::One(visit_each_child(self, n)),
             },
@@ -340,7 +334,7 @@ impl Down<'_> {
             Some(_) => self.identifier("arguments"),
         };
         let third = self.void_zero();
-        let callee = self.identifier("__awaiter");
+        let callee = self.f.helper_name("__awaiter");
         let call = self.call(callee, vec![first, second, third, generator]);
         let modifiers: Vec<NodeId> = self.elements(n, F::Modifiers).into_iter().filter(|&m| self.kind(m) != k::ASYNC_KEYWORD).collect();
         let modifiers = if modifiers.is_empty() { 0 } else { self.f.list(modifiers) };

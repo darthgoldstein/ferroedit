@@ -168,6 +168,8 @@ impl<'p> Checker<'p> {
             return;
         }
         let name = self.node_text(name);
+        let symbols = std::mem::take(&mut self.pending_imports);
+        self.write_imports(fixes, &mut tracker, &symbols);
         self.fix_if_changed(fixes, tracker, "inferFromUsage", description(message, &[&name]), out);
     }
 
@@ -305,8 +307,7 @@ impl<'p> Checker<'p> {
 
     /// A type as it is written in a JSDoc comment.
     fn jsdoc_type(&mut self, declaration: Node, t: TypeId) -> Option<Vec<u16>> {
-        let text = self.type_to_node_string_in(t, declaration);
-        (!text.windows(7).any(|w| w == units("import(").as_slice())).then_some(text)
+        Some(self.type_to_node_string_in(t, declaration))
     }
 
     /// `addJSDocTags`, which for an undocumented node writes a new comment above it.
@@ -351,11 +352,9 @@ impl<'p> Checker<'p> {
 
     /// The text of a type as `getTypeNodeIfAccessible` would have it printed, formatted.
     fn type_annotation(&mut self, fixes: &Fixes, declaration: Node, t: TypeId) -> Option<Vec<u16>> {
-        let text = self.type_to_node_string_in(t, declaration);
-        // A type that could only be written with `import()` is left out.
-        if text.windows(7).any(|w| w == units("import(").as_slice()) {
-            return None;
-        }
+        let mut symbols = Vec::new();
+        let text = self.collecting_imports(&mut symbols, |c| c.type_to_node_string_in(t, declaration));
+        self.pending_imports.extend(symbols);
         Some(self.formatted_type(fixes, &text))
     }
 
@@ -374,8 +373,8 @@ impl<'p> Checker<'p> {
             }
             return;
         }
-        let Some(type_text) = self.type_annotation(fixes, declaration, t) else { return };
         let Some(end) = self.annotation_position(fixes, declaration) else { return };
+        let Some(type_text) = self.type_annotation(fixes, declaration, t) else { return };
         tracker.changes.push((fixes.file, end, end, [units(": "), type_text].concat()));
     }
 

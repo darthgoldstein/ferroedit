@@ -483,6 +483,15 @@ impl<'p> Checker<'p> {
         self.symbol_chain_of(symbol, enclosing, meaning, true, 0).unwrap_or_else(|| vec![symbol])
     }
 
+    /// `symbol_chain` for a type that is written as a node, where the module a symbol is
+    /// declared in heads the chain unless aliases out of sight may stand for it.
+    pub(crate) fn type_symbol_chain(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, modules: bool) -> Vec<SymbolId> {
+        let saved = std::mem::replace(&mut self.yield_modules, modules);
+        let chain = self.symbol_chain(symbol, enclosing, meaning);
+        self.yield_modules = saved;
+        chain
+    }
+
     fn symbol_chain_of(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32, end: bool, depth: u32) -> Option<Vec<SymbolId>> {
         if depth > 32 {
             return Some(vec![symbol]);
@@ -522,7 +531,7 @@ impl<'p> Checker<'p> {
         }
         // An anonymous type as a container is not written.
         if end || self.symbol(symbol).flags & (sf::TYPE_LITERAL | sf::OBJECT_LITERAL) == 0 {
-            if !end && self.has_external_module_declaration(symbol) {
+            if !end && !self.yield_modules && self.has_external_module_declaration(symbol) {
                 return None;
             }
             return Some(vec![symbol]);

@@ -78,6 +78,7 @@ impl<'p> Checker<'p> {
         let mut all: Vec<Added> = Vec::new();
         let mut optional: Vec<Added> = Vec::new();
         let (mut taken, mut unnamed) = (0, 0);
+        let mut symbols = Vec::new();
         for (i, &argument) in arguments.iter().enumerate() {
             let named = match self.kind(argument) {
                 k::PROPERTY_ACCESS_EXPRESSION => self.name(argument),
@@ -100,7 +101,7 @@ impl<'p> Checker<'p> {
                 unnamed += 1;
                 units(&format!("p{}", unnamed - 1))
             };
-            let type_text = self.type_to_node_string_in(t, implementation);
+            let type_text = self.collecting_imports(&mut symbols, |c| c.type_to_node_string_in(t, implementation));
             all.push(Added { position: i, name: argument_name.clone(), type_text: type_text.clone(), optional: false });
             let required_here = declarations.iter().any(|&declaration| {
                 self.elements(declaration, F::Parameters).get(taken).is_some_and(|&p| self.child(p, F::QuestionToken).is_none())
@@ -126,6 +127,7 @@ impl<'p> Checker<'p> {
                 elsewhere = self.reaching(fixes, implementation.file);
                 &mut elsewhere
             };
+            self.write_imports(fixes, &mut tracker, &symbols);
             for &declaration in &declarations {
                 self.add_parameters(fixes, &mut tracker, declaration, &added);
             }

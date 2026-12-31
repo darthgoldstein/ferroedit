@@ -112,7 +112,8 @@ impl<'p> Checker<'p> {
                 line.push(u16::from(b';'));
                 members.push(vec![(0, line)]);
             }
-            if !self.missing_members(fixes, class, &missing, &mut members) {
+            let mut symbols = Vec::new();
+            if !self.collecting_imports(&mut symbols, |c| c.missing_members(fixes, class, &missing, &mut members)) {
                 continue;
             }
             if members.is_empty() {
@@ -128,6 +129,7 @@ impl<'p> Checker<'p> {
                 }
                 None => self.insert_members_at_start(fixes, &mut tracker, class, &members),
             }
+            self.write_imports(fixes, &mut tracker, &symbols);
             let written = self.node_text(implemented);
             self.fix_if_changed(fixes, tracker, "fixClassIncorrectlyImplementsInterface", description(d::Implement_interface_0, &[&written]), out);
         }
@@ -146,11 +148,13 @@ impl<'p> Checker<'p> {
             })
             .collect();
         let mut members = Vec::new();
-        if !self.missing_members(fixes, class, &missing, &mut members) || members.is_empty() {
+        let mut symbols = Vec::new();
+        if !self.collecting_imports(&mut symbols, |c| c.missing_members(fixes, class, &missing, &mut members)) || members.is_empty() {
             return;
         }
         let mut tracker = Tracker::default();
         self.insert_members_at_start(fixes, &mut tracker, class, &members);
+        self.write_imports(fixes, &mut tracker, &symbols);
         self.fix_if_changed(fixes, tracker, "fixClassDoesntImplementInheritedAbstractMember", description(d::Implement_inherited_abstract_class, &[]), out);
     }
 
@@ -254,11 +258,48 @@ impl<'p> Checker<'p> {
     fn written_type(&mut self, annotation: Node, t: TypeId, context: Node) -> Vec<u16> {
         if annotation.is_some() {
             let declared = self.get_type_from_type_node(annotation);
-            if declared == t || self.type_to_string(declared) == self.type_to_string(t) {
+            let saved = self.auto_imports.take();
+            let same = declared == t || self.type_to_string(declared) == self.type_to_string(t);
+            self.auto_imports = saved;
+            if same && self.collect_written(annotation, context) {
                 return self.node_text(annotation);
             }
         }
         self.type_to_node_string_in(t, context)
+    }
+
+    /// What a type kept as it was written needs imported where it is written again, and
+    /// whether its names still say the same there.
+    fn collect_written(&mut self, node: Node, context: Node) -> bool {
+        if self.auto_imports.is_none() {
+            return true;
+        }
+        let named = match self.kind(node) {
+            k::TYPE_REFERENCE => Some((self.child(node, F::TypeName), sf::TYPE)),
+            k::TYPE_QUERY => Some((self.child(node, F::ExprName), sf::VALUE)),
+            _ => None,
+        };
+        if let Some((name, meaning)) = named {
+            let mut first = name;
+            while self.kind(first) == k::QUALIFIED_NAME {
+                first = self.child(first, F::Left);
+            }
+            let meaning = if first == name { meaning } else { sf::NAMESPACE };
+            let symbol = self.resolve_entity_name(first, meaning, true, false, Node::NONE);
+            if symbol != 0 && self.symbol(symbol).flags & sf::TYPE_PARAMETER == 0 {
+                let chain = self.type_symbol_chain(symbol, context, meaning, true);
+                if chain.len() > 1 {
+                    // A module is not written where the name can be imported; a namespace is.
+                    if self.module_specifier_of(chain[0]).is_none() {
+                        return false;
+                    }
+                    if let Some(collected) = &mut self.auto_imports {
+                        collected.push(chain[1]);
+                    }
+                }
+            }
+        }
+        self.children(node).into_iter().all(|child| self.collect_written(child, context))
     }
 
     /// `<T>(x: number): string` for a signature.

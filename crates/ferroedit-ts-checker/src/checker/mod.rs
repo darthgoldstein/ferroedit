@@ -182,6 +182,13 @@ pub struct Checker<'p> {
     /// Whether a name is written without its containers' type parameters.
     without_container_arguments: bool,
     pub(crate) external_aliases_only: bool,
+    /// Whether a symbol chain keeps the module at its head (`yieldModuleSymbol`).
+    pub(crate) yield_modules: bool,
+    /// While a code fix writes a type, the symbols it names by their module's export, which
+    /// are then imported (`tryGetAutoImportableReferenceFromTypeNode`).
+    pub(crate) auto_imports: Option<Vec<SymbolId>>,
+    /// Those of a fix that adds its imports once all of it is written.
+    pub(crate) pending_imports: Vec<SymbolId>,
     /// The call whose candidates are asked for, and the candidates found for it.
     pub(crate) candidates_wanted: Node,
     /// The types already written at a place: the text, whether it was cut off, and its length.
@@ -389,6 +396,9 @@ impl<'p> Checker<'p> {
             global_this_symbol: 0,
             without_container_arguments: false,
             external_aliases_only: false,
+            yield_modules: false,
+            auto_imports: None,
+            pending_imports: Vec::new(),
             candidates_wanted: Node::NONE,
             display_limit: print::HOVER_TRUNCATION_LENGTH,
             at_constructor_keyword: false,

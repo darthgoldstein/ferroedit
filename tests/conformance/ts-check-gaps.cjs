@@ -663,4 +663,6 @@ class C { @e m() {} @f n() {} @(() => {}) o() {} }
     'lib/dep.ts': 'export class A {}\nexport const make = () => new A();\n',
     'main.ts': "import { make } from './lib/dep';\nexport const a: number = make();\nexport const b: string = import('./lib/dep');\nconst made = make();\nexport function f(x = make()) { return { x, made }; }\nf.q = make();\n",
   }, { strict: true, module: 2, outFile: 'file:///out.js' }),
+  // Code fixes that write a type from another file import its name.
+  ...require('./ts-check-adder.cjs')(),
 ];

@@ -261,6 +261,16 @@ impl<'p> Checker<'p> {
         self.print_type(t, &mut builder).text
     }
 
+    /// `typeToTypeNode` from `enclosing` printed on one line.
+    pub(crate) fn type_to_node_in(&mut self, t: TypeId, enclosing: Node, format: u32) -> Vec<u16> {
+        if t == self.intrinsics.unresolved {
+            return utf16("/*unresolved*/ any");
+        }
+        let mut builder = self.help_builder(enclosing);
+        builder.flags = format;
+        self.print_type(t, &mut builder).text
+    }
+
     pub(crate) fn type_predicate_to_string(&mut self, predicate: &TypePredicate) -> Vec<u16> {
         self.type_predicate_to_node_string(predicate)
     }
@@ -2349,6 +2359,34 @@ impl<'p> Checker<'p> {
         file.is_some().then(|| utf16(&self.program.files[file.file as usize].file_name))
     }
 
+    /// The name an import gives a symbol (`getNameForExportedSymbol`).
+    pub(crate) fn exported_name(&mut self, symbol: SymbolId) -> Vec<u16> {
+        let name = self.symbol(symbol).name;
+        if name != self.names.export_equals && self.atoms.get(name) != utf16("default").as_slice() {
+            return self.symbol_name_as_written(symbol);
+        }
+        for declaration in self.symbol(symbol).declarations.clone() {
+            let written = match self.kind(declaration) {
+                k::EXPORT_ASSIGNMENT => {
+                    let value = self.expression(declaration);
+                    let skipped = ferroedit_ts_syntax::utilities::skip_outer_expressions(self.tree(value), value.id, ferroedit_ts_syntax::utilities::outer::ALL);
+                    self.at(value, skipped)
+                }
+                k::EXPORT_SPECIFIER if self.symbol(symbol).flags == sf::ALIAS => self.child(declaration, F::PropertyName),
+                _ => self.name(declaration),
+            };
+            if written.is_some() && self.kind(written) == k::IDENTIFIER {
+                return self.text_u16(written).to_vec();
+            }
+        }
+        let parent = self.symbol(symbol).parent;
+        let parent_name = self.atoms.get(self.symbol(parent).name).to_vec();
+        if parent_name.first() != Some(&34) {
+            return parent_name;
+        }
+        super::es_module::module_identifier(&parent_name[1..parent_name.len().saturating_sub(1)])
+    }
+
     /// The name of a symbol with the namespaces and modules around it.
     fn qualified_name(&mut self, symbol: SymbolId) -> Vec<u16> {
         let parent = self.get_parent_of_symbol(symbol);
@@ -2384,9 +2422,31 @@ impl<'p> Checker<'p> {
     fn print_symbol(&mut self, symbol: SymbolId, builder: &mut Builder, meaning: u32, arguments: Option<Vec<Printed>>) -> Printed {
         let query = meaning == sf::VALUE;
         // The names the symbol is written with here; a module at their head is written as an import.
-        let chain = if builder.enclosing.is_some() { self.symbol_chain(symbol, builder.enclosing, meaning) } else { vec![symbol] };
+        let modules = builder.flags & tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE == 0;
+        let chain = if builder.enclosing.is_some() { self.type_symbol_chain(symbol, builder.enclosing, meaning, modules) } else { vec![symbol] };
         if let Some(specifier) = self.module_specifier_of(chain[0]) {
             builder.length += specifier.len() + 10;
+            let written = arguments.map(|a| join(a.into_iter().map(|a| a.text).collect(), ", ")).filter(|a| !a.is_empty());
+            let close = |mut text: Vec<u16>| {
+                if let Some(written) = &written {
+                    text.push(u16::from(b'<'));
+                    text.extend_from_slice(written);
+                    text.push(u16::from(b'>'));
+                }
+                text
+            };
+            // Where the name can be imported, it is written by itself.
+            if self.auto_imports.is_some() && chain.len() > 1 {
+                if let Some(collected) = &mut self.auto_imports {
+                    collected.push(chain[1]);
+                }
+                let mut name = self.exported_name(chain[1]);
+                for &part in &chain[2..] {
+                    name.push(u16::from(b'.'));
+                    name.extend(self.symbol_name_as_written(part));
+                }
+                return Printed::atom(close(name));
+            }
             let mut import = concat(&[&utf16("import("), &quoted(&specifier, 34)]);
             // Under Node's rules a module of the other format is imported with its mode written.
             if matches!(self.program.options.emit_module_resolution_kind(), 3 | 99) {
@@ -2401,8 +2461,14 @@ impl<'p> Checker<'p> {
             import.push(u16::from(b')'));
             for &part in &chain[1..] {
                 import.push(u16::from(b'.'));
-                import.extend(self.symbol_name_as_written(part));
+                // A default export goes by `default` from another file.
+                if self.atoms.get(self.symbol(part).name) == utf16("default").as_slice() {
+                    import.extend(utf16("default"));
+                } else {
+                    import.extend(self.symbol_name_as_written(part));
+                }
             }
+            let import = close(import);
             return if query {
                 Printed::of(Shape::Query, concat(&[&utf16("typeof "), &import]))
             } else {
@@ -2417,6 +2483,16 @@ impl<'p> Checker<'p> {
         if builder.enclosing.is_some() {
             if chain.len() > 1 {
                 let mut names: Vec<Vec<u16>> = chain.iter().map(|&s| self.symbol_name_as_written(s)).collect();
+                // A default export reached through a module, or written where no alias may
+                // stand for it, goes by `default`.
+                for (i, &s) in chain.iter().enumerate().skip(1) {
+                    let through_alias = self.symbol(chain[i - 1]).flags & sf::ALIAS != 0;
+                    if self.atoms.get(self.symbol(s).name) == utf16("default").as_slice()
+                        && (!through_alias || builder.flags & tff::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE == 0)
+                    {
+                        names[i] = utf16("default");
+                    }
+                }
                 // A signature writes the type parameters of a generic container too
                 // (`lookupTypeParameterNodes`).
                 if builder.flags & crate::generated::flags::node_builder_flags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME != 0 {

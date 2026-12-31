@@ -538,7 +538,7 @@ impl<'p> Checker<'p> {
 
     /// `createDummyParameters` and the types of a call's arguments: the text of the type
     /// parameters and of the parameters.
-    fn signature_of_call(&mut self, call: Node, javascript: bool) -> (Vec<u16>, Vec<u16>) {
+    fn signature_of_call(&mut self, call: Node, context: Node, javascript: bool) -> (Vec<u16>, Vec<u16>) {
         let arguments = self.elements(call, F::Arguments);
         let mut types = Vec::new();
         // Type parameters by name, with their constraint.
@@ -555,14 +555,14 @@ impl<'p> Checker<'p> {
                     continue;
                 }
                 let widened = self.get_base_type_of_literal_type(instance);
-                types.push(self.type_to_node_string(widened, NO_TRUNCATION));
+                types.push(self.type_to_node_string_in(widened, context));
                 if self.flags(instance) & tf::TYPE_PARAMETER != 0 {
                     let symbol = self.ty(instance).symbol;
                     let name = self.symbol_name(symbol);
                     let constraint = self.get_constraint_of_type_parameter(instance);
                     let constraint = constraint
                         .filter(|&c| self.object_flags(c) & of::ANONYMOUS == 0)
-                        .map(|c| self.type_to_node_string(c, NO_TRUNCATION));
+                        .map(|c| self.type_to_node_string_in(c, context));
                     if !type_parameters.iter().any(|p| p.0 == name) {
                         type_parameters.push((name, constraint, Some(instance)));
                     }
@@ -635,8 +635,11 @@ impl<'p> Checker<'p> {
     fn header_of_call(&mut self, call: Node, context: Node, name: &[u16]) -> (Vec<u16>, Option<Vec<u16>>) {
         let javascript = self.is_in_js_file(context);
         let contextual = if javascript { None } else { self.get_contextual_type(call, 0) };
-        let (type_parameters, parameters) = self.signature_of_call(call, javascript);
-        let returned = contextual.map(|t| self.type_to_node_string(t, 0));
+        let (type_parameters, parameters) = self.signature_of_call(call, context, javascript);
+        // The return type is left as written, `import()` and all.
+        let collected = self.auto_imports.take();
+        let returned = contextual.map(|t| self.type_to_node_in(t, context, 0));
+        self.auto_imports = collected;
         let asterisk = if self.kind(self.parent(call)) == k::YIELD_EXPRESSION { units("*") } else { Vec::new() };
         (join(&[&asterisk, name, &type_parameters, &units("("), &parameters, &units(")")]), returned)
     }
@@ -651,7 +654,8 @@ impl<'p> Checker<'p> {
     }
 
     fn add_function(&mut self, fixes: &mut Fixes<'p>, call: Node, name: &[u16], export: bool, scope: Node, out: &mut Vec<CodeFix>) {
-        let (header, returned) = self.header_of_call(call, scope, name);
+        let mut symbols = Vec::new();
+        let (header, returned) = self.collecting_imports(&mut symbols, |c| c.header_of_call(call, scope, name));
         let asterisk = header.first() == Some(&u16::from(b'*'));
         let header = if asterisk { join(&[&units("function* "), &header[1..]]) } else { join(&[&units("function "), &header]) };
         let header = if export { join(&[&units("export "), &header]) } else { header };
@@ -662,6 +666,7 @@ impl<'p> Checker<'p> {
         let lines = self.stub(fixes, header, "Function not implemented.");
         let mut tracker = Tracker::default();
         self.insert_at_end_of_scope(fixes, &mut tracker, scope, &lines);
+        self.write_imports(fixes, &mut tracker, &symbols);
         self.fix_if_changed(fixes, tracker, "fixMissingFunctionDeclaration", description(d::Add_missing_function_declaration_0, &[name]), out);
     }
 
@@ -669,6 +674,8 @@ impl<'p> Checker<'p> {
     fn add_function_of_type(&mut self, fixes: &mut Fixes<'p>, signature: SignatureId, name: &[u16], out: &mut Vec<CodeFix>) {
         let parameters = self.signatures[signature as usize].parameters.clone();
         let type_parameters = self.signatures[signature as usize].type_parameters.clone();
+        let scope = self.source_file_node(fixes.file);
+        let saved = self.auto_imports.replace(Vec::new());
         let mut printed = Vec::new();
         for &parameter in parameters.iter() {
             let declaration = self.symbol(parameter).value_declaration;
@@ -676,7 +683,7 @@ impl<'p> Checker<'p> {
             let rest = declared && self.child(declaration, F::DotDotDotToken).is_some();
             let optional = declared && (self.child(declaration, F::QuestionToken).is_some() || self.child(declaration, F::Initializer).is_some());
             let t = self.get_type_of_parameter(parameter);
-            let t = self.type_to_node_string(t, NO_TRUNCATION);
+            let t = self.type_to_node_string_in(t, scope);
             let mut text = if rest { units("...") } else { Vec::new() };
             text.extend(self.symbol_name(parameter));
             if optional {
@@ -692,18 +699,19 @@ impl<'p> Checker<'p> {
             let mut text = self.symbol_name(symbol);
             if let Some(constraint) = self.get_constraint_of_type_parameter(t) {
                 text.extend(units(" extends "));
-                text.extend(self.type_to_node_string(constraint, NO_TRUNCATION));
+                text.extend(self.type_to_node_string_in(constraint, scope));
             }
             generics.push(text);
         }
         let generics = if generics.is_empty() { Vec::new() } else { join(&[&units("<"), &generics.join(&units(", ")[..]), &units(">")]) };
         let returned = self.get_return_type_of_signature(signature);
-        let returned = self.type_to_node_string(returned, NO_TRUNCATION);
+        let returned = self.type_to_node_string_in(returned, scope);
         let header = join(&[&units("function "), name, &generics, &units("("), &printed.join(&units(", ")[..]), &units("): "), &returned]);
+        let symbols = std::mem::replace(&mut self.auto_imports, saved).unwrap_or_default();
         let lines = self.stub(fixes, header, "Function not implemented.");
         let mut tracker = Tracker::default();
-        let scope = self.source_file_node(fixes.file);
         self.insert_at_end_of_scope(fixes, &mut tracker, scope, &lines);
+        self.write_imports(fixes, &mut tracker, &symbols);
         self.fix_if_changed(fixes, tracker, "fixMissingFunctionDeclaration", description(d::Add_missing_function_declaration_0, &[name]), out);
     }
 
@@ -715,7 +723,8 @@ impl<'p> Checker<'p> {
         }
         variants.push(if make_static { ("static ", d::Declare_static_method_0) } else { ("", d::Declare_method_0) });
         for (modifier, message) in variants {
-            let (header, returned) = self.header_of_call(call, declaration, name);
+            let mut symbols = Vec::new();
+            let (header, returned) = self.collecting_imports(&mut symbols, |c| c.header_of_call(call, declaration, name));
             let mut header = join(&[&units(modifier), &header]);
             let lines = if class {
                 if let Some(t) = returned {
@@ -737,6 +746,7 @@ impl<'p> Checker<'p> {
             } else {
                 self.insert_member_at_start(fixes, &mut tracker, declaration, &lines);
             }
+            self.write_imports(fixes, &mut tracker, &symbols);
             self.fix_if_changed(fixes, tracker, "fixMissingMember", description(message, &[name]), out);
         }
     }
@@ -751,11 +761,10 @@ impl<'p> Checker<'p> {
             let t = self.get_type_of_node(other);
             let t = self.get_base_type_of_literal_type(t);
             let t = self.get_widened_type(t);
-            let _ = declaration;
-            self.type_to_node_string(t, NO_TRUNCATION)
+            self.type_to_node_string_in(t, declaration)
         } else {
             match self.get_contextual_type(access, 0) {
-                Some(t) => self.type_to_node_string(t, NO_TRUNCATION),
+                Some(t) => self.type_to_node_string_in(t, declaration),
                 None => units("any"),
             }
         }

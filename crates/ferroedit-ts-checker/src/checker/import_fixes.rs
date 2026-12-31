@@ -25,6 +25,7 @@ struct ExportInfo {
 }
 
 /// An import fix, before its changes are written.
+#[derive(Clone)]
 struct ImportFix {
     /// `ImportFixKind`: 0 uses a namespace import, 1 writes a JSDoc import type, 2 adds to an
     /// import, 3 adds one.
@@ -41,6 +42,30 @@ struct ImportFix {
     promote: bool,
     /// Whether it re-exports and might re-export the importing file.
     reexport_of_importer: bool,
+}
+
+/// A declaration an import fix adds, and what it is sorted by.
+struct NewImport {
+    specifier: Vec<u16>,
+    order: u8,
+    text: Vec<u16>,
+}
+
+/// Where the kind of a new import puts it among those of one module.
+fn new_order(fix: &ImportFix) -> u8 {
+    if fix.require {
+        6
+    } else if fix.import_kind == 3 {
+        5
+    } else if fix.type_only {
+        1
+    } else {
+        match fix.import_kind {
+            1 => 3,
+            2 => 2,
+            _ => 4,
+        }
+    }
 }
 
 type Comparer = fn(&[u16], &[u16]) -> std::cmp::Ordering;
@@ -158,7 +183,7 @@ impl<'p> Checker<'p> {
                 continue;
             }
             for group in self.export_infos(file, &name, meaning) {
-                let fixes = self.fixes_for_group(file, Some(node), group, &imports, require, in_js);
+                let fixes = self.fixes_for_group(file, Some(node), false, group, &imports, require, in_js);
                 found.extend(fixes.into_iter().map(|fix| (name != written, name.clone(), fix)));
             }
         }
@@ -192,8 +217,148 @@ impl<'p> Checker<'p> {
         vec![namespace]
     }
 
-    /// `getImportFixes` for the modules that export one symbol.
-    fn fixes_for_group(&mut self, file: u32, usage: Option<Node>, group: Vec<ExportInfo>, imports: &[(Node, SymbolId)], require: bool, in_js: bool) -> Vec<ImportFix> {
+    /// Runs `write`, adding to `symbols` what the types it writes need imported.
+    pub(crate) fn collecting_imports<R>(&mut self, symbols: &mut Vec<SymbolId>, write: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.auto_imports.replace(Vec::new());
+        let result = write(self);
+        symbols.extend(std::mem::replace(&mut self.auto_imports, saved).unwrap_or_default());
+        result
+    }
+
+    /// `createImportAdder`: imports what `symbols` stand for, all at once.
+    pub(crate) fn write_imports(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, symbols: &[SymbolId]) {
+        let file = fixes.file;
+        let in_js = self.is_in_js_file(self.source_file_node(file));
+        let require = self.should_use_require(file);
+        let imports = self.existing_imports(file);
+        // The names to add to each import that is there, and the declarations to add.
+        let mut existing: Vec<(Node, Option<ImportFix>, Vec<(ImportFix, Vec<u16>)>, Vec<u16>)> = Vec::new();
+        let mut new: Vec<(Vec<u16>, bool, Option<Vec<u16>>, Vec<Vec<u16>>)> = Vec::new();
+        let mut others: Vec<(ImportFix, Vec<u16>)> = Vec::new();
+        for &symbol in symbols {
+            let module = self.symbol(symbol).parent;
+            let name = self.exported_name(symbol);
+            let resolved = if self.symbol(symbol).flags & sf::ALIAS != 0 { self.resolve_alias(symbol) } else { symbol };
+            let resolved = self.get_merged_symbol(resolved);
+            let groups = self.export_infos(file, &name, sf::VALUE | sf::TYPE | sf::NAMESPACE);
+            let mut group = None;
+            for candidate in groups {
+                let found = candidate.iter().any(|info| {
+                    let target = if self.symbol(info.symbol).flags & sf::ALIAS != 0 { self.resolve_alias(info.symbol) } else { info.symbol };
+                    self.get_merged_symbol(target) == resolved && (info.module == module || self.symbol(info.symbol).parent == module)
+                });
+                if found {
+                    group = Some(candidate);
+                    break;
+                }
+            }
+            let Some(group) = group else { continue };
+            let mut found = self.fixes_for_group(file, None, true, group, &imports, require, in_js);
+            found.sort_by(|a, b| {
+                let separators = |s: &[u16]| s.iter().filter(|&&c| c == u16::from(b'/')).count();
+                a.kind.cmp(&b.kind).then_with(|| a.reexport_of_importer.cmp(&b.reexport_of_importer)).then_with(|| separators(&a.specifier).cmp(&separators(&b.specifier)))
+            });
+            let Some(fix) = found.into_iter().next() else { continue };
+            match fix.kind {
+                2 => {
+                    let at = match existing.iter().position(|e| e.0 == fix.node) {
+                        Some(at) => at,
+                        None => {
+                            existing.push((fix.node, None, Vec::new(), Vec::new()));
+                            existing.len() - 1
+                        }
+                    };
+                    if fix.import_kind == 1 && self.kind(fix.node) != k::OBJECT_BINDING_PATTERN {
+                        existing[at].3 = name;
+                        existing[at].1 = Some(fix);
+                    } else if !existing[at].2.iter().any(|n| n.1 == name) {
+                        existing[at].2.push((fix, name));
+                    }
+                }
+                3 if fix.import_kind <= 1 => {
+                    let at = match new.iter().position(|e| e.0 == fix.specifier && (e.1 || !fix.type_only)) {
+                        Some(at) => at,
+                        None => {
+                            new.push((fix.specifier.clone(), fix.type_only, None, Vec::new()));
+                            new.len() - 1
+                        }
+                    };
+                    new[at].1 &= fix.type_only;
+                    if fix.import_kind == 1 {
+                        new[at].2 = Some(name);
+                    } else if !new[at].3.contains(&name) {
+                        new[at].3.push(name);
+                    }
+                }
+                3 => others.push((fix, name)),
+                _ => {}
+            }
+        }
+        for (node, default, names, default_name) in existing {
+            if let Some(fix) = default {
+                self.add_name_to_import(fixes, tracker, &fix, &default_name);
+            }
+            if self.kind(node) == k::OBJECT_BINDING_PATTERN {
+                for (fix, name) in names {
+                    self.add_name_to_pattern(fixes, tracker, &fix, &name);
+                }
+                continue;
+            }
+            let Some((first, _)) = names.first() else { continue };
+            let bindings = self.child(node, F::NamedBindings);
+            let empty = bindings.is_none() || self.elements(bindings, F::Elements).is_empty();
+            if names.len() == 1 || empty {
+                // Braces that are not there yet are written once, around all of the names.
+                let first = first.clone();
+                let written: Vec<Vec<u16>> = names.iter().map(|n| n.1.clone()).collect();
+                self.add_name_to_import(fixes, tracker, &first, &written.join(&units(",")[..]));
+                continue;
+            }
+            let declaration = self.parent(node);
+            let own = self.named_imports(declaration);
+            let (order, comparer, _) = named_import_order(&own);
+            let mut names = names;
+            names.sort_by(|a, b| compare_specifiers(&(a.0.type_only, a.1.clone()), &(b.0.type_only, b.1.clone()), order, comparer));
+            for (fix, name) in names {
+                self.add_name_to_import(fixes, tracker, &fix, &name);
+            }
+        }
+        let quote = self.file_quote(file);
+        let mut added = Vec::new();
+        for (specifier, type_only, default, named) in new {
+            let braced = (!named.is_empty()).then(|| [units("{ "), named.join(&units(",")[..]), units(" }")].concat());
+            let quoted = [vec![quote], specifier.clone(), vec![quote]].concat();
+            let text = if require {
+                let mut bound = named.clone();
+                if let Some(default) = &default {
+                    bound.insert(0, [units("default: "), default.clone()].concat());
+                }
+                [units("const { "), bound.join(&units(",")[..]), units(" }=require("), quoted, units(");")].concat()
+            } else {
+                let clause = match (&default, braced) {
+                    (Some(default), Some(braced)) => [default.clone(), units(","), braced].concat(),
+                    (Some(default), None) => default.clone(),
+                    (None, Some(braced)) => braced,
+                    (None, None) => continue,
+                };
+                let keyword = units(if type_only { "import type " } else { "import " });
+                [keyword, clause, units(" from "), quoted, units(";")].concat()
+            };
+            let order = if require { 6 } else if type_only { 1 } else if default.is_some() { 3 } else { 4 };
+            added.push(NewImport { specifier, order, text });
+        }
+        for (fix, name) in others {
+            let text = self.import_text(file, &fix, &name);
+            added.push(NewImport { specifier: fix.specifier.clone(), order: new_order(&fix), text });
+        }
+        if !added.is_empty() {
+            self.insert_imports(fixes, tracker, require, added);
+        }
+    }
+
+    /// `getImportFixes` for the modules that export one symbol. With no `usage`, `type_site`
+    /// says that a type-only import would do.
+    fn fixes_for_group(&mut self, file: u32, usage: Option<Node>, type_site: bool, group: Vec<ExportInfo>, imports: &[(Node, SymbolId)], require: bool, in_js: bool) -> Vec<ImportFix> {
         let mut found = Vec::new();
         let base = |kind: u8, import_kind: u8| ImportFix {
             kind,
@@ -223,6 +388,7 @@ impl<'p> Checker<'p> {
         found.extend(namespace);
         let add_as_type_only = |c: &mut Self, info: ExportInfo| match usage {
             Some(node) => c.add_as_type_only(node, info),
+            None if type_site => c.type_only_for(info),
             None => 4,
         };
         // An `import type` takes a name used as a type, and another import a value; else
@@ -307,7 +473,7 @@ impl<'p> Checker<'p> {
         let imports = self.existing_imports(file);
         let require = self.should_use_require(file);
         let in_js = self.is_in_js_file(node);
-        let found = self.fixes_for_group(file, None, vec![info], &imports, require, in_js);
+        let found = self.fixes_for_group(file, None, false, vec![info], &imports, require, in_js);
         let found = found.into_iter().map(|fix| (false, name.clone(), fix)).collect();
         let written = if identifier { self.text_u16(node).to_vec() } else { Vec::new() };
         self.write_import_fixes(fixes, token.start, &written, found, out);
@@ -765,7 +931,14 @@ impl<'p> Checker<'p> {
     fn add_as_type_only(&mut self, use_site: Node, info: ExportInfo) -> u8 {
         if !self.is_valid_type_only_alias_use_site(use_site) {
             4
-        } else if self.program.options.verbatim_module_syntax
+        } else {
+            self.type_only_for(info)
+        }
+    }
+
+    /// `getAddAsTypeOnly` for a use that a type-only import would serve.
+    fn type_only_for(&mut self, info: ExportInfo) -> u8 {
+        if self.program.options.verbatim_module_syntax
             && (info.flags & sf::VALUE == 0 || self.get_type_only_alias_declaration(info.symbol, 0).is_some())
         {
             2
@@ -1108,33 +1281,12 @@ impl<'p> Checker<'p> {
     }
 
     fn add_import(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, fix: &ImportFix, name: &[u16]) {
-        let file = fixes.file;
-        let text = fixes.text;
-        let statements = self.elements(self.source_file_node(file), F::Statements);
-        let mut imports: Vec<Node> = Vec::new();
-        for &s in &statements {
-            let wanted = if fix.require {
-                // `isRequireVariableStatement`
-                self.kind(s) == k::VARIABLE_STATEMENT && {
-                    let list = self.child(s, F::DeclarationList);
-                    let declarations = self.elements(list, F::Declarations);
-                    !declarations.is_empty() && declarations.into_iter().all(|d| self.is_initialized_to_require(d))
-                }
-            } else {
-                self.kind(s) == k::IMPORT_DECLARATION
-                    || self.kind(s) == k::IMPORT_EQUALS_DECLARATION && self.kind(self.child(s, F::ModuleReference)) == k::EXTERNAL_MODULE_REFERENCE
-            };
-            if wanted {
-                imports.push(s);
-            }
-        }
-        let specifier_of = |c: &Self, s: Node| -> Vec<u16> {
-            if c.kind(s) != k::VARIABLE_STATEMENT {
-                return c.specifier_of_import(s);
-            }
-            let list = c.child(s, F::DeclarationList);
-            c.elements(list, F::Declarations).first().map(|&d| c.specifier_of_import(d)).unwrap_or_default()
-        };
+        let text = self.import_text(fixes.file, fix, name);
+        self.insert_imports(fixes, tracker, fix.require, vec![NewImport { specifier: fix.specifier.clone(), order: new_order(fix), text }]);
+    }
+
+    /// The declaration that an import fix of kind 3 adds.
+    fn import_text(&mut self, file: u32, fix: &ImportFix, name: &[u16]) -> Vec<u16> {
         let quote = self.file_quote(file);
         let mut quoted = vec![quote];
         quoted.extend_from_slice(&fix.specifier);
@@ -1163,13 +1315,54 @@ impl<'p> Checker<'p> {
             }
         };
         import.push(u16::from(b';'));
+        import
+    }
+
+    /// `insertImports`
+    fn insert_imports(&mut self, fixes: &mut Fixes, tracker: &mut Tracker, require: bool, mut new: Vec<NewImport>) {
+        let file = fixes.file;
+        let text = fixes.text;
+        let statements = self.elements(self.source_file_node(file), F::Statements);
+        let mut imports: Vec<Node> = Vec::new();
+        for &s in &statements {
+            let wanted = if require {
+                // `isRequireVariableStatement`
+                self.kind(s) == k::VARIABLE_STATEMENT && {
+                    let list = self.child(s, F::DeclarationList);
+                    let declarations = self.elements(list, F::Declarations);
+                    !declarations.is_empty() && declarations.into_iter().all(|d| self.is_initialized_to_require(d))
+                }
+            } else {
+                self.kind(s) == k::IMPORT_DECLARATION
+                    || self.kind(s) == k::IMPORT_EQUALS_DECLARATION && self.kind(self.child(s, F::ModuleReference)) == k::EXTERNAL_MODULE_REFERENCE
+            };
+            if wanted {
+                imports.push(s);
+            }
+        }
+        let specifier_of = |c: &Self, s: Node| -> Vec<u16> {
+            if c.kind(s) != k::VARIABLE_STATEMENT {
+                return c.specifier_of_import(s);
+            }
+            let list = c.child(s, F::DeclarationList);
+            c.elements(list, F::Declarations).first().map(|&d| c.specifier_of_import(d)).unwrap_or_default()
+        };
+        let names: Vec<(bool, Vec<u16>)> = imports.iter().map(|&s| (false, specifier_of(self, s))).collect();
+        let (comparer, sorted) = detect(&[names]);
+        let compare = |a: &[u16], a_order: u8, b: &[u16], b_order: u8| is_relative(a).cmp(&is_relative(b)).then_with(|| comparer(a, b)).then_with(|| a_order.cmp(&b_order));
+        new.sort_by(|a, b| compare(&a.specifier, a.order, &b.specifier, b.order));
         if imports.is_empty() {
             let at = self.top_of_file(file);
             let mut added = Vec::new();
             if at != 0 {
                 added.push(10);
             }
-            added.extend(import);
+            for (i, import) in new.into_iter().enumerate() {
+                if i > 0 {
+                    added.push(10);
+                }
+                added.extend(import.text);
+            }
             if !text.get(at as usize).is_some_and(|&c| ferroedit_ts_syntax::chars::is_line_break(i32::from(c))) {
                 added.push(10);
             }
@@ -1177,8 +1370,6 @@ impl<'p> Checker<'p> {
             tracker.changes.push((file, at, at, added));
             return;
         }
-        let names: Vec<(bool, Vec<u16>)> = imports.iter().map(|&s| (false, specifier_of(self, s))).collect();
-        let (comparer, sorted) = detect(&[names]);
         let order = |c: &Self, s: Node| -> u8 {
             if c.kind(s) == k::VARIABLE_STATEMENT {
                 return 6;
@@ -1202,51 +1393,33 @@ impl<'p> Checker<'p> {
                 4
             }
         };
-        let new_order = if fix.require {
-            6
-        } else if fix.import_kind == 3 {
-            5
-        } else if fix.type_only {
-            1
-        } else {
-            match fix.import_kind {
-                1 => 3,
-                2 => 2,
-                _ => 4,
+        for import in new {
+            let index = if sorted {
+                imports
+                    .iter()
+                    .position(|&s| compare(&specifier_of(self, s), order(self, s), &import.specifier, import.order) != std::cmp::Ordering::Less)
+                    .unwrap_or(imports.len())
+            } else {
+                imports.len()
+            };
+            let mut added = import.text;
+            if index == 0 {
+                let first = imports[0];
+                let at = if statements.first() == Some(&first) { self.fix_start(first) } else { self.adjusted_start(first, 4) };
+                added.push(10);
+                tracker.changes.push((file, at, at, added));
+                continue;
             }
-        };
-        let index = if sorted {
-            imports
-                .iter()
-                .position(|&s| {
-                    let other = specifier_of(self, s);
-                    is_relative(&other)
-                        .cmp(&is_relative(&fix.specifier))
-                        .then_with(|| comparer(&other, &fix.specifier))
-                        .then_with(|| order(self, s).cmp(&new_order))
-                        != std::cmp::Ordering::Less
-                })
-                .unwrap_or(imports.len())
-        } else {
-            imports.len()
-        };
-        if index == 0 {
-            let first = imports[0];
-            let at = if statements.first() == Some(&first) { self.fix_start(first) } else { self.adjusted_start(first, 4) };
-            import.push(10);
-            tracker.changes.push((file, at, at, import));
-            return;
-        }
-        let previous = imports[index - 1];
-        let at = self.adjusted_end(previous, false);
-        let mut added = Vec::new();
-        if self.end(previous) as usize == text.len() {
+            let previous = imports[index - 1];
+            let at = self.adjusted_end(previous, false);
+            if self.end(previous) as usize == text.len() {
+                added.insert(0, 10);
+            }
             added.push(10);
+            tracker.changes.push((file, at, at, added));
         }
-        added.extend(import);
-        added.push(10);
-        tracker.changes.push((file, at, at, added));
     }
+
 
     /// `getInsertionPositionAtSourceFileTop`
     /// `getQuotePreference`: the quote of the first module specifier, `require` included, else

@@ -273,6 +273,22 @@ declare namespace Deep { namespace Er { class K {} } interface Only {} }
       cases.push(one(`private-decorated-${name}${suffix}`, source, { experimentalDecorators: true, ...options }));
     }
   }
+  // `using` and `await using`, where the target has neither.
+  const using = {
+    'blocks': 'declare const r: any, s: any;\n{ using a = r; a.b(); }\nfunction f() { using a = r, b = null; return a; }\nasync function g() { await using a = r; using b = s; await b; }\nif (r) { using c = r; { using d = s; } }\n',
+    'loops': 'declare const r: any[];\nfor (using a of r) a.b();\nfor (using a = r[0]; r; ) { a; }\nasync function f() { for (await using x of r) { x; } }\nswitch (r.length) { case 0: using y = r; y; break; default: break; }\n',
+    'top-level': 'declare const r: any;\nconst before = 1;\nusing a = r;\nconst b = a, { c, d: [e = 2] } = r;\nlet f;\nvar g = 3;\nfunction h() { return b; }\nclass I { m() { return I; } }\nb;\n',
+    'exported': 'declare const r: any;\nexport const before = 1;\nusing a = r;\nexport const b = a, c = 2;\nexport let d;\nd = 4;\nexport class E {}\nexport enum F { x }\nexport default r.value;\n',
+    'mixed': 'import { x, y } from "./m";\ndeclare const r: any, o: any;\n"later";\nif (x) { y; }\nusing a = r;\nexport { x };\nexport * from "./m";\nimport z from "./m";\nexport function f() { using q = z; return () => { using w = q; return w; }; }\nexport const { m, n: [p] } = o;\nexport let s = 1, t;\nt = s++;\nclass C { static m() { using c = r; } accessor v = 1; #p = 2; }\nexport default class D {}\n',
+    'comments': '// head\ndeclare const r: any;\n/** a */\nusing a = r; // one\n// two\nconst b = 1; // three\n{\n  // four\n  using c = r; // five\n  c; // six\n}\n/* seven */\n',
+    'script': 'declare const r: any;\nusing a = r;\nvar b = a;\nfunction f() { return b; }\n',
+    'export-equals': 'declare const r: any;\nusing a = r;\nexport = a;\n',
+  };
+  for (const [name, source] of Object.entries(using)) {
+    for (const [suffix, options] of [['es2015', { target: 2 }], ['es2017', { target: 4 }], ['es2022', { target: 9 }], ['next', { target: 99 }], ['commonjs', { target: 9, module: 1 }], ['system', { target: 9, module: 4 }], ['helpers', { target: 9, module: 1, importHelpers: true }]]) {
+      cases.push({ name: `using-${name}-${suffix}`, files: [['file:///main.ts', source]], options });
+    }
+  }
   // Object rest before ES2018.
   for (const [name, source] of [
     ['declarations', 'declare const o: any;\nconst { a, ...r } = o;\nlet { b: { c, ...d } = {}, e = 1, ["f"]: g, 2: h, ...i } = o, z = 1;\nvar [{ ...j }, k = 2] = o;\nconst { ...l } = o.p;\n'],

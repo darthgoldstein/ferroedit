@@ -162,6 +162,10 @@ impl Flattener for CommonJs<'_> {
             (self.one(target), names)
         };
         let mut assignment = self.assign(to, value);
+        // A System module asks for no callback, so the flattening places the assignment itself.
+        if self.is_system() && location != 0 {
+            self.f.range_of(assignment, location);
+        }
         for name in names {
             assignment = self.export_expression(name, assignment, false);
             if location != 0 && !self.is_system() {
@@ -205,6 +209,19 @@ impl CommonJs<'_> {
 
     fn parsed_node(&self, n: NodeId) -> bool {
         n < self.f.parsed
+    }
+
+    /// Whether a declared name is one an `enum` or namespace was given here (`isLocalName`).
+    fn local_name_of_declaration(&self, name: NodeId) -> bool {
+        !self.parsed_node(name) && !self.f.plain_names.contains(&name)
+    }
+
+    /// The parsed name that a copy of it stands for, or the node itself.
+    fn source_of(&self, n: NodeId) -> NodeId {
+        match self.f.reference_locations.get(&n) {
+            Some(&location) if !self.parsed_node(n) => location,
+            _ => n,
+        }
     }
 
     fn is_system(&self) -> bool {
@@ -766,7 +783,7 @@ impl CommonJs<'_> {
         }
         // A System module reaches an exported variable by its own name, so binds only the names
         // of an `enum` or namespace to their declarations.
-        let original = if self.is_system() && self.parsed_node(name) { 0 } else { self.f.original(declaration) };
+        let original = if self.is_system() && !self.local_name_of_declaration(name) { 0 } else { self.f.original(declaration) };
         if self.add_name(info, original, name) {
             info.names.push(name);
         }
@@ -786,6 +803,7 @@ impl CommonJs<'_> {
                     let text = self.text(local);
                     self.specifiers.entry(text).or_default().push(specifier);
                 }
+                let local = self.source_of(local);
                 let found = if self.parsed_node(local) && from == 0 {
                     let import = self.resolver.referenced_import(local, &self.f.tree.text(local).to_vec());
                     if import != 0 { import } else { self.resolver.referenced_value_declaration(local) }
@@ -964,7 +982,7 @@ impl CommonJs<'_> {
                     self.declaring = true;
                     expressions.extend(self.flatten_declaration(declaration));
                     self.declaring = false;
-                } else if !self.parsed_node(name) {
+                } else if self.local_name_of_declaration(name) {
                     // The variable of an `enum` or namespace: its assignment is exported.
                     local = true;
                     variables.push(declaration);
@@ -1063,7 +1081,10 @@ impl CommonJs<'_> {
         // (`hasExportedReferenceInDestructuringTarget`).
         if self.is_system() {
             match self.kind(n) {
-                k::IDENTIFIER => return self.parsed_node(n) && self.resolver.referenced_export_container(n) == self.parsed.root,
+                k::IDENTIFIER => {
+                    let n = self.source_of(n);
+                    return self.parsed_node(n) && self.resolver.referenced_export_container(n) == self.parsed.root;
+                }
                 k::BINARY_EXPRESSION if self.kind(self.child(n, F::OperatorToken)) == k::EQUALS_TOKEN => {
                     return self.pattern_assigns_export(self.child(n, F::Left));
                 }
@@ -1533,11 +1554,15 @@ impl CommonJs<'_> {
     fn exports_assigned(&mut self, name: NodeId) -> Vec<NodeId> {
         if let Some(names) = self.f.exported_locals.get(&name) {
             let mut names = names.clone();
-            if let Some(specifiers) = self.specifiers.get(self.f.tree.text(name)) {
-                names.extend(specifiers.iter().map(|&s| self.f.tree.child(s, F::Name)));
+            for &specifier in self.specifiers.get(self.f.tree.text(name)).into_iter().flatten() {
+                let exported = self.f.tree.child(specifier, F::Name);
+                if !names.iter().any(|&other| self.f.tree.text(other) == self.f.tree.text(exported)) {
+                    names.push(exported);
+                }
             }
             return names;
         }
+        let name = self.source_of(name);
         if !self.parsed_node(name) {
             return Vec::new();
         }

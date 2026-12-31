@@ -11,6 +11,7 @@ mod helpers;
 mod jsx;
 mod metadata;
 mod typescript;
+mod using;
 
 use ferroedit_ts_syntax::ast::{NodeId, Tree};
 use ferroedit_ts_syntax::hash::HashMap;
@@ -100,9 +101,10 @@ pub fn transform(tree: &Tree, text: &[u16], resolver: &mut dyn Resolver, options
     typescript::transform(&mut factory, &mut substitutions, text, resolver, options);
     decorators::transform(&mut factory, &mut substitutions, resolver, options);
     jsx::transform(&mut factory, text, resolver, options);
+    let disposed = using::transform(&mut factory, options);
     let lowered = downlevel::transform(&mut factory, resolver, options);
     esm::transform(&mut factory, &mut substitutions, tree, options);
-    let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered;
+    let complete = commonjs::transform(&mut factory, &mut substitutions, tree, resolver, options) && lowered && disposed;
     factory.name_temporaries();
     factory.helpers.sort_by_key(|h| (h.0, h.1));
     let mut helpers: Vec<&'static str> = if factory.external_helpers { Vec::new() } else { factory.helpers.iter().map(|h| h.2).collect() };

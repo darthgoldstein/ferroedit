@@ -1590,14 +1590,14 @@ divergences.
     transformed; and class fields, private names, `accessor`, `static` blocks, `super` in static
     members, optional
     chains, `??`, logical assignment, `**`, object spread, `catch`
-    without a binding and `async` functions lowered for older targets;
+    without a binding, `using` declarations and `async` functions lowered for older targets;
     helpers from `tslib` under `importHelpers`
     (`crates/ferroedit-ts-emit`). `ts-emit-run.cjs` compares the printer
     (7,678 of 7,678 files) and `ts-check-run.cjs --feature=emit` the
-    output (1,675 of 1,675 cases). Not ported, and answered with nothing
+    output (1,750 of 1,750 cases). Not ported, and answered with nothing
     written: ES5 and ES3 (`--feature=emit-older` compares them);
-    for older targets `using` and
-    standard decorators; declaration files, `outFile` and
+    standard decorators for older
+    targets; declaration files, `outFile` and
     `rewriteRelativeImportExtensions`. Source maps are written beside the source or inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally. The

@@ -33,6 +33,13 @@ pub struct Factory {
     pub block_helpers: HashMap<NodeId, String>,
     /// The body a System module is wrapped in, which the file's helpers are written in.
     pub module_body: NodeId,
+    /// Names that a transform copied from a declaration, which are not the local names of an
+    /// `enum` or namespace.
+    pub plain_names: HashSet<NodeId>,
+    /// The `base_1` names that are given out in the order the emitter meets their declarations:
+    /// the base of each, and the identifiers that write it.
+    ordered_names: Vec<(Vec<u16>, Vec<NodeId>)>,
+    ordered_of: HashMap<NodeId, usize>,
     /// Names made by the transforms that refer to something declared, and where they are made.
     pub reference_locations: HashMap<NodeId, NodeId>,
     /// The identifiers that stand for an import the JSX transform added, with its specifier.
@@ -121,7 +128,7 @@ pub fn visit_each_child<V: Visitor + ?Sized>(v: &mut V, node: NodeId) -> NodeId 
 impl Factory {
     pub fn new(tree: Tree) -> Factory {
         let parsed = tree.nodes.len() as NodeId;
-        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), module_body: 0, reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
+        Factory { tree, nodes: EmitNodes::default(), parsed, helpers: Vec::new(), helper_references: Vec::new(), external_helpers: false, block_helpers: HashMap::default(), module_body: 0, plain_names: HashSet::default(), ordered_names: Vec::new(), ordered_of: HashMap::default(), reference_locations: HashMap::default(), generated_imports: HashMap::default(), exported_locals: HashMap::default(), custom_prologue: HashSet::default(), reuse_temporaries: HashSet::default(), temporaries: HashSet::default(), temporary_names: HashSet::default(), unique_bases: HashMap::default(), private_variables: HashMap::default(), default_names: HashMap::default(), generated: HashSet::default(), reserved: HashSet::default(), reserved_names: Vec::new() }
     }
 
     pub fn helper(&mut self, priority: u8, text: &'static str) {
@@ -230,7 +237,7 @@ impl Factory {
         self.default_names.insert(key, name);
     }
 
-    fn optimistic_name(&mut self, stem: &str, suffix: &str) -> Vec<u16> {
+    pub(crate) fn optimistic_name(&mut self, stem: &str, suffix: &str) -> Vec<u16> {
         let numbered = if stem.ends_with('_') { stem.to_string() } else { format!("{stem}_") };
         let mut i = 0;
         loop {
@@ -270,12 +277,62 @@ impl Factory {
         unreachable!()
     }
 
+    /// A `base_1` name to be numbered when the file is whole.
+    pub fn ordered_name(&mut self, base: &str) -> usize {
+        self.ordered_names.push((base.encode_utf16().collect(), Vec::new()));
+        self.ordered_names.len() - 1
+    }
+
+    /// An identifier that writes an [`Factory::ordered_name`].
+    pub fn ordered_identifier(&mut self, name: usize) -> NodeId {
+        let node = self.identifier(&[]);
+        self.ordered_names[name].1.push(node);
+        self.ordered_of.insert(node, name);
+        node
+    }
+
+    /// The emitter numbers the names a function body declares when it gets to the body: after
+    /// all of those of the scope that holds it (`generateNames`).
+    fn name_in_order(&mut self, scope: NodeId) {
+        let mut functions = Vec::new();
+        let mut stack = vec![scope];
+        while let Some(node) = stack.pop() {
+            if let Some(&name) = self.ordered_of.get(&node) {
+                let (base, nodes) = std::mem::take(&mut self.ordered_names[name]);
+                if !nodes.is_empty() {
+                    let text = self.unique_name(&String::from_utf16_lossy(&base));
+                    let atom = self.tree.atoms.intern(&text);
+                    for node in nodes {
+                        self.tree.node_mut(node).text = atom;
+                    }
+                }
+            }
+            let mut children = Vec::new();
+            self.tree.for_each_child(node, &mut |child| {
+                children.push(child);
+                false
+            });
+            for &child in children.iter().rev() {
+                if !ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(child)) {
+                    stack.push(child);
+                }
+            }
+            functions.extend(children.iter().copied().filter(|&c| ferroedit_ts_syntax::utilities::is_function_like_kind(self.tree.kind(c))));
+        }
+        for function in functions {
+            self.name_in_order(function);
+        }
+    }
+
     pub fn is_temporary(&self, n: NodeId) -> bool {
         self.temporaries.contains(&n)
     }
 
     /// Names the temporaries `_a`, `_b`, … as they first appear in each function.
     pub fn name_temporaries(&mut self) {
+        if !self.ordered_of.is_empty() {
+            self.name_in_order(self.tree.root);
+        }
         if !self.temporaries.is_empty() || !self.unique_bases.is_empty() || !self.private_variables.is_empty() {
             self.name_in_scope(self.tree.root, &mut 0);
         }
@@ -426,6 +483,11 @@ impl Factory {
         node.aux = source.aux;
         node.flags = source.flags;
         self.set_original(id, n);
+        // A copy of a name that is yet to be numbered is numbered with it.
+        if let Some(&name) = self.ordered_of.get(&n) {
+            self.ordered_names[name].1.push(id);
+            self.ordered_of.insert(id, name);
+        }
         id
     }
 

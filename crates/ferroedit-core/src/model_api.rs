@@ -327,6 +327,18 @@ fn match_around(
     None
 }
 
+/// The first match of `DEFAULT_WORD_REGEXP` in `text`, as `(index, length)`.
+pub fn first_default_word(text: &[u16]) -> Option<(usize, usize)> {
+    let mut found = None;
+    default_words_in_line(text, &mut |word| {
+        // `word` is a slice of `text`.
+        let index = (word.as_ptr() as usize - text.as_ptr() as usize) / std::mem::size_of::<u16>();
+        found = Some((index, word.len()));
+        false
+    });
+    found
+}
+
 /// The matches of `DEFAULT_WORD_REGEXP`
 /// `(-?\d*\.\d\w*)|([^`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?\s]+)` in one
 /// line, leftmost-first as the regex engine finds them. The visitor

@@ -42,10 +42,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   linksUnion, linkHoverMessage, linkGestureOptions, linkOpenKind, linkRelativePath,
   colorFromRgba, colorFromHsva, computeDefaultColors, defaultColorPresentations,
   guessColorPresentation, applySemanticTokenEdits,
-  inlineSuggestValidateOptions, inlineComputeGhostText, inlineRemoveCommonPrefix,
-  inlineEditAugments, inlineIsVisible, inlineAcceptNextIndex, inlineIndentationInfo,
-  inlineGhostTextViewData, inlineEditKind, inlineEditPlan, inlineFixBrackets,
-  inlineGhostTokenSpans,
+  inlineSuggestValidateOptions, inlineEditKind, inlineEndOfEdit, InlineSession,
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
   miscMarkerMove, miscUnicodeHighlights,
   stickyState, middleScrollFrame,
@@ -2242,6 +2239,48 @@ function validatedWordBasedSuggestions(value) {
 }
 
 /** A completion item as the widget and the controller see it (`CompletionItem`). */
+/** One provider item of inline completions. Its edit is the session's. */
+class InlineItem {
+  #session;
+
+  #held = null;
+
+  constructor(session, number, fields) {
+    this.#session = session;
+    this.number = number;
+    Object.assign(this, fields);
+    this.visibleAtFetch = session.visibleAtFetch(number);
+    this.shown = false;
+    this.shownAt = null;
+    this.shownDuration = 0;
+    this.telemetry = null;
+    this.endOfLifeReported = false;
+    this.endOfLifeReason = null;
+  }
+
+  get edit() { return this.#held?.edit ?? this.#session.edit(this.number); }
+
+  get jumpToPosition() {
+    return this.#held ? this.#held.jumpToPosition : this.#session.jumpPosition(this.number);
+  }
+
+  get hintOnly() { return this.#held?.hintOnly ?? this.#session.isHintOnly(this.number); }
+
+  /** `[partialCount, partialCharacters, partialRatio]`. */
+  get partial() { return this.#held?.partial ?? this.#session.partial(this.number); }
+
+  /** The session forgets the item; what it held stays readable. */
+  release() {
+    this.#held = {
+      edit: this.edit,
+      jumpToPosition: this.jumpToPosition,
+      hintOnly: this.hintOnly,
+      partial: this.partial,
+    };
+    this.#session.release([this.number]);
+  }
+}
+
 class SuggestItem {
   constructor(completion, provider, position) {
     this.completion = completion;
@@ -9567,33 +9606,26 @@ export class StandaloneEditor {
 
 
   #registerInline() {
+    const session = new InlineSession();
     this.#inline = {
-      active: false,
-      items: [], // normalised items of the last fetch
+      // The session's state and rules are Rust (`inline_session.rs`).
+      session,
+      items: new Map(), // number -> item object, while its list lives
       lists: [], // {entry, result, items, disposed}
-      index: 0,
-      selectedId: null,
-      lastTriggerKind: undefined,
-      suppressSuggestions: undefined,
       commands: [],
-      ghost: null, // {line, parts, item, suggestItem, additionalLines}
-      decorationIds: [],
-      widgetCreated: false,
-      seq: 0,
-      tokenSource: null,
-      fetchPromise: null,
-      shownItem: null,
-      sessionColumn: null,
-      sessionLine: null,
-      acceptingPartially: false,
-      suggestFetchKey: null,
+      ghost: null, // {line, parts, edit, item, suggestItem, additionalLines}
       editItem: null, // the shown inline edit / jump / hint item
-      editPlan: null,
-      jumpedToId: null,
-      inAcceptFlow: false,
-      menuOpen: false,
-      hoverToolbar: false,
+      shownItem: null,
+      decorationIds: [],
       editDecorationIds: [],
+      tokenSource: null,
+      pendingDispose: null,
+      updateQueued: false,
+      get active() { return session.active; },
+      get lastTriggerKind() { return session.lastTriggerKind; },
+      get suppressSuggestions() { return session.suppressSuggestions; },
+      get quickWaiting() { return session.quickWaiting; },
+      set quickWaiting(value) { session.quickWaiting = value; },
     };
     for (const [id, label, keybindings] of INLINE_ACTIONS) {
       this.#actions.set(id, {
@@ -9654,6 +9686,13 @@ export class StandaloneEditor {
     return inlineSuggestValidateOptions(this.#options.inlineSuggest ?? null);
   }
 
+  /** The session, with the options as they are now. */
+  #inlineSession() {
+    const { session } = this.#inline;
+    session.setOptions(this.#options.inlineSuggest ?? null);
+    return session;
+  }
+
   #inlineProvidersFor(model) {
     return inlineProviders.orderedEntries(model)
       .filter(({ score }) => score > 0)
@@ -9685,19 +9724,16 @@ export class StandaloneEditor {
   #inlineDetach() {
     const state = this.#inline;
     if (!state) return;
-    state.seq++;
+    state.session.detach();
     state.tokenSource?.cancel();
     this.#inlineDisposeLists(state.lists, { kind: 'other' });
     state.lists = [];
-    state.items = [];
-    state.active = false;
     state.ghost = null;
     state.editItem = null;
-    state.editPlan = null;
     state.decorationIds = [];
     state.editDecorationIds = [];
     state.shownItem = null;
-    if (state.widgetCreated && this.#rustView) {
+    if (state.session.widgetCreated && this.#rustView) {
       this.#rustView.updateInlineWidget(JSON.stringify({}));
     }
   }
@@ -9711,6 +9747,14 @@ export class StandaloneEditor {
       try {
         list.entry.provider.disposeInlineCompletions?.(list.result, reason);
       } catch { /* provider errors are reported, not thrown */ }
+      this.#inlineRelease(list);
+    }
+  }
+
+  #inlineRelease(list) {
+    for (const item of list.items) {
+      this.#inline.items.delete(item.number);
+      item.release();
     }
   }
 
@@ -9736,14 +9780,15 @@ export class StandaloneEditor {
       const telemetry = item.telemetry ?? {};
       const shownDuration = item.shownDuration
         + (item.shownAt ? Date.now() - item.shownAt : 0);
+      const [partialCount, partialCharacters, partialRatio] = item.partial;
       provider.handleEndOfLifetime?.(item.list.result, item.source, finalReason, {
         requestUuid: item.requestUuid,
         correlationId: item.source.correlationId,
         selectedSuggestionInfo: !!info.selectedSuggestionInfo,
-        partiallyAccepted: item.partialCount,
-        partiallyAcceptedCountSinceOriginal: item.partialCount,
-        partiallyAcceptedRatioSinceOriginal: item.partialRatio,
-        partiallyAcceptedCharactersSinceOriginal: item.partialCharacters,
+        partiallyAccepted: partialCount,
+        partiallyAcceptedCountSinceOriginal: partialCount,
+        partiallyAcceptedRatioSinceOriginal: partialRatio,
+        partiallyAcceptedCharactersSinceOriginal: partialCharacters,
         shown: item.shown,
         shownDuration,
         shownDurationUncollapsed: shownDuration,
@@ -9794,12 +9839,12 @@ export class StandaloneEditor {
 
   /** `trigger` / `triggerExplicitly` of the model. */
   #inlineTrigger(options = {}) {
-    if (options.explicit) this.#inline.inAcceptFlow = true;
+    if (options.explicit) this.#inline.session.inAcceptFlow = true;
     if (!this.#model || this.#options.readOnly) return Promise.resolve(false);
     if (!options.explicit && !this.#inlineOptions().enabled) {
       return Promise.resolve(false);
     }
-    this.#inline.active = true;
+    this.#inline.session.active = true;
     return this.#inlineFetch(options);
   }
 
@@ -9815,79 +9860,53 @@ export class StandaloneEditor {
   /** The debounced fetch (`InlineCompletionsSource.fetch`). */
   async #inlineFetch(options = {}) {
     const state = this.#inline;
+    const session = this.#inlineSession();
     const model = this.#model;
     if (!model) return false;
     const explicit = !!options.explicit;
     let entries = options.providerEntry
       ? [options.providerEntry] : this.#inlineProvidersFor(model);
-    // `getAvailableProviders`: excludesGroupIds, and the suppressed
-    // groups of `experimental.suppressInlineSuggestions`.
-    const suppressed = new Set(
-      this.#inlineOptions().experimental.suppressInlineSuggestions.split(','));
-    entries = entries.filter((entry) => !(entry.provider.groupId
-      && suppressed.has(entry.provider.groupId)));
-    const excluded = new Set();
-    for (const entry of entries) {
-      for (const groupId of entry.provider.excludesGroupIds ?? []) excluded.add(groupId);
-    }
-    entries = entries.filter((entry) => !(entry.provider.groupId
-      && excluded.has(entry.provider.groupId)));
+    entries = Array.from(session.available(entries.map(({ provider }) =>
+      [provider.groupId, provider.excludesGroupIds])), (i) => entries[i]);
     if (entries.length === 0) {
       if (!options.providerEntry) {
         this.#inlineDisposeLists(state.lists, { kind: 'other' });
         state.lists = [];
-        state.items = [];
-        state.suppressSuggestions = undefined;
+        session.clearItems();
         state.commands = [];
         this.#inlineUpdateGhost();
       }
       return false;
     }
-    const fetchKey = {
-      version: model.getVersionId(),
-      line: this.getPosition().lineNumber,
-      column: this.getPosition().column,
-      explicit,
-      selected: options.selectedSuggestionInfo
-        ? `${options.selectedSuggestionInfo.range.startLineNumber},`
-          + `${options.selectedSuggestionInfo.range.startColumn}-`
-          + `${options.selectedSuggestionInfo.range.endColumn}:`
-          + `${options.selectedSuggestionInfo.text}:`
-          + `${options.selectedSuggestionInfo.completionKind}`
-        : '',
-    };
-    // `UpdateRequest.satisfies`: a fetch at the same position and
-    // version is reused unless an explicit fetch follows an
-    // automatic one. This is why a provider change at an unchanged
-    // cursor does not refetch.
-    const last = state.lastFetchKey;
-    if (last && last.version === fetchKey.version
-      && last.line === fetchKey.line && last.column === fetchKey.column
-      && last.selected === fetchKey.selected
-      && (!explicit || last.explicit)) {
-      return !!state.ghost;
-    }
+    const info = options.selectedSuggestionInfo;
+    const position = this.getPosition();
+    const key = [model.getVersionId(), position.lineNumber, position.column,
+      explicit, info
+        ? `${info.range.startLineNumber},${info.range.startColumn}-`
+          + `${info.range.endColumn}:${info.text}:${info.completionKind}`
+        : ''];
+    // A provider change at an unchanged cursor does not ask again.
+    if (session.answered(...key)) return !!state.ghost;
     this.#inlineFlushPendingDispose();
-    const seq = ++state.seq;
+    const seq = session.beginFetch();
     state.tokenSource?.cancel();
     const tokenSource = new CancellationTokenSource();
     state.tokenSource = tokenSource;
     const versionId = model.getVersionId();
-    const position = this.getPosition();
+    const stale = () => this.#disposed || !session.isCurrent(seq)
+      || tokenSource.token.isCancellationRequested
+      || this.#model !== model || model.getVersionId() !== versionId;
     const debounce = Math.max(50,
       ...entries.map((entry) => entry.provider.debounceDelayMs ?? 0));
     if (!explicit && !options.noDelay) {
       await new Promise((resolve) => setTimeout(resolve, debounce));
-      if (seq !== state.seq || tokenSource.token.isCancellationRequested
-        || this.#model !== model || model.getVersionId() !== versionId) {
-        return false;
-      }
+      if (stale()) return false;
     }
     const requestUuid = `icr-${crypto.randomUUID()}`;
     const startTime = Date.now();
     const context = {
       triggerKind: explicit ? 1 : 0,
-      selectedSuggestionInfo: options.selectedSuggestionInfo,
+      selectedSuggestionInfo: info,
       includeInlineEdits: this.#inlineOptions().edits.enabled,
       includeInlineCompletions: !options.onlyInlineEdits,
       requestIssuedDateTime: startTime,
@@ -9921,16 +9940,13 @@ export class StandaloneEditor {
         const item = this.#inlineNormalize(source, list, defaultRange, {
           explicit, requestUuid, startTime, providerStartTime, providerEndTime,
           languageId: model.getLanguageId(),
-          selectedSuggestionInfo: !!options.selectedSuggestionInfo,
+          selectedSuggestionInfo: !!info,
           availableProviders: entries
             .map((e) => e.provider.displayName ?? e.provider.groupId)
             .filter((name) => name !== undefined && name !== null)
             .join(','),
-        });
+        }, position);
         if (item) list.items.push(item);
-      }
-      for (const item of list.items) {
-        item.visibleAtFetch = this.#inlineItemVisible(item, position);
       }
       return list;
     };
@@ -9949,8 +9965,8 @@ export class StandaloneEditor {
       pending.delete(entry);
       if (!list) continue;
       lists.push(list);
-      if (!explicit && list.items.some((item) => item.visibleAtFetch
-        && !this.#inlineIsEdit(item))) {
+      if (!explicit && list.items.some(
+        (item) => item.visibleAtFetch && !session.isEdit(item.number))) {
         shouldStopEarly = true;
       }
     }
@@ -9964,64 +9980,21 @@ export class StandaloneEditor {
     if (remaining > 0) {
       await new Promise((resolve) => setTimeout(resolve, remaining));
     }
-    if (seq !== state.seq || tokenSource.token.isCancellationRequested
-      || this.#model !== model || model.getVersionId() !== versionId
-      || this.#disposed) {
+    if (stale()) {
       this.#inlineDisposeLists(lists, { kind: 'tokenCancellation' });
       return false;
     }
-    state.lastFetchKey = fetchKey;
     const previousLists = state.lists;
-    // `createStateWithAppliedResults`: when a visible inline
-    // completion exists, inline edits are dropped, and vice versa;
-    // duplicates by semantic id keep the first. Lists whose items
-    // were not taken are disposed at once (`empty`/`notTaken`).
-    const allItems = lists.flatMap((list) => list.items);
-    // `includeInlineEdits`/`includeInlineCompletions` filtering and
-    // cross-file items, whose target model standalone Monaco cannot
-    // resolve (`Model not found`): they are never shown.
-    const eligible = allItems.filter((item) => {
-      if (item.crossFile) return false;
-      if (!context.includeInlineEdits
-        && (this.#inlineIsEdit(item) || item.source.showInlineEditMenu)) {
-        return false;
-      }
-      if (!context.includeInlineCompletions
-        && !(this.#inlineIsEdit(item) || item.source.showInlineEditMenu)) {
-        return false;
-      }
-      return true;
-    });
-    const preferInline = eligible.some(
-      (item) => !this.#inlineIsEdit(item) && item.visibleAtFetch);
-    const seenIds = new Set();
-    const taken = eligible.filter((item) => {
-      if (preferInline === this.#inlineIsEdit(item)) return false;
-      if (seenIds.has(item.id)) return false;
-      seenIds.add(item.id);
-      return true;
-    });
-    const takenLists = lists.filter(
-      (list) => list.items.some((item) => taken.includes(item)));
-    const untakenLists = lists.filter((list) => !takenLists.includes(list));
-    state.lists = takenLists;
-    state.items = taken;
-    state.lastTriggerKind = explicit ? 1 : 0;
-    state.suppressSuggestions = takenLists.find(
-      (list) => list.result.suppressSuggestions !== undefined)
-      ?.result.suppressSuggestions;
-    state.commands = takenLists.flatMap((list) => list.result.commands ?? []);
-    const visible = this.#inlineVisibleItems();
-    const preserved = visible.findIndex((item) => item.id === state.selectedId);
-    state.index = preserved >= 0 ? preserved : 0;
-    if (visible[state.index]) state.selectedId = visible[state.index].id;
+    const taken = session.take(this.#core, ...key, lists.map((list) =>
+      [list.items.map((item) => item.number), list.result.suppressSuggestions]),
+    context.includeInlineEdits, context.includeInlineCompletions);
+    state.lists = taken.lists.map((i) => lists[i]);
+    state.commands = state.lists.flatMap((list) => list.result.commands ?? []);
     this.#inlineDisposeLists(previousLists, { kind: 'other' });
-    for (const list of untakenLists) {
-      if (list.items.length && list.items.every((item) => item.crossFile)) {
-        continue;
-      }
-      this.#inlineDisposeLists([list],
-        { kind: list.items.length === 0 ? 'empty' : 'notTaken' });
+    for (const [i, kind] of taken.dropped) this.#inlineDisposeLists([lists[i]], { kind });
+    // Lists that are not disposed, as their items are for other files.
+    for (const list of lists) {
+      if (!list.disposed && !state.lists.includes(list)) this.#inlineRelease(list);
     }
     this.#inlineUpdateGhost();
     return !!state.ghost || !!state.editItem;
@@ -10036,124 +10009,30 @@ export class StandaloneEditor {
       : new Range(position.lineNumber, position.column, position.lineNumber, maxColumn);
   }
 
-  /** `toInlineSuggestData`: one provider item, normalised. */
-  #inlineNormalize(source, list, defaultRange, request) {
+  /** `toInlineSuggestData`: one provider item, kept by the session. */
+  #inlineNormalize(source, list, defaultRange, request, position) {
     if (!source || typeof source !== 'object') return null;
     const model = this.#model;
     const crossFile = !!(source.uri
       && source.uri.toString() !== model.uri.toString());
-    let insertText = '';
-    let snippetInfo = null;
-    let range = source.range ? Range.lift(source.range) : defaultRange;
-    let jumpToPosition = null;
-    if (source.jumpToPosition !== undefined) {
-      jumpToPosition = {
-        lineNumber: source.jumpToPosition.lineNumber,
-        column: source.jumpToPosition.column,
-      };
-      range = new Range(jumpToPosition.lineNumber, jumpToPosition.column,
-        jumpToPosition.lineNumber, jumpToPosition.column);
-    } else if (source.insertText !== undefined) {
-      if (typeof source.insertText === 'string') {
-        insertText = source.insertText;
-        if (source.completeBracketPairs) {
-          const line = model.getLineContent(range.startLineNumber);
-          const fixed = inlineFixBrackets(insertText, model.getLanguageId(),
-            line.substring(0, range.startColumn - 1));
-          const diff = fixed.length - insertText.length;
-          insertText = fixed;
-          if (diff !== 0) {
-            range = new Range(range.startLineNumber, range.startColumn,
-              range.endLineNumber, range.endColumn + diff);
-          }
-        }
-      } else if (source.insertText && typeof source.insertText.snippet === 'string') {
-        let snippet = source.insertText.snippet;
-        if (source.completeBracketPairs) {
-          const line = model.getLineContent(range.startLineNumber);
-          const fixed = inlineFixBrackets(snippet, model.getLanguageId(),
-            line.substring(0, range.startColumn - 1));
-          const diff = fixed.length - snippet.length;
-          snippet = fixed;
-          if (diff !== 0) {
-            range = new Range(range.startLineNumber, range.startColumn,
-              range.endLineNumber, range.endColumn + diff);
-          }
-        }
-        const expanded = expandSnippet(snippet, {});
-        insertText = expanded.text;
-        if (expanded.placeholders?.length) {
-          snippetInfo = { snippet };
-        }
-      } else {
-        return null;
-      }
-    } else if (!source.hint) {
-      return null;
-    }
-    return {
-      jumpToPosition,
-      hintOnly: source.insertText === undefined && !jumpToPosition,
-      crossFile,
+    const { provider } = list.entry;
+    const { session, items } = this.#inline;
+    const number = session.addItem(this.#core,
+      model ? position.lineNumber : 0, position.column, source, defaultRange,
+      model?.getLanguageId() ?? '', crossFile,
+      String(provider.displayName ?? provider.groupId ?? ''));
+    if (number < 0) return null;
+    const item = new InlineItem(session, number, {
       source,
       list,
       entry: list.entry,
-      edit: {
-        startLineNumber: range.startLineNumber,
-        startColumn: range.startColumn,
-        endLineNumber: range.endLineNumber,
-        endColumn: range.endColumn,
-        text: insertText,
-      },
-      snippetInfo,
       additionalTextEdits: source.additionalTextEdits ?? [],
       explicit: request.explicit,
       requestUuid: request.requestUuid,
       requestInfo: request,
-      shownAt: null,
-      shownDuration: 0,
-      telemetry: null,
-      id: `${range.startLineNumber},${range.startColumn}-${range.endLineNumber},`
-        + `${range.endColumn}:${insertText}`,
-      shown: false,
-      partialCount: 0,
-      partialRatio: 0,
-      partialCharacters: 0,
-      endOfLifeReported: false,
-      endOfLifeReason: null,
-    };
-  }
-
-  /** `InlineSuggestionItem.create`: an item is an inline edit when
-   * it says so, jumps, is hint-only, or targets another file. */
-  #inlineIsEdit(item) {
-    return !!(item.source.isInlineEdit || item.jumpToPosition
-      || item.hintOnly || item.crossFile);
-  }
-
-  #inlineItemVisible(item, position = this.getPosition()) {
-    const model = this.#model;
-    if (!model || !position || this.#inlineIsEdit(item)) return false;
-    if (item.source.showRange
-      && !Range.lift(item.source.showRange).containsPosition(position)) {
-      return false;
-    }
-    return inlineIsVisible({
-      edit: item.edit,
-      valueInRange: model.getValueInRange(item.edit, 1),
-      cursorLine: position.lineNumber,
-      cursorColumn: position.column,
-      lineIndentColumn: model.getLineIndentColumn(item.edit.startLineNumber),
     });
-  }
-
-  #inlineVisibleItems() {
-    return this.#inline.items.filter((item) => this.#inlineItemVisible(item));
-  }
-
-  #inlineSelectedItem() {
-    const visible = this.#inlineVisibleItems();
-    return visible[Math.min(this.#inline.index, visible.length - 1)] ?? null;
+    items.set(number, item);
+    return item;
   }
 
   /** The suggest widget's focused item as a single text edit. */
@@ -10184,454 +10063,108 @@ export class StandaloneEditor {
     };
   }
 
-  /** Recompute the ghost text and its rendering (`state` + view). */
+  /** Recompute what is shown and draw it. */
   #inlineUpdateGhost() {
     const state = this.#inline;
     if (!state) return;
-    const model = this.#model;
+    const session = this.#inlineSession();
     let ghost = null;
-    if (model && !this.#options.readOnly && !this.#disposed
-      && this.#composedLength === null
-      && !(this.#inlineOptions().suppressInSnippetMode && this.#snippet)) {
-      ghost = this.#inlineComputeGhost();
+    let editItem = null;
+    if (this.#model && !this.#disposed) {
+      const blocked = this.#composedLength !== null
+        || !!(this.#inlineOptions().suppressInSnippetMode && this.#snippet);
+      const suggest = this.#inlineSuggestEdit();
+      const layout = this.getLayoutInfo();
+      ghost = session.update(this.#core, suggest && {
+        edit: suggest.edit,
+        preview: !!this.#suggestOptions().preview,
+        previewMode: this.#suggestOptions().previewMode,
+      }, !!this.#options.readOnly, blocked,
+      (this.#options.fontSize || 14) * 0.6, layout.width - layout.contentLeft);
+      if (ghost) {
+        ghost.item = ghost.item === null ? null : state.items.get(ghost.item) ?? null;
+        ghost.suggestItem = ghost.fromSuggest ? suggest.item : null;
+      }
+      editItem = state.items.get(session.editItem) ?? null;
+    } else {
+      session.hide();
     }
     state.ghost = ghost;
-    const editItem = model && !this.#options.readOnly && !this.#disposed
-      ? this.#inlineComputeEdit(ghost) : null;
     state.editItem = editItem;
-    state.editPlan = editItem ? this.#inlineEditPlanFor(editItem) : null;
     this.#inlineRenderGhost(ghost);
-    this.#inlineRenderEdit(editItem, state.editPlan);
+    this.#inlineRenderEdit(editItem);
     if (editItem) this.#inlineSyncWidget(ghost, [], '');
-  }
-
-  #inlineComputeGhost() {
-    const state = this.#inline;
-    const model = this.#model;
-    const position = this.getPosition();
-    const suggest = this.#inlineSuggestEdit();
-    const conflict = this.#inlineOptions().experimental.showOnSuggestConflict;
-    if (suggest && conflict === 'never') {
-      // Augmentation of the suggest item, or its preview.
-      const suggestEdit = inlineRemoveCommonPrefix({
-        edit: suggest.edit,
-        valueInRange: model.getValueInRange(suggest.edit, 1),
-      });
-      let augmented = null;
-      for (const item of state.items) {
-        if (this.#inlineIsEdit(item)) continue;
-        const edit = inlineRemoveCommonPrefix({
-          edit: item.edit,
-          valueInRange: model.getValueInRange(item.edit, 1),
-          validRange: {
-            startLineNumber: item.edit.startLineNumber,
-            startColumn: item.edit.startColumn,
-            endLineNumber: suggest.edit.endLineNumber,
-            endColumn: suggest.edit.endColumn,
-          },
-        });
-        if (inlineEditAugments(edit, suggestEdit)) {
-          augmented = { item, edit };
-          break;
-        }
-      }
-      const previewEnabled = this.#suggestOptions().preview;
-      if (!augmented && !previewEnabled) return null;
-      const edit = augmented?.edit ?? suggestEdit;
-      const previewSuffix = augmented
-        ? edit.text.length - suggestEdit.text.length : 0;
-      const parts = this.#inlineGhostParts(
-        edit, this.#suggestOptions().previewMode, previewSuffix);
-      if (!parts) return null;
-      return {
-        line: edit.startLineNumber, parts, edit,
-        item: augmented?.item ?? null, suggestItem: suggest.item,
-        suggestEdit, edits: [edit],
-      };
-    }
-    if (!state.active) return null;
-    const item = this.#inlineSelectedItem();
-    if (!item) return null;
-    const parts = this.#inlineGhostParts(
-      item.edit, this.#inlineOptions().mode, 0);
-    if (!parts || parts.every((part) => part.text === '')) return null;
-    // Secondary cursors (`getSecondaryEdits`): replay the edit at
-    // each other cursor whose context matches the primary's.
-    const secondary = [];
-    const selections = this.getSelections() ?? [];
-    if (selections.length > 1 && item.edit.startLineNumber
-      === item.edit.endLineNumber) {
-      const primary = selections[0].getPosition();
-      const contextStart = Math.min(item.edit.startColumn, primary.column);
-      const contextEnd = Math.max(item.edit.endColumn, primary.column);
-      const primaryContext = model.getValueInRange(new Range(
-        primary.lineNumber, contextStart, primary.lineNumber, contextEnd), 1);
-      for (const selection of selections.slice(1)) {
-        const pos = selection.getPosition();
-        const startColumn = pos.column + (item.edit.startColumn - primary.column);
-        const endColumn = pos.column + (item.edit.endColumn - primary.column);
-        if (startColumn < 1) continue;
-        const context = model.getValueInRange(new Range(pos.lineNumber,
-          pos.column + (contextStart - primary.column), pos.lineNumber,
-          pos.column + (contextEnd - primary.column)), 1);
-        if (context !== primaryContext) continue;
-        const edit = {
-          startLineNumber: pos.lineNumber, startColumn,
-          endLineNumber: pos.lineNumber, endColumn,
-          text: item.edit.text,
-        };
-        const secondaryParts = inlineComputeGhostText({
-          edit,
-          sourceLine: model.getLineContent(pos.lineNumber),
-          valueInRange: model.getValueInRange(edit, 1),
-          mode: this.#inlineOptions().mode,
-          cursorColumn: pos.column,
-          previewSuffixLength: 0,
-        });
-        if (secondaryParts?.some((part) => part.text !== '')) {
-          secondary.push({ line: pos.lineNumber, parts: secondaryParts, edit });
-        }
-      }
-    }
-    return {
-      line: item.edit.startLineNumber, parts, edit: item.edit,
-      item, suggestItem: null,
-      edits: [item.edit, ...secondary.map((entry) => entry.edit)],
-      secondary,
-    };
-  }
-
-  #inlineGhostParts(edit, mode, previewSuffixLength) {
-    const model = this.#model;
-    const position = this.getPosition();
-    const clamped = {
-      ...edit,
-      endColumn: Math.min(edit.endColumn,
-        model.getLineMaxColumn(edit.endLineNumber)),
-    };
-    return inlineComputeGhostText({
-      edit: clamped,
-      sourceLine: model.getLineContent(edit.startLineNumber),
-      valueInRange: model.getValueInRange(clamped, 1),
-      mode,
-      cursorColumn: position.lineNumber === edit.startLineNumber
-        ? position.column : 0,
-      previewSuffixLength,
-    });
   }
 
   /** Ghost decorations, additional lines and toolbar sync. */
   #inlineRenderGhost(ghost) {
     const state = this.#inline;
-    if (ghost && state.lastTriggerKind === 0
+    const { session } = state;
+    if (ghost && session.lastTriggerKind === 0
       && validatedQuickSuggestions(this.#options.quickSuggestions).other
         === 'offWhenInlineCompletions') {
-      state.quickWaiting = true;
+      session.quickWaiting = true;
     }
     const model = this.#model;
-    const options = this.#inlineOptions();
-    const decorations = [];
-    let additionalLines = [];
-    let ghostClass = '';
-    if (ghost && model) {
-      const lineContent = model.getLineContent(ghost.line);
-      const viewData = inlineGhostTextViewData({
-        parts: ghost.parts, lineContent,
-        cursorColumn: this.getSelection()?.startColumn ?? 1,
-      });
-      additionalLines = viewData.additionalLines;
-      const allText = ghost.parts.map((part) => part.text).join('');
-      const nonWhitespace = allText.replace(/\s/g, '').length;
-      if (ghost.item?.source.warning) ghostClass += ' warning';
-      if (nonWhitespace > 0 && nonWhitespace < 3) ghostClass += ' short-text';
-      else if (options.syntaxHighlightingEnabled) ghostClass += ' syntax-highlighted';
-      if (viewData.hiddenRange) {
-        decorations.push({
-          range: new Range(ghost.line, viewData.hiddenRange[0],
-            ghost.line, viewData.hiddenRange[1]),
-          options: { inlineClassName: 'ghost-text-hidden', description: 'ghost-text-hidden' },
-        });
-      }
-      const pushGhostText = (line, column, text, preview) => {
-        let extra = ghostClass;
-        if (text.length < 5) extra += ' short-text';
-        const base = (preview
-          ? 'ghost-text-decoration-preview' : 'ghost-text-decoration') + extra;
-        // Syntax-tokenized ghost text: one injected span per token
-        // of the proposed line, each with its `mtk` class.
-        if (options.syntaxHighlightingEnabled && !ghostClass.includes('warning')) {
-          const content = model.getLineContent(line);
-          const proposed = content.substring(0, column - 1) + text
-            + content.substring(column - 1);
-          for (const span of this.#inlineSyntaxSpans(
-            proposed, column - 1, text.length)) {
-            decorations.push({
-              range: new Range(line, column, line, column),
-              options: {
-                description: 'ghost-text-decoration',
-                after: {
-                  content: span.text,
-                  inlineClassName: `${span.className} ${base}`,
-                  cursorStops: 0,
-                },
-                showIfCollapsed: true,
-              },
-            });
-          }
-          return;
-        }
-        decorations.push({
-          range: new Range(line, column, line, column),
-          options: {
-            description: 'ghost-text-decoration',
-            after: {
-              content: text,
-              inlineClassName: base,
-              cursorStops: 0, // InjectedTextCursorStops.Left
-            },
-            showIfCollapsed: true,
-          },
-        });
-      };
-      for (const inlineText of viewData.inlineTexts) {
-        if (inlineText.text === '') continue;
-        pushGhostText(ghost.line, inlineText.column,
-          inlineText.text, inlineText.preview);
-      }
-      for (const entry of ghost.secondary ?? []) {
-        for (const part of entry.parts) {
-          const firstLine = part.text.split('\n')[0];
-          if (firstLine) pushGhostText(entry.line, part.column, firstLine, false);
-        }
-      }
+    const view = ghost && model
+      ? this.#inlineSession().ghostView(this.#core, model.getLanguageId()) : null;
+    const decorations = (view?.decorations ?? []).map(
+      ({ range, options }) => ({ range: Range.lift(range), options }));
+    const additionalLines = view?.additionalLines ?? [];
+    if (view) {
       ghost.additionalLines = additionalLines;
-      if (ghost.item && !ghost.item.shown) {
-        ghost.item.shown = true;
-        ghost.item.shownAt = Date.now();
-        ghost.item.telemetry = viewData.telemetry;
-        ghost.item.editKind = inlineEditKind({
-          oldText: model.getValueInRange(ghost.item.edit, 1),
-          newText: ghost.item.edit.text,
-          lineContent,
-          insertColumn: ghost.item.edit.startColumn,
+      const { item } = ghost;
+      if (item && !item.shown) {
+        item.shown = true;
+        item.shownAt = Date.now();
+        item.telemetry = view.telemetry;
+        const { edit } = item;
+        item.editKind = inlineEditKind({
+          oldText: model.getValueInRange(edit, 1),
+          newText: edit.text,
+          lineContent: model.getLineContent(ghost.line),
+          insertColumn: edit.startColumn,
         });
-        const provider = ghost.item.entry.provider;
         try {
-          const telemetry = viewData.telemetry;
-          provider.handleItemDidShow?.(ghost.item.list.result, ghost.item.source,
-            ghost.item.edit.text, new EditDeltaInfo(
+          const telemetry = view.telemetry;
+          item.entry.provider.handleItemDidShow?.(item.list.result, item.source,
+            edit.text, new EditDeltaInfo(
               telemetry.lineCountModified, telemetry.lineCountOriginal,
               telemetry.characterCountModified, telemetry.characterCountOriginal));
         } catch { /* provider errors are reported, not thrown */ }
-        const shownCommand = ghost.item.source.shownCommand;
+        const shownCommand = item.source.shownCommand;
         if (shownCommand) {
           this.trigger('inlineCompletion', shownCommand.id, shownCommand.arguments);
         }
       }
-      state.shownItem = ghost.item;
+      state.shownItem = item;
     } else {
       state.shownItem = null;
-      state.sessionColumn = null;
-      state.sessionLine = null;
+      session.forgetGhost();
     }
     state.decorationIds = this.deltaDecorations(state.decorationIds, decorations);
-    this.#inlineSyncWidget(ghost, additionalLines, ghostClass);
+    this.#inlineSyncWidget(ghost, additionalLines, view?.class ?? '');
     this.#render();
   }
 
-  /** The shown inline edit item (`_inlineSuggestionItems.inlineEdit`):
-   * the last edit item, suppressed by a visible ghost completion. */
-  #inlineComputeEdit(ghost) {
-    const state = this.#inline;
-    if (!state.active || ghost?.item) return null;
-    let editItem = null;
-    for (const item of state.items) {
-      if (this.#inlineIsEdit(item)) editItem = item;
-    }
-    if (!editItem) return null;
-    if (this.#inlineVisibleItems().length) return null;
-    return editItem;
-  }
-
-  /** The render plan for the shown inline edit, from the core. */
-  #inlineEditPlanFor(item) {
+  /** The decorations of the shown inline edit. */
+  #inlineRenderEdit(item) {
     const state = this.#inline;
     const model = this.#model;
-    const options = this.#inlineOptions();
-    const position = this.getPosition();
-    const edit = item.edit;
-    const originalLines = [];
-    for (let line = edit.startLineNumber; line <= edit.endLineNumber; line++) {
-      originalLines.push(model.getLineContent(line));
-    }
-    const showCollapsed = !item.source.hint && !item.jumpToPosition
-      && options.edits.showCollapsed
-      && state.jumpedToId !== item.id;
-    const layout = this.getLayoutInfo();
-    const charWidth = (this.#options.fontSize || 14) * 0.6;
-    const modifiedWidth = Math.max(...originalLines.map((l) => l.length), 0)
-      * charWidth;
-    const plan = inlineEditPlan({
-      edit,
-      original: item.jumpToPosition || item.hintOnly
-        ? '' : model.getValueInRange(edit, 1),
-      originalLines,
-      cursorLine: position.lineNumber,
-      cursorColumn: position.column,
-      showCollapsed,
-      renderSideBySide: options.edits.renderSideBySide,
-      allowCodeShifting: options.edits.allowCodeShifting,
-      fitsSideBySide: modifiedWidth * 2
-        < layout.width - layout.contentLeft,
-      inAcceptFlow: state.inAcceptFlow,
-      jumpedTo: state.jumpedToId === item.id,
-      tabShouldIndent: this.#inlineTabShouldIndent(),
-    });
-    if (item.jumpToPosition) plan.kind = 'jumpTo';
-    else if (item.hintOnly) plan.kind = 'custom';
-    else if (item.source.hint && state.jumpedToId !== item.id) {
-      plan.kind = 'custom';
-    }
-    return plan;
-  }
-
-  #inlineTabShouldIndent() {
-    const model = this.#model;
-    return (this.getSelections() ?? []).some((selection) => {
-      if (selection.isEmpty()) {
-        return model.getLineLength(selection.startLineNumber) === 0;
-      }
-      if (selection.startLineNumber !== selection.endLineNumber) return true;
-      const indentColumn = model.getLineIndentColumn(selection.startLineNumber);
-      const lastNonWs = model.getLineLastNonWhitespaceColumn(
-        selection.startLineNumber);
-      const end = Math.max(lastNonWs, indentColumn);
-      return selection.startColumn <= indentColumn
-        && selection.endColumn >= end;
-    });
-  }
-
-  /** Inline edit decorations + widget sync (`InlineEditsView`). */
-  #inlineRenderEdit(item, plan) {
-    const state = this.#inline;
-    const model = this.#model;
-    const decorations = [];
-    if (item && plan && model) {
-      const edit = item.edit;
-      if (plan.kind === 'jumpTo') {
-        decorations.push({
-          range: new Range(edit.startLineNumber, edit.startColumn,
-            edit.startLineNumber, edit.startColumn),
-          options: {
-            description: 'inline-edit-jump-to-decoration',
-            inlineClassNameAffectsLetterSpacing: true,
-            before: {
-              content: '          ',
-              inlineClassName: 'inline-edit-jump-to-decoration',
-            },
-            showIfCollapsed: true,
-          },
-        });
-      } else if (!item.hintOnly) {
-        for (const change of plan.inner) {
-          const range = Range.lift(change.originalRange);
-          const singleLine = range.startLineNumber === range.endLineNumber;
-          if (change.original && plan.kind !== 'wordReplacements'
-            && plan.kind !== 'collapsed') {
-            decorations.push({
-              range,
-              options: {
-                description: 'char-delete',
-                inlineClassName: 'inlineCompletions-char-delete'
-                  + (plan.kind === 'insertionInline' && singleLine
-                    ? ' single-line-inline' : '')
-                  + '',
-                showIfCollapsed: true,
-              },
-            });
-          }
-          if (!change.original && change.modified
-            && plan.kind === 'insertionInline') {
-            decorations.push({
-              range,
-              options: {
-                description: 'char-delete',
-                after: {
-                  content: '',
-                  inlineClassName:
-                    'inlineCompletions-char-delete empty single-line-inline',
-                  cursorStops: 0,
-                },
-                showIfCollapsed: true,
-              },
-            });
-          }
-          if (change.modified && plan.kind !== 'insertionInline'
-            && plan.kind !== 'wordReplacements'
-            && plan.kind !== 'collapsed') {
-            decorations.push({
-              range: new Range(range.endLineNumber, range.endColumn,
-                range.endLineNumber, range.endColumn),
-              options: {
-                description: 'char-insert',
-                after: {
-                  content: '',
-                  inlineClassName: 'inlineCompletions-char-insert',
-                  cursorStops: 0,
-                },
-                showIfCollapsed: true,
-              },
-            });
-          }
-          if (change.modified && plan.kind === 'insertionInline') {
-            // Syntax-tokenized inserted text, as the diff view does.
-            const line = model.getLineContent(range.startLineNumber);
-            const proposed = line.substring(0, range.startColumn - 1)
-              + change.modified + line.substring(range.startColumn - 1);
-            const spans = this.#inlineSyntaxSpans(
-              proposed, range.startColumn - 1, change.modified.length);
-            for (const span of spans) {
-              decorations.push({
-                range: new Range(range.startLineNumber, range.startColumn,
-                  range.startLineNumber, range.startColumn),
-                options: {
-                  description: 'inserted-text',
-                  after: {
-                    content: span.text,
-                    inlineClassName: `${span.className} `
-                      + 'inlineCompletions-char-insert single-line-inline'
-                      + (span.first ? ' start' : '')
-                      + (span.last ? ' end' : ''),
-                    cursorStops: 0,
-                  },
-                  showIfCollapsed: true,
-                },
-              });
-            }
-          }
-        }
-        if (plan.kind === 'deletion' && plan.inner.length === 0) {
-          decorations.push({
-            range: Range.lift(edit),
-            options: {
-              description: 'char-delete',
-              inlineClassName: 'inlineCompletions-char-delete',
-              showIfCollapsed: true,
-            },
-          });
-        }
-      }
-      if (!item.shown) {
+    let decorations = [];
+    if (item && model) {
+      const session = this.#inlineSession();
+      decorations = session.editDecorations(this.#core, model.getLanguageId())
+        .map(({ range, options }) => ({ range: Range.lift(range), options }));
+      const shown = item.shown ? null : session.editShown();
+      if (shown) {
         item.shown = true;
         item.shownAt = Date.now();
-        const updated = item.jumpToPosition || item.hintOnly
-          ? '' : plan.updatedInsertText;
         try {
           item.entry.provider.handleItemDidShow?.(
-            item.list.result, item.source, updated,
-            new EditDeltaInfo(plan.modifiedLines.length,
-              Math.max(1, edit.endLineNumber - edit.startLineNumber + 1),
-              plan.characterCountModified, plan.characterCountOriginal));
+            item.list.result, item.source, shown.text,
+            new EditDeltaInfo(shown.lineCountModified, shown.lineCountOriginal,
+              shown.characterCountModified, shown.characterCountOriginal));
         } catch { /* provider errors are reported, not thrown */ }
         const shownCommand = item.source.shownCommand;
         if (shownCommand) {
@@ -10645,124 +10178,19 @@ export class StandaloneEditor {
       state.editDecorationIds, decorations);
   }
 
-  /** Token spans of `proposed` covering [from, from+length). */
-  #inlineSyntaxSpans(proposed, from, length) {
-    const model = this.#model;
-    let spans;
-    try {
-      spans = inlineGhostTokenSpans(proposed, model.getLanguageId());
-    } catch {
-      spans = [];
-    }
-    if (!spans?.length) {
-      return [{ text: proposed.substring(from, from + length),
-        className: 'mtk1', first: true, last: true }];
-    }
-    const out = [];
-    let offset = 0;
-    for (const span of spans) {
-      const start = offset;
-      const end = offset + span.text.length;
-      offset = end;
-      const overlapStart = Math.max(start, from);
-      const overlapEnd = Math.min(end, from + length);
-      if (overlapEnd <= overlapStart) continue;
-      out.push({
-        text: span.text.substring(overlapStart - start, overlapEnd - start),
-        className: span.className,
-      });
-    }
-    if (!out.length) {
-      return [{ text: proposed.substring(from, from + length),
-        className: 'mtk1', first: true, last: true }];
-    }
-    out[0].first = true;
-    out[out.length - 1].last = true;
-    return out;
-  }
-
-  /** Geometry + content for the Rust inline-edit DOM. */
-  #inlineEditSync(item, plan) {
-    if (!item || !plan || !this.#model) return null;
-    const state = this.#inline;
-    const model = this.#model;
-    const root = this.#root.getBoundingClientRect();
-    const lineHeight = this.#lineHeight();
-    const layout = this.getLayoutInfo();
-    const edit = item.edit;
-    const targetLine = item.source.hint?.range?.startLineNumber
-      ?? edit.startLineNumber;
-    const caret = this.#caretBox(targetLine, 1);
-    const top = caret ? caret.top - root.top : 0;
-    const position = this.getPosition();
-    const far = Math.abs(position.lineNumber - targetLine) > 1;
-    const options = this.#inlineOptions();
-    const modifiedLines = plan.modifiedLines.map((text) => ({
-      text,
-      spans: this.#inlineSyntaxSpans(text, 0, text.length)
-        .map((span) => ({ text: span.text, className: span.className })),
-    }));
-    const grown = plan.grown.map((g) => ({
-      text: g.text,
-      left: (this.#caretBox(g.startLineNumber, g.startColumn)?.left
-        ?? root.left) - root.left,
-      top: (this.#caretBox(g.startLineNumber, g.startColumn)?.top
-        ?? root.top) - root.top,
-    }));
-    return {
-      kind: plan.kind,
-      tabAction: item.jumpToPosition ? 'jump'
-        : item.hintOnly ? 'inactive' : plan.tabAction,
-      gutterLine: targetLine,
-      gutterTop: top,
-      gutterWidth: layout.contentLeft,
-      lineHeight,
-      contentLeft: layout.contentLeft - this.#scroller.scrollLeft,
-      top,
-      modifiedLines,
-      grown,
-      hintContent: item.source.hint?.content ?? '',
-      hintStyle: item.source.hint?.style ?? 0,
-      menuOpen: state.menuOpen,
-      displayName: item.entry.provider.displayName
-        ?? item.entry.provider.groupId ?? '',
-      showCollapsed: options.edits.showCollapsed,
-      longDistance: far && options.edits.showLongDistanceHint
-        && !item.hintOnly
-        && !this.getVisibleRanges().some((range) =>
-          targetLine >= range.startLineNumber
-          && targetLine <= range.endLineNumber),
-      filename: model.uri.path.split('/').pop() ?? '',
-      jumpLeft: (this.#caretBox(edit.startLineNumber, edit.startColumn)?.left
-        ?? root.left) - root.left,
-    };
-  }
-
-  /** Jump to the shown inline edit (`jump` command / Tab). */
+  /** Accept the shown inline edit, or jump to it (`jump` command / Tab). */
   #inlineJump() {
     const state = this.#inline;
     const item = state.editItem;
     if (!item) return false;
-    const target = item.jumpToPosition ?? {
-      lineNumber: item.edit.startLineNumber,
-      column: item.edit.startColumn,
-    };
-    state.jumpedToId = item.id;
-    state.menuOpen = false;
+    const target = state.session.jump(item.number);
     this.setSelections([new Selection(target.lineNumber, target.column,
       target.lineNumber, target.column)], 'inlineCompletionJump');
     this.revealPositionInCenterIfOutsideViewport(target);
     this.focus();
     if (item.jumpToPosition) {
       // Accepting a jump reports accepted and stops.
-      const lists = state.lists;
-      state.active = false;
-      state.lists = [];
-      state.items = [];
-      state.editItem = null;
-      state.editPlan = null;
-      this.#inlineRenderEdit(null, null);
-      this.#inlineSyncWidget(null, [], '');
+      const lists = this.#inlineFinish();
       this.#inlineReportEndOfLife(item, { kind: 0 });
       this.#inlineDisposeLists(lists, { kind: 'other' });
     } else {
@@ -10771,61 +10199,55 @@ export class StandaloneEditor {
     return true;
   }
 
+  /** An accept or a jump ends the session: answers the lists to dispose. */
+  #inlineFinish() {
+    const state = this.#inline;
+    const { lists } = state;
+    state.session.finish();
+    state.lists = [];
+    state.editItem = null;
+    this.#inlineRenderEdit(null);
+    this.#inlineSyncWidget(null, [], '');
+    return lists;
+  }
+
   /** Accept the shown inline edit. */
   #inlineAcceptEdit(alternativeAction = false) {
     const state = this.#inline;
+    const { session } = state;
     const item = state.editItem;
     if (!item) return false;
     if (item.jumpToPosition) return this.#inlineJump();
     if (item.hintOnly) {
-      const lists = state.lists;
-      state.active = false;
-      state.lists = [];
-      state.items = [];
-      state.editItem = null;
-      state.editPlan = null;
-      this.#inlineRenderEdit(null, null);
-      this.#inlineSyncWidget(null, [], '');
-      state.lastFetchKey = null;
+      const lists = this.#inlineFinish();
+      session.forgetFetch();
       this.#inlineReportEndOfLife(item, { kind: 0, alternativeAction });
       this.#inlineDisposeLists(lists, { kind: 'other' });
       this.#inlineTriggerAutomatic(true);
       return true;
     }
-    const plan = state.editPlan ?? this.#inlineEditPlanFor(item);
-    state.accepting = true;
+    session.accepting = true;
     this.pushUndoStop();
-    const edits = [
-      { range: Range.lift(item.edit), text: item.edit.text },
-      ...item.additionalTextEdits.map((edit) => ({
-        range: Range.lift(edit.range), text: edit.text ?? '',
-        forceMoveMarkers: edit.forceMoveMarkers,
+    const { edit } = item;
+    this.executeEdits('inlineCompletionAccept', [
+      { range: Range.lift(edit), text: edit.text },
+      ...item.additionalTextEdits.map((extra) => ({
+        range: Range.lift(extra.range), text: extra.text ?? '',
+        forceMoveMarkers: extra.forceMoveMarkers,
       })),
-    ];
-    this.executeEdits('inlineCompletionAccept', edits);
+    ]);
     if (item.source.hint === undefined) {
       // Cursor at the end of the minimal (inner) edit.
-      const last = plan.inner[plan.inner.length - 1];
-      const end = last
-        ? { lineNumber: last.modifiedRange.endLineNumber,
-            column: last.modifiedRange.endColumn }
-        : this.#inlineEditEnd(item.edit);
+      const end = session.editEnd(item.number);
       this.setSelections([new Selection(end.lineNumber, end.column,
         end.lineNumber, end.column)], 'inlineCompletionAccept');
     }
-    state.accepting = false;
-    state.inAcceptFlow = true;
-    state.lastFetchKey = null;
+    session.accepting = false;
+    session.inAcceptFlow = true;
+    session.forgetFetch();
+    session.menuOpen = false;
     const command = item.source.command;
-    const lists = state.lists;
-    state.active = false;
-    state.lists = [];
-    state.items = [];
-    state.editItem = null;
-    state.editPlan = null;
-    state.menuOpen = false;
-    this.#inlineRenderEdit(null, null);
-    this.#inlineSyncWidget(null, [], '');
+    const lists = this.#inlineFinish();
     if (command) {
       this.trigger('inlineCompletion', command.id, command.arguments);
     }
@@ -10838,59 +10260,25 @@ export class StandaloneEditor {
   #inlineSyncWidget(ghost, additionalLines, ghostClass) {
     const state = this.#inline;
     if (!this.#rustView) return;
-    const options = this.#inlineOptions();
-    const toolbarVisible = !!ghost && (options.showToolbar === 'always'
-      || (options.showToolbar === 'onHover' && state.hoverToolbar));
-    const editSync = this.#inlineEditSync(state.editItem, state.editPlan);
-    if (!additionalLines.length && !toolbarVisible && !editSync
-      && !state.widgetCreated) return;
+    const session = this.#inlineSession();
+    if (!session.needsWidget(!!ghost, additionalLines.length)) return;
     const root = this.#root.getBoundingClientRect();
-    const lineHeight = this.#lineHeight();
-    let left = 0;
-    let top = 0;
-    let toolbarLeft = 0;
-    let toolbarTop = 0;
-    if (ghost) {
-      const layout = this.getLayoutInfo();
-      const caret = this.#caretBox(ghost.line, 1);
-      left = layout.contentLeft - this.#scroller.scrollLeft;
-      top = caret ? caret.top - root.top + lineHeight : 0;
-      const firstColumn = ghost.parts[0]?.column ?? 1;
-      if (state.sessionLine !== ghost.line) {
-        state.sessionLine = ghost.line;
-        state.sessionColumn = null;
-      }
-      state.sessionColumn = Math.min(firstColumn, state.sessionColumn ?? Infinity);
-      const anchor = this.#caretBox(ghost.line, state.sessionColumn);
-      toolbarLeft = anchor ? anchor.left - root.left : left;
-      toolbarTop = anchor ? Math.max(0, anchor.top - root.top - lineHeight - 8) : 0;
-    }
-    const visible = this.#inlineVisibleItems();
-    const warning = ghost?.item?.source.warning;
-    state.widgetCreated = true;
-    this.#rustView.updateInlineWidget(JSON.stringify({
-      additionalLines,
-      ghostClass,
-      left,
-      top,
-      lineHeight,
-      fontFamily: options.fontFamily === 'default'
-        ? this.#options.fontFamily : options.fontFamily,
-      fontSize: this.#options.fontSize || 14,
-      toolbarVisible,
-      toolbarLeft,
-      toolbarTop,
-      countLabel: state.lastTriggerKind === 1 && visible.length
-        ? `${Math.min(state.index, visible.length - 1) + 1}/${visible.length}` : '',
-      prevNextEnabled: visible.length > 1,
-      warning: warning
-        ? (typeof warning.message === 'string'
-          ? warning.message : warning.message?.value ?? '') : '',
-      commands: state.commands.map((command, index) => ({
-        title: command.command?.title ?? '', index,
-      })),
-      edit: editSync,
-    }));
+    const layout = this.getLayoutInfo();
+    const model = this.#model;
+    this.#rustView.updateInlineWidget(session.widget(this.#core, !!ghost,
+      additionalLines, ghostClass, {
+        rootLeft: root.left,
+        rootTop: root.top,
+        lineHeight: this.#lineHeight(),
+        contentLeft: layout.contentLeft,
+        scrollLeft: this.#scroller.scrollLeft,
+        fontFamily: this.#options.fontFamily,
+        fontSize: this.#options.fontSize || 14,
+        languageId: model?.getLanguageId() ?? '',
+        visibleRanges: session.editItem >= 0 ? this.getVisibleRanges() : [],
+        filename: model?.uri.path.split('/').pop() ?? '',
+        commands: state.commands.map((command) => command.command?.title ?? ''),
+      }, (line, column) => this.#caretBox(line, column)));
   }
 
   /** Zone height the additional ghost lines reserve below their line. */
@@ -10905,9 +10293,9 @@ export class StandaloneEditor {
 
   #inlineFlushPendingDispose() {
     const state = this.#inline;
-    if (state.pendingDispose?.length) {
+    if (state.pendingDispose) {
       const lists = state.pendingDispose;
-      state.pendingDispose = [];
+      state.pendingDispose = null;
       this.#inlineDisposeLists(lists, { kind: 'other' });
     }
   }
@@ -10915,24 +10303,17 @@ export class StandaloneEditor {
   #inlineStop(reason = 'automatic', deferDispose = false) {
     const state = this.#inline;
     this.#inlineFlushPendingDispose();
-    state.seq += 1;
+    const rejectedItem = state.ghost?.item ?? state.editItem ?? state.shownItem;
+    state.session.stop();
     state.tokenSource?.cancel();
     state.tokenSource = null;
-    state.active = false;
-    state.lastFetchKey = null;
-    const lists = state.lists;
-    const rejectedItem = state.ghost?.item ?? state.editItem ?? state.shownItem;
+    const { lists } = state;
     state.lists = [];
-    state.items = [];
-    state.selectedId = null;
-    state.index = 0;
     state.ghost = null;
     state.editItem = null;
-    state.editPlan = null;
-    state.menuOpen = false;
     state.shownItem = null;
     this.#inlineRenderGhost(null);
-    this.#inlineRenderEdit(null, null);
+    this.#inlineRenderEdit(null);
     if (reason === 'explicitCancel' && rejectedItem) {
       this.#inlineReportEndOfLife(rejectedItem, { kind: 1 });
     }
@@ -10942,73 +10323,64 @@ export class StandaloneEditor {
     } else {
       this.#inlineDisposeLists(lists, { kind: 'other' });
     }
-    if (reason === 'explicitCancel' && state.quickWaiting) {
-      state.quickWaiting = false;
+    if (reason === 'explicitCancel' && state.session.quickWaiting) {
+      state.session.quickWaiting = false;
       this.#inlineTriggerAutomatic();
     }
   }
 
   async #inlineDelta(delta) {
     await this.#inlineTrigger({ explicit: true });
-    const visible = this.#inlineVisibleItems();
-    if (visible.length === 0) return;
-    const state = this.#inline;
-    state.index = (state.index + delta + visible.length) % visible.length;
-    state.selectedId = visible[state.index].id;
+    if (!this.#model || this.#disposed) return;
+    if (!this.#inlineSession().step(this.#core, delta)) return;
     this.#inlineUpdateGhost();
   }
 
   /** Accept the shown inline completion (`accept`). */
   #inlineAccept(alternativeAction = false, source = 'api') {
     const state = this.#inline;
-    const ghost = state.ghost;
+    const { session, ghost } = state;
     if (!ghost?.item || ghost.parts.every((part) => part.text === '')) return false;
     const item = ghost.item;
-    state.accepting = true;
+    session.accepting = true;
     this.pushUndoStop();
-    if (item.snippetInfo) {
-      const edits = [
-        { range: Range.lift(item.edit), text: '' },
-        ...item.additionalTextEdits,
-      ];
-      this.executeEdits('inlineCompletionAccept', edits);
+    const snippet = session.snippet(item.number);
+    if (snippet !== undefined) {
+      const { edit } = item;
+      this.executeEdits('inlineCompletionAccept',
+        [{ range: Range.lift(edit), text: '' }, ...item.additionalTextEdits]);
       this.setPosition({
-        lineNumber: item.edit.startLineNumber, column: item.edit.startColumn,
+        lineNumber: edit.startLineNumber, column: edit.startColumn,
       }, 'inlineCompletionAccept');
-      this.#snippetInsert(item.snippetInfo.snippet, { undoStopBefore: false });
+      this.#snippetInsert(snippet, { undoStopBefore: false });
     } else {
-      const edits = [
-        { range: Range.lift(item.edit), text: item.edit.text },
-        ...(ghost.secondary ?? []).map((entry) => ({
+      const { edit } = item;
+      this.executeEdits('inlineCompletionAccept', [
+        { range: Range.lift(edit), text: edit.text },
+        ...ghost.secondary.map((entry) => ({
           range: Range.lift(entry.edit), text: entry.edit.text,
         })),
-        ...item.additionalTextEdits.map((edit) => ({
-          range: Range.lift(edit.range), text: edit.text ?? '',
-          forceMoveMarkers: edit.forceMoveMarkers,
+        ...item.additionalTextEdits.map((extra) => ({
+          range: Range.lift(extra.range), text: extra.text ?? '',
+          forceMoveMarkers: extra.forceMoveMarkers,
         })),
-      ];
-      this.executeEdits('inlineCompletionAccept', edits);
+      ]);
       if (item.source.hint === undefined) {
-        const end = this.#inlineEditEnd(item.edit);
-        const selections = [new Selection(
-          end.lineNumber, end.column, end.lineNumber, end.column)];
-        for (const entry of ghost.secondary ?? []) {
-          const secondaryEnd = this.#inlineEditEnd(entry.edit);
-          selections.push(new Selection(secondaryEnd.lineNumber,
-            secondaryEnd.column, secondaryEnd.lineNumber,
-            secondaryEnd.column));
-        }
-        this.setSelections(selections, 'inlineCompletionAccept');
+        // The change has moved the edit's range, so read it again.
+        const ends = [item.edit, ...ghost.secondary.map((entry) => entry.edit)]
+          .map((accepted) => inlineEndOfEdit(accepted));
+        this.setSelections(ends.map((end) => new Selection(
+          end.lineNumber, end.column, end.lineNumber, end.column)),
+        'inlineCompletionAccept');
       }
     }
-    state.accepting = false;
+    session.accepting = false;
     const command = item.source.command;
     // Reset before invoking the command, as Monaco does, but the
     // end-of-life report and disposal follow it.
-    const lists = state.lists;
-    state.active = false;
+    const { lists } = state;
+    session.finish();
     state.lists = [];
-    state.items = [];
     state.ghost = null;
     this.#inlineRenderGhost(null);
     if (command) {
@@ -11020,69 +10392,30 @@ export class StandaloneEditor {
     return true;
   }
 
-  #inlineEditEnd(edit) {
-    const lines = edit.text.split(/\r\n|\r|\n/);
-    if (lines.length === 1) {
-      return {
-        lineNumber: edit.startLineNumber,
-        column: edit.startColumn + lines[0].length,
-      };
-    }
-    return {
-      lineNumber: edit.startLineNumber + lines.length - 1,
-      column: lines[lines.length - 1].length + 1,
-    };
-  }
-
   /** Accept the next word or line (`acceptNextWord`/`acceptNextLine`). */
   #inlineAcceptNext(kind) {
-    const state = this.#inline;
-    const ghost = state.ghost;
+    const { session, ghost } = this.#inline;
     if (!ghost?.item || ghost.parts.every((part) => part.text === '')) return false;
     const item = ghost.item;
-    if (item.snippetInfo) return this.#inlineAccept(false);
-    const firstPart = ghost.parts[0];
-    const ghostText = firstPart.text;
-    let wordMatch = null;
-    if (kind === 'word') {
-      const match = ghostText.match(
-        /(-?\d*\.\d\w*)|([^\`\~\!\@\#\%\^\&\*\(\)\-\=\+\[\{\]\}\\\|\;\:\'\"\,\.\<\>\/\?\s]+)/);
-      if (match) wordMatch = { index: match.index, length: match[0].length };
-    }
-    const acceptUntil = inlineAcceptNextIndex({
-      text: ghostText, kind, wordMatch,
-    });
-    if (acceptUntil === ghostText.length && ghost.parts.length === 1) {
-      return this.#inlineAccept(false);
-    }
-    const partial = ghostText.substring(0, acceptUntil);
-    const cursor = this.getPosition();
-    const replaceRange = new Range(
-      cursor.lineNumber, cursor.column, ghost.line, firstPart.column);
-    const newText = this.#model.getValueInRange(replaceRange, 1) + partial;
-    state.acceptingPartially = true;
-    let end;
+    const next = session.acceptNext(this.#core, kind === 'line');
+    if (next.kind === 'all') return this.#inlineAccept(false);
+    if (next.kind !== 'partial') return false;
+    session.acceptingPartially = true;
+    const { end } = next;
     try {
       this.pushUndoStop();
       this.executeEdits('inlineCompletionPartialAccept',
-        [{ range: replaceRange, text: newText }]);
-      end = this.#inlineEditEnd({
-        startLineNumber: cursor.lineNumber, startColumn: cursor.column, text: newText,
-      });
+        [{ range: Range.lift(next.replace), text: next.text }]);
       this.setSelections([new Selection(end.lineNumber, end.column,
         end.lineNumber, end.column)], 'inlineCompletionPartialAccept');
       this.revealPositionInCenterIfOutsideViewport(end);
     } finally {
-      state.acceptingPartially = false;
+      session.acceptingPartially = false;
     }
-    const acceptedRange = new Range(item.edit.startLineNumber, item.edit.startColumn,
-      end.lineNumber, end.column);
-    const acceptedLength = this.#model.getValueInRange(acceptedRange, 1).length;
-    item.partialCount++;
-    item.partialCharacters += acceptUntil;
-    item.partialRatio = Math.min(
-      item.partialRatio + (1 - item.partialRatio)
-        * (ghostText.length ? acceptUntil / ghostText.length : 1), 1);
+    const { edit } = item;
+    const acceptedLength = this.#model.getValueInRange(new Range(
+      edit.startLineNumber, edit.startColumn, end.lineNumber, end.column), 1).length;
+    session.acceptedPart(item.number, next.until, next.of);
     try {
       item.entry.provider.handlePartialAccept?.(item.list.result, item.source,
         acceptedLength, {
@@ -11102,41 +10435,11 @@ export class StandaloneEditor {
       this.#inlineStop('automatic');
       return;
     }
-    for (const item of state.items) {
-      for (const change of e.changes ?? []) {
-        this.#inlineApplyChange(item, change);
-      }
-    }
+    const { session } = state;
+    for (const change of e.changes ?? []) session.applyChange(change.range, change.text ?? '');
     this.#inlineScheduleUpdateGhost();
-    if (state.active && !state.acceptingPartially && !state.accepting) {
+    if (session.active && !session.acceptingPartially && !session.accepting) {
       void this.#inlineFetch({});
-    }
-  }
-
-  /** One content change applied to an item's edit (single-line). */
-  #inlineApplyChange(item, change) {
-    const edit = item.edit;
-    const range = change.range;
-    if (!range || range.startLineNumber !== range.endLineNumber
-      || edit.startLineNumber !== edit.endLineNumber
-      || range.startLineNumber !== edit.startLineNumber) {
-      return;
-    }
-    const inserted = change.text ?? '';
-    const deleted = range.endColumn - range.startColumn;
-    const delta = inserted.length - deleted;
-    if (range.endColumn <= edit.startColumn) {
-      edit.startColumn += delta;
-      edit.endColumn += delta;
-      return;
-    }
-    if (range.startColumn >= edit.startColumn && range.endColumn <= edit.endColumn) {
-      // Typing or deleting inside the replaced range: the final text
-      // is unchanged when the change matches it.
-      const offset = range.startColumn - edit.startColumn;
-      if (edit.text.substring(offset, offset + inserted.length) === inserted) {
-        edit.endColumn += delta;
-      }
     }
   }
 
@@ -11154,7 +10457,7 @@ export class StandaloneEditor {
     const state = this.#inline;
     if (!state || this.#disposed || !this.#model) return;
     if ((e.reason === CursorChangeReason.Explicit || e.source === 'api')
-      && (state.ghost || state.editItem) && !state.acceptingPartially) {
+      && (state.ghost || state.editItem) && !state.session.acceptingPartially) {
       // Accept/partial-accept set selections with their own source.
       if (!['inlineCompletionAccept', 'inlineCompletionPartialAccept',
         'inlineCompletionJump'].includes(e.source)) {
@@ -11174,19 +10477,15 @@ export class StandaloneEditor {
     if (!state || this.#disposed || !this.#model) return;
     const suggest = this.#inlineSuggestEdit();
     if (suggest && this.#inlineOptions().enabled
-      && this.#inlineProvidersFor(this.#model).length > 0) {
-      const key = `${suggest.edit.startColumn}:${suggest.edit.text}:`
-        + `${this.#model.getVersionId()}`;
-      if (state.suggestFetchKey !== key) {
-        state.suggestFetchKey = key;
-        state.active = true;
-        void this.#inlineFetch({
-          explicit: false,
-          selectedSuggestionInfo: new SelectedSuggestionInfo(
-            Range.lift(suggest.edit), suggest.edit.text,
-            suggest.item.kind ?? 0, suggest.isSnippetText),
-        });
-      }
+      && this.#inlineProvidersFor(this.#model).length > 0
+      && state.session.suggestChanged(suggest.edit, this.#model.getVersionId())) {
+      state.session.active = true;
+      void this.#inlineFetch({
+        explicit: false,
+        selectedSuggestionInfo: new SelectedSuggestionInfo(
+          Range.lift(suggest.edit), suggest.edit.text,
+          suggest.item.kind ?? 0, suggest.isSnippetText),
+      });
     }
     this.#inlineUpdateGhost();
   }
@@ -11198,7 +10497,7 @@ export class StandaloneEditor {
     const completion = state.ghost.item;
     const suggestEdit = state.ghost.suggestEdit;
     const alreadyAccepted = this.#model.getValueInRange(completion.edit, 1).length;
-    completion.partialCount++;
+    state.session.acceptedPart(completion.number, 0, 1);
     try {
       completion.entry.provider.handlePartialAccept?.(
         completion.list.result, completion.source, suggestEdit.text.length, {
@@ -11219,11 +10518,11 @@ export class StandaloneEditor {
       }
       if (e.key === 'Tab' && !e.ctrl && !e.meta && !e.alt && !e.shift
         && !this.#options.tabFocusMode && !this.#suggestVisible()) {
-        const plan = state.editPlan ?? this.#inlineEditPlanFor(state.editItem);
-        if (state.editItem.jumpToPosition || plan.tabAction === 'jump') {
+        const action = state.session.planTabAction;
+        if (state.editItem.jumpToPosition || action === 'jump') {
           return this.#inlineJump();
         }
-        if (plan.tabAction === 'accept') {
+        if (action === 'accept') {
           return this.#inlineAcceptEdit(false);
         }
         // Hint-only: Tab is consumed without an edit.
@@ -11241,17 +10540,9 @@ export class StandaloneEditor {
       if (this.#options.tabFocusMode) return false;
       const selection = this.getSelection();
       if (selection && !selection.isEmpty()) return false;
-      const ghost = state.ghost;
-      const firstLine = ghost.parts[0]?.text.split('\n')[0] ?? '';
-      const [, lessThanTabSize] = inlineIndentationInfo({
-        column: ghost.parts[0]?.column ?? 1,
-        firstLine,
-        lineIndentColumn: this.#model.getLineIndentColumn(ghost.line),
-        tabSize: this.#model.getOptions().tabSize,
-      });
       // Monaco only binds Tab when the indentation info applies
       // (a suggest item is selected); without one it always accepts.
-      if (ghost.suggestItem && !lessThanTabSize) return false;
+      if (!state.session.tabAccepts(this.#core, this.#model.getOptions().tabSize)) return false;
       return this.#inlineAccept(false, 'keyboard');
     }
     if (e.key === 'Escape' && !mod && !e.alt) {
@@ -11358,8 +10649,7 @@ export class StandaloneEditor {
       }
       case 'inlineGutterClick': {
         this.focus();
-        const plan = this.#inline.editPlan;
-        if (plan?.tabAction === 'accept' && !this.#inline.editItem?.jumpToPosition) {
+        if (this.#inline.session.planTabAction === 'accept' && !this.#inline.editItem?.jumpToPosition) {
           this.#inlineAcceptEdit(false);
         } else {
           this.#inlineJump();
@@ -11367,38 +10657,38 @@ export class StandaloneEditor {
         return true;
       }
       case 'inlineGutterHover':
-        this.#inline.menuOpen = event.index === 1;
+        this.#inline.session.menuOpen = event.index === 1;
         this.#inlineSyncWidget(this.#inline.ghost, [], '');
         return true;
       case 'inlineEditClick':
         this.focus();
         if (this.#inline.editItem?.jumpToPosition
-          || this.#inline.editPlan?.tabAction === 'jump') {
+          || this.#inline.session.planTabAction === 'jump') {
           this.#inlineJump();
         } else {
           this.#inlineAcceptEdit(false);
         }
         return true;
       case 'inlineMenuAccept':
-        this.#inline.menuOpen = false;
+        this.#inline.session.menuOpen = false;
         this.focus();
-        if (this.#inline.editPlan?.tabAction === 'jump') this.#inlineJump();
+        if (this.#inline.session.planTabAction === 'jump') this.#inlineJump();
         else this.#inlineAcceptEdit(false);
         return true;
       case 'inlineMenuReject':
-        this.#inline.menuOpen = false;
+        this.#inline.session.menuOpen = false;
         this.#inlineStop('explicitCancel');
         this.focus();
         return true;
       case 'inlineMenuToggleCollapsed':
-        this.#inline.menuOpen = false;
+        this.#inline.session.menuOpen = false;
         this.#runInlineCommand('editor.action.inlineSuggest.toggleShowCollapsed');
         this.focus();
         return true;
       case 'inlineMenuSnooze':
       case 'inlineMenuSettings':
         // No snooze/settings command is registered standalone.
-        this.#inline.menuOpen = false;
+        this.#inline.session.menuOpen = false;
         this.#inlineSyncWidget(this.#inline.ghost, [], '');
         this.focus();
         return true;

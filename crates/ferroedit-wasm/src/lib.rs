@@ -6,6 +6,7 @@
 //! shape. Content changes match `IModelContentChange`. The JavaScript layer
 //! (see `web/ferroedit.js`) is the shell; the DOM view is Rust (`view.rs`).
 
+mod inline_session;
 mod languages;
 mod model;
 mod view;
@@ -2893,6 +2894,13 @@ pub fn monarch_tokenize(language_id: &str, text: &str) -> Result<JsValue, JsValu
 // widget are `suggest_session.rs`, declared in `view.rs`.
 // ---------------------------------------------------------------------------------------------------------------
 
+/// A snippet without variables as plain text, and whether it has placeholders.
+pub(crate) fn expand_snippet_text(template: &str) -> (String, bool) {
+    let units: Vec<u16> = template.encode_utf16().collect();
+    let expanded = ferroedit_core::suggest::expand_snippet(&units, &std::collections::HashMap::new());
+    (String::from_utf16_lossy(&expanded.text), !expanded.placeholders.is_empty())
+}
+
 /// Expands a snippet template (`snippetParser.js`) with the given
 /// variables. Returns `{text, placeholders: [{index, ranges, choice}]}`.
 #[wasm_bindgen(js_name = expandSnippet)]
@@ -5236,213 +5244,11 @@ pub fn guess_color_presentation(labels: JsValue, original_text: &str) -> i64 {
 
 use ferroedit_core::inline_completions as ic;
 
-fn ic_edit(value: &serde_json::Value) -> ic::TextEdit {
-    let number = |key: &str| value.get(key).and_then(serde_json::Value::as_i64).unwrap_or(1);
-    ic::TextEdit {
-        start_line: number("startLineNumber"),
-        start_column: number("startColumn"),
-        end_line: number("endLineNumber"),
-        end_column: number("endColumn"),
-        text: value
-            .get("text")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    }
-}
-
-fn ic_edit_json(edit: &ic::TextEdit) -> serde_json::Value {
-    serde_json::json!({
-        "startLineNumber": edit.start_line,
-        "startColumn": edit.start_column,
-        "endLineNumber": edit.end_line,
-        "endColumn": edit.end_column,
-        "text": edit.text,
-    })
-}
-
 /// The `inlineSuggest` option as Monaco validates it.
 #[wasm_bindgen(js_name = inlineSuggestValidateOptions)]
 pub fn inline_suggest_validate_options(value: JsValue) -> JsValue {
     let input = js_to_json(&value);
     json_to_js(&ic::InlineSuggestOptions::validate(input.as_ref()).to_json())
-}
-
-/// `computeGhostText`: the ghost parts, or null.
-#[wasm_bindgen(js_name = inlineComputeGhostText)]
-pub fn inline_compute_ghost_text(input: JsValue) -> JsValue {
-    let input = hn_json(&input);
-    let edit = ic_edit(input.get("edit").unwrap_or(&serde_json::Value::Null));
-    let text = |key: &str| {
-        input
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-    };
-    let parts = ic::compute_ghost_text(
-        &edit,
-        text("sourceLine"),
-        text("valueInRange"),
-        text("mode"),
-        input
-            .get("cursorColumn")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0),
-        input
-            .get("previewSuffixLength")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as usize,
-    );
-    match parts {
-        Some(parts) => json_to_js(&serde_json::json!(
-            parts.iter().map(|p| p.to_json()).collect::<Vec<_>>()
-        )),
-        None => JsValue::NULL,
-    }
-}
-
-/// `singleTextRemoveCommonPrefix`.
-#[wasm_bindgen(js_name = inlineRemoveCommonPrefix)]
-pub fn inline_remove_common_prefix(input: JsValue) -> JsValue {
-    let input = hn_json(&input);
-    let edit = ic_edit(input.get("edit").unwrap_or(&serde_json::Value::Null));
-    let valid = input.get("validRange").filter(|v| !v.is_null()).map(|v| {
-        let number = |key: &str| v.get(key).and_then(serde_json::Value::as_i64).unwrap_or(1);
-        (
-            number("startLineNumber"),
-            number("startColumn"),
-            number("endLineNumber"),
-            number("endColumn"),
-        )
-    });
-    json_to_js(&ic_edit_json(&ic::remove_common_prefix(
-        &edit,
-        input
-            .get("valueInRange")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default(),
-        valid,
-    )))
-}
-
-/// `singleTextEditAugments`.
-#[wasm_bindgen(js_name = inlineEditAugments)]
-pub fn inline_edit_augments(edit: JsValue, base: JsValue) -> bool {
-    ic::edit_augments(&ic_edit(&hn_json(&edit)), &ic_edit(&hn_json(&base)))
-}
-
-/// `inlineCompletionIsVisible`.
-#[wasm_bindgen(js_name = inlineIsVisible)]
-pub fn inline_is_visible(input: JsValue) -> bool {
-    let input = hn_json(&input);
-    let edit = ic_edit(input.get("edit").unwrap_or(&serde_json::Value::Null));
-    let number = |key: &str| input.get(key).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    ic::is_visible(
-        &edit,
-        input
-            .get("valueInRange")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default(),
-        number("cursorLine"),
-        number("cursorColumn"),
-        number("lineIndentColumn"),
-    )
-}
-
-/// The partial-accept index for a word or line accept.
-#[wasm_bindgen(js_name = inlineAcceptNextIndex)]
-pub fn inline_accept_next_index(input: JsValue) -> f64 {
-    let input = hn_json(&input);
-    let text = input
-        .get("text")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    if input.get("kind").and_then(serde_json::Value::as_str) == Some("line") {
-        return ic::accept_next_line_index(text) as f64;
-    }
-    let word_match = input.get("wordMatch").filter(|v| !v.is_null()).map(|v| {
-        (
-            v.get("index")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as usize,
-            v.get("length")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as usize,
-        )
-    });
-    ic::accept_next_word_index(text, word_match) as f64
-}
-
-/// `getIndentationInfo` as `[startsWithIndentation, lessThanTabSize]`.
-#[wasm_bindgen(js_name = inlineIndentationInfo)]
-pub fn inline_indentation_info(input: JsValue) -> JsValue {
-    let input = hn_json(&input);
-    let number = |key: &str| input.get(key).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    let (starts, less) = ic::indentation_info(
-        number("column"),
-        input
-            .get("firstLine")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default(),
-        number("lineIndentColumn"),
-        number("tabSize").max(1),
-    );
-    json_to_js(&serde_json::json!([starts, less]))
-}
-
-/// `computeGhostTextViewData`: inline texts, additional lines and
-/// the hidden column range.
-#[wasm_bindgen(js_name = inlineGhostTextViewData)]
-pub fn inline_ghost_text_view_data(input: JsValue) -> JsValue {
-    let input = hn_json(&input);
-    let parts: Vec<ic::GhostTextPart> = input
-        .get("parts")
-        .and_then(serde_json::Value::as_array)
-        .map(|parts| {
-            parts
-                .iter()
-                .map(|part| ic::GhostTextPart {
-                    column: part
-                        .get("column")
-                        .and_then(serde_json::Value::as_i64)
-                        .unwrap_or(1),
-                    text: part
-                        .get("text")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    preview: part
-                        .get("preview")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let line_content = input
-        .get("lineContent")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    let (inline, additional, hidden) = ic::ghost_text_view_data(&parts, line_content);
-    let telemetry = ic::ghost_telemetry_view_data(
-        &parts,
-        line_content,
-        input
-            .get("cursorColumn")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(1),
-    );
-    json_to_js(&serde_json::json!({
-        "inlineTexts": inline.iter().map(|(column, text, preview)| serde_json::json!({
-            "column": column, "text": text, "preview": preview,
-        })).collect::<Vec<_>>(),
-        "additionalLines": additional.iter().map(|(content, decorations)| serde_json::json!({
-            "content": content,
-            "decorations": decorations,
-        })).collect::<Vec<_>>(),
-        "hiddenRange": hidden.map(|(start, end)| serde_json::json!([start, end])),
-        "telemetry": telemetry,
-    }))
 }
 
 /// `computeEditKind` as its JSON string.
@@ -5466,50 +5272,6 @@ pub fn inline_edit_kind(input: JsValue) -> String {
     )
 }
 
-
-/// The inline-edit render plan (`InlineEditsView` determination).
-#[wasm_bindgen(js_name = inlineEditPlan)]
-pub fn inline_edit_plan(input: JsValue) -> JsValue {
-    let input = hn_json(&input);
-    let edit = ic_edit(input.get("edit").unwrap_or(&serde_json::Value::Null));
-    let text = |key: &str| {
-        input
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-    };
-    let number = |key: &str| input.get(key).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    let flag = |key: &str| {
-        input
-            .get(key)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    };
-    let original_lines: Vec<String> = input
-        .get("originalLines")
-        .and_then(serde_json::Value::as_array)
-        .map(|lines| {
-            lines
-                .iter()
-                .map(|line| line.as_str().unwrap_or_default().to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    json_to_js(&ic::inline_edit_plan(
-        &edit,
-        text("original"),
-        &original_lines,
-        number("cursorLine"),
-        number("cursorColumn"),
-        flag("showCollapsed"),
-        text("renderSideBySide"),
-        text("allowCodeShifting"),
-        flag("fitsSideBySide"),
-        flag("inAcceptFlow"),
-        flag("jumpedTo"),
-        flag("tabShouldIndent"),
-    ))
-}
 
 /// `completeBracketPairs`: `closeBrackets` over the proposed line
 /// (the model's line prefix plus the insert text), with the
@@ -5565,45 +5327,6 @@ pub fn inline_fix_brackets(text: &str, language_id: &str, line_prefix: &str) -> 
         }
     }
     ic::fix_brackets(text, &pairs, &skip)
-}
-
-/// Syntax-tokenized ghost text: the `mtk` classes Monaco's ghost
-/// view gives the proposed line's tokens, as spans over `text`
-/// (the line with the ghost text inserted, from `fromColumn` on).
-#[wasm_bindgen(js_name = inlineGhostTokenSpans)]
-pub fn inline_ghost_token_spans(text: &str, language_id: &str) -> JsValue {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let theme = match current_token_theme() {
-        Ok(theme) => theme,
-        Err(_) => return json_to_js(&serde_json::json!([])),
-    };
-    let html = MONARCH.with(|reg| {
-        ferroedit_core::colorize::colorize(reg, &theme, &units, language_id, 4.0)
-    });
-    // Parse the colorizer's spans back into (text, class) pairs;
-    // the colorizer escapes text, so unescape the four entities.
-    let html = String::from_utf16_lossy(&html.unwrap_or_default());
-    let mut spans = Vec::new();
-    let mut rest = html.as_str();
-    while let Some(start) = rest.find("<span class=\"") {
-        rest = &rest[start + 13..];
-        let Some(class_end) = rest.find('"') else { break };
-        let class = rest[..class_end].to_string();
-        let Some(content_start) = rest.find('>') else { break };
-        rest = &rest[content_start + 1..];
-        let Some(content_end) = rest.find("</span>") else { break };
-        let content = rest[..content_end]
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&amp;", "&")
-            .replace("&nbsp;", "\u{a0}");
-        rest = &rest[content_end + 7..];
-        if !content.is_empty() {
-            spans.push(serde_json::json!({ "text": content, "className": class }));
-        }
-    }
-    json_to_js(&serde_json::Value::Array(spans))
 }
 
 // -- Small contribs (`comment`, `bracketMatching`, `smartSelect`,

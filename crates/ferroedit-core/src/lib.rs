@@ -26,6 +26,7 @@ mod grapheme_table;
 pub mod hover;
 pub mod hints;
 pub mod inline_completions;
+pub mod inline_session;
 mod indent;
 pub mod indentation;
 pub mod interval_tree;
@@ -97,7 +98,7 @@ pub use model::{
     units, units_to_string, Applied, ContentChange, ContentEvent, Edit, EditError, Eol,
     HistoryResult, ReverseEdit, TextModel,
 };
-pub use model_api::{FoundDecoration, WordAtPosition};
+pub use model_api::{first_default_word, FoundDecoration, WordAtPosition};
 pub use position::{map_position, Position, Range, Selection};
 pub use shared_model::{MAX_CLOSED_HISTORY_BYTES, MAX_CLOSED_MODEL_LENGTH};
 pub use tracking::Stickiness;

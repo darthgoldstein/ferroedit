@@ -83,6 +83,7 @@ mod typing;
 pub mod view_model;
 mod unicode_props;
 mod word;
+pub mod wrapping;
 
 pub use actions::{ActionArgs, ContributionOptions, MatchMode, Reason};
 pub use bracket_colors::ColoredBracket;

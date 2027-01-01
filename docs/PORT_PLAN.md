@@ -1620,7 +1620,7 @@ divergences.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
     matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions, hover, code actions, go to and peek, hints, rename, find,
     folding, formatting, code lens, links, colors, quick input, the popup menus and sticky scroll's
-    decisions, snippets, the editor's keybindings and the mouse's decisions are moved.
+    decisions, snippets, the editor's keybindings, the mouse's decisions and line wrapping are moved.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
       imported WebAssembly functions), but JavaScript holds the features' state, orders their
@@ -1727,6 +1727,10 @@ divergences.
       Monaco targets and the drag's animation frames stay JavaScript. `web/ferroedit.js` is
       21,173 lines. The mouse, input, folding, links, view, hover, goto, codeaction, hints, color,
       inline, diff and neighbouring suites pass (`cargo test`: 264).
+    - Wrapping (2027-01-01): the wrapping column, where lines break and the wrapped document's height
+      are now Rust (`wrapping.rs`), still the approximation section 7 records. `web/ferroedit.js` is
+      21,156 lines. The view, api, diff, folding, minimap and neighbouring suites pass
+      (`cargo test`: 265).
     - Still to move for the features listed as moved: their timers, cancellation tokens and
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'

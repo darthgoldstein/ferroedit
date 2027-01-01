@@ -23,6 +23,7 @@ mod inline_session;
 mod languages;
 mod model;
 mod view;
+mod wrapping;
 
 use std::cell::{RefCell, RefMut};
 use std::cmp::Ordering;

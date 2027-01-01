@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, wrapBudget, wrapBreaks, wrappedExtraLines, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -18999,34 +18999,20 @@ export class StandaloneEditor {
     return Math.round((lh < 8 ? lh * (o.fontSize || 14) : lh) * zoom);
   }
 
+  /** The most characters a view line holds, or 0 without wrapping. */
+  #wrapBudget() {
+    const o = this.#options;
+    if (!o.wordWrap) return 0;
+    return wrapBudget(o.wordWrap, o.wordWrapColumn || 80, o.fontSize || 14,
+      this.#scroller?.clientWidth || 600);
+  }
+
   /** Wrapped segments of a line: [startOffset, endOffset] pairs. */
   #wrapSegments(text) {
-    const o = this.#options;
-    if (!o.wordWrap || o.wordWrap === 'off') return [[0, text.length]];
-    const charWidth = (o.fontSize || 14) * 0.602;
-    const viewport = this.#scroller?.clientWidth || 600;
-    // Monaco wrappingColumn: viewportColumn - 1 (word wrap indicator),
-    // viewportColumn = floor((contentWidth - scrollbar - 2) / charWidth).
-    const viewportColumn = Math.max(1, Math.floor((viewport - 14 - 2) / charWidth) - 1);
-    let budget = o.wordWrap === 'wordWrapColumn' || o.wordWrap === 'bounded'
-      ? (o.wordWrapColumn || 80)
-      : viewportColumn;
-    if (o.wordWrap === 'bounded') budget = Math.min(budget, viewportColumn);
-    budget = Math.max(1, budget);
-    if (text.length <= budget) return [[0, text.length]];
-    const segments = [];
-    let start = 0;
-    while (text.length - start > budget) {
-      const hard = start + budget;
-      let brk = hard;
-      for (let i = hard; i > start + 1; i--) {
-        if (' \t,.;:!?)]}/\\-'.includes(text[i - 1])) { brk = i; break; }
-      }
-      segments.push([start, brk]);
-      start = brk;
-    }
-    segments.push([start, text.length]);
-    return segments;
+    const budget = this.#wrapBudget();
+    if (!budget || text.length <= budget) return [[0, text.length]];
+    const starts = [0, ...wrapBreaks(text, budget)];
+    return starts.map((start, i) => [start, starts[i + 1] ?? text.length]);
   }
 
 
@@ -19206,12 +19192,9 @@ export class StandaloneEditor {
     const zoneLayout = this.#zoneLayout();
     const totalZoneHeight = zoneLayout.total;
     let wrapExtraHeight = 0;
-    if (this.#options.wordWrap && this.#options.wordWrap !== 'off' && this.#model) {
-      for (let n = 1; n <= count; n++) {
-        if (this.#isHiddenLine(n)) continue;
-        wrapExtraHeight += (this.#wrapSegments(
-          this.#core.getLineContent(n)).length - 1) * lh;
-      }
+    const budget = this.#model ? this.#wrapBudget() : 0;
+    if (budget) {
+      wrapExtraHeight = lh * wrappedExtraLines(this.#core, budget, this.#hiddenRanges.flat());
     }
     const height = viewCount * lh + wrapExtraHeight + totalZoneHeight
       + heightBeyondLastLine({ ...this.#options, lineHeight: lh }, viewportHeight);

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -2401,10 +2401,8 @@ function mapSnippetIndentation(original, outLines, placeholders) {
   };
 }
 
-// Workspace storage for the find toggles and history, shared by editors.
+// Workspace storage for the find toggles, shared by editors.
 const findStorage = {};
-const findSearchHistory = new Set();
-const findReplaceHistory = new Set();
 
 const FIND_OPTION_DEFAULTS = {
   cursorMoveOnType: true,
@@ -2526,26 +2524,6 @@ function validatedMinimapOptions(value) {
   };
 }
 
-/** Keybinding suffixes for the widget labels, as `appendKeybinding`. */
-function findLabels() {
-  const alt = IS_MAC ? '⌥' : 'Alt+';
-  const cmd = IS_MAC ? '⌘' : 'Ctrl+';
-  const join = (mod, key) => (IS_MAC ? ` (${mod}${key})` : ` (${mod}${key})`);
-  return {
-    matchCase: `Match Case${join(IS_MAC ? '⌘⌥' : alt, 'C')}`,
-    wholeWord: `Match Whole Word${join(IS_MAC ? '⌘⌥' : alt, 'W')}`,
-    isRegex: `Use Regular Expression${join(IS_MAC ? '⌘⌥' : alt, 'R')}`,
-    preserveCase: `Preserve Case${join(IS_MAC ? '⌘⌥' : alt, 'P')}`,
-    searchScope: `Find in Selection${join(IS_MAC ? '⌘⌥' : alt, 'L')}`,
-    previous: `Previous Match${join(IS_MAC ? '⇧' : 'Shift+', 'Enter')}`,
-    next: 'Next Match (Enter)',
-    close: 'Close (Escape)',
-    replace: 'Replace (Enter)',
-    replaceAll: IS_MAC ? 'Replace All (⌘Enter)' : `Replace All (${cmd}Alt+Enter)`,
-    toggleReplace: 'Toggle Replace',
-  };
-}
-
 // The aria live regions (`base/browser/ui/aria`), created on first use.
 let ariaContainers = null;
 function ariaAlert(message, status = false) {
@@ -2573,52 +2551,6 @@ function ariaAlert(message, status = false) {
   target.textContent = message.slice(0, 20000);
   target.style.visibility = 'hidden';
   target.style.visibility = 'visible';
-}
-
-/** `HistoryNavigator` over a shared set, limit 100. */
-class FindHistory {
-  #set;
-  #position = null;
-  constructor(set) { this.#set = set; }
-  get length() { return this.#set.size; }
-  has(value) { return this.#set.has(value); }
-  add(value) {
-    if (!value) return;
-    const elements = [...this.#set];
-    if (elements[elements.length - 1] === value) { this.#position = null; return; }
-    this.#set.delete(value);
-    this.#set.add(value);
-    while (this.#set.size > 100) this.#set.delete(this.#set.values().next().value);
-    this.#position = null;
-  }
-  #elements() { return [...this.#set]; }
-  #current() {
-    const elements = this.#elements();
-    return this.#position === null || this.#position >= elements.length ? null : elements[this.#position];
-  }
-  #next() {
-    const elements = this.#elements();
-    if (this.#position === null) this.#position = elements.length;
-    if (this.#position < elements.length) this.#position++;
-    return this.#current();
-  }
-  #previous() {
-    const elements = this.#elements();
-    if (this.#position === null) this.#position = elements.length;
-    if (this.#position === 0) return null;
-    this.#position--;
-    return this.#current();
-  }
-  /** `HistoryInputBox.showPreviousValue` / `showNextValue`. */
-  show(value, previous) {
-    if (!this.has(value)) this.add(value);
-    let next = previous ? this.#previous() : this.#next();
-    if (next && next === value) next = previous ? this.#previous() : this.#next();
-    if (previous && !next) return null;
-    const result = next ?? '';
-    ariaAlert(result || 'Cleared Input', true);
-    return result;
-  }
 }
 
 export class StandaloneEditor {
@@ -2714,19 +2646,14 @@ export class StandaloneEditor {
   #findState = null;
   #findFocus = null;
   #findWidgetFocused = false;
-  #findHistory = new FindHistory(findSearchHistory);
-  #replaceHistory = new FindHistory(findReplaceHistory);
+  // Keys, histories, hints and announcements (`find_session.rs`).
+  #findSession = null;
   #findHistoryTimer = 0;
   #findOptionsTimer = 0;
   #findContentTimer = 0;
   #findPendingSearch = undefined;
-  #findAnnounced = '';
   #findSyncing = false;
-  #findHint = { find: false, replace: false };
-  #findLastValues = { find: null, replace: null };
   #findApplying = false;
-  #findStaleSearch = null;
-  #findHistoryValues = null;
   #findForceSync = false;
   #findViewZone = null;
   #findWidgetCreated = false;
@@ -5766,6 +5693,7 @@ export class StandaloneEditor {
 
   /** Registers the find actions and the controller contribution. */
   #registerFind() {
+    this.#findSession = new FindSession(IS_MAC);
     for (const [id, label, keybindings] of FIND_ACTIONS) {
       this.#actions.set(id, {
         id, label, alias: label, keybindings,
@@ -6155,7 +6083,7 @@ export class StandaloneEditor {
     if ((id === 'editor.action.nextSelectionMatchFindAction'
       || id === 'editor.action.previousSelectionMatchFindAction')
       && !this.#rustView.hasFindWidget()) {
-      this.#findStaleSearch = true;
+      this.#findSession.leaveSearchUnshown();
     }
     let outcome;
     this.#findApplying = true;
@@ -6214,9 +6142,7 @@ export class StandaloneEditor {
     findStorage['editor.isRegex'] = state.actualIsRegex;
     findStorage['editor.preserveCase'] = state.actualPreserveCase;
     if (updateHistory
-      && (this.#findHistoryValues?.search !== state.searchString
-        || this.#findHistoryValues?.replace !== state.replaceString)) {
-      this.#findHistoryValues = { search: state.searchString, replace: state.replaceString };
+      && this.#findSession.changed(state.searchString, state.replaceString)) {
       this.#scheduleFindHistory(state);
     }
     this.#syncFindWidget(state);
@@ -6242,30 +6168,19 @@ export class StandaloneEditor {
   }
 
   #announceFind(state) {
-    if (!state.isRevealed) return;
-    const key = [state.searchString, state.matchesPosition, state.matchesCount,
-      state.currentMatch?.join(',')].join('|');
-    if (key === this.#findAnnounced) return;
-    this.#findAnnounced = key;
-    if (!state.searchString) return;
-    if (state.matchesCount === 0) {
-      ariaAlert('No results found');
-      return;
-    }
-    let message = `${state.matchesPosition} of ${state.matchesCount}`;
-    if (state.currentMatch && this.#model) {
-      const line = this.#model.getLineContent(state.currentMatch[0]);
-      message += `, ${line}`;
-    }
-    ariaAlert(message);
+    const said = this.#findSession.announce(state);
+    if (!said) return;
+    const line = said.line !== null && this.#model
+      ? `, ${this.#model.getLineContent(said.line)}` : '';
+    ariaAlert(said.text + line);
   }
 
   #scheduleFindHistory(state) {
     clearTimeout(this.#findHistoryTimer);
     this.#findHistoryTimer = setTimeout(() => {
       const options = this.#findOptions();
-      if (options.history === 'workspace') this.#findHistory.add(state.searchString);
-      if (options.replaceHistory === 'workspace') this.#replaceHistory.add(state.replaceString);
+      this.#findSession.record(state.searchString, state.replaceString,
+        options.history === 'workspace', options.replaceHistory === 'workspace');
       this.#syncFindWidget();
     }, 500);
   }
@@ -6297,36 +6212,17 @@ export class StandaloneEditor {
     const minimapWidth = this.getLayoutInfo().minimap.minimapWidth;
     // The history hint does not appear while the go-to-match
     // quick input is open over the find widget.
-    if (!this.#goto.quickInput && this.#findHistory.length
-      && state.searchString
-      && this.#findLastValues.find !== state.searchString) {
-      this.#findHint.find = true;
-    }
-    if (!this.#goto.quickInput && this.#replaceHistory.length
-      && state.replaceString
-      && this.#findLastValues.replace !== state.replaceString) {
-      this.#findHint.replace = true;
-    }
-    this.#findLastValues = { find: state.searchString, replace: state.replaceString };
-    const historyHint = (which) => (
-      this.#findHint[which] && !(which === 'find' && this.#findStaleSearch !== null)
-        ? ' (⇅ for history)' : '');
-    if (this.#findStaleSearch === true) this.#findStaleSearch = state.searchString;
-    else if (this.#findStaleSearch !== null && state.searchString !== this.#findStaleSearch) {
-      this.#findStaleSearch = null;
-    }
+    const shown = this.#findSession.show(
+      state.searchString, state.replaceString, !this.#goto.quickInput);
     this.#rustView.updateFindWidget(JSON.stringify({
       ...state,
-      displaySearchString: this.#findStaleSearch !== null ? '' : state.searchString,
+      ...shown,
       readOnly: !!this.#options.readOnly,
       selectionNonEmpty: !!this.getSelections()?.some((s) => !s.isEmpty()),
       editorWidth: rect.width,
       minimapWidth,
       rightOffset: 28 + minimapWidth,
       validationError,
-      findPlaceholder: `Find${historyHint('find')}`,
-      replacePlaceholder: `Replace${historyHint('replace')}`,
-      labels: findLabels(),
     }));
     this.#findSyncViewZone(state);
   }
@@ -6337,11 +6233,8 @@ export class StandaloneEditor {
    * move. Only while revealed and `find.addExtraSpaceOnTop`. */
   #findSyncViewZone(state) {
     const wanted = state.isRevealed && this.#findOptions().addExtraSpaceOnTop;
-    const lines = (text) => Math.min(5, (text ?? '').split('\n').length);
-    const height = 4 + (23 + 19 * (lines(state.searchString) - 1)) + 2
-      + (state.isReplaceRevealed && !this.#options.readOnly
-        ? 4 + (23 + 19 * (lines(state.replaceString) - 1)) + 2 : 0)
-      + 4;
+    const height = findWidgetHeight(state.searchString ?? '', state.replaceString ?? '',
+      !!state.isReplaceRevealed && !this.#options.readOnly);
     if (!wanted) {
       if (this.#findViewZone) {
         const zone = this.#findViewZone;
@@ -6438,7 +6331,7 @@ export class StandaloneEditor {
     if (input) {
       input.returnFocus = () => this.#rustView.focusFindInput('find', false);
     }
-    this.#findHint.find = false;
+    this.#findSession.dropFindHint();
     this.#syncFindWidget();
   }
 
@@ -6459,14 +6352,12 @@ export class StandaloneEditor {
       }
       case 'findFocus':
         this.#findFocus = event.target;
-        if ((event.target === 'find' ? this.#findHistory : this.#replaceHistory).length) {
-          this.#findHint[event.target] = true;
-        }
+        this.#findSession.focus(event.target === 'replace', true);
         this.#syncFindWidget();
         return undefined;
       case 'findBlur':
         if (this.#findFocus === event.target) this.#findFocus = null;
-        this.#findHint[event.target] = false;
+        this.#findSession.focus(event.target === 'replace', false);
         this.#syncFindWidget();
         return undefined;
       case 'findWidgetFocus':
@@ -6548,169 +6439,65 @@ export class StandaloneEditor {
   /** Keybindings inside the find widget (weight 105/200 contexts). */
   #onFindKey(e) {
     const state = this.#core.findState();
-    const mod = e.ctrl || e.meta;
-    const key = e.key.toLowerCase();
-    const inFind = e.target === 'find';
-    const inReplace = e.target === 'replace';
-    const run = (id, payload = {}) => { this.#runFindAction(id, payload, 'keyboard'); return true; };
-    if (e.key === 'Escape' && !mod && !e.alt) return run('closeFindWidget');
-    if (e.alt && !mod) {
-      const toggles = {
-        c: 'toggleFindCaseSensitive', w: 'toggleFindWholeWord', r: 'toggleFindRegex',
-        l: 'toggleFindInSelection', p: 'togglePreserveCase',
-      };
-      if (toggles[key]) return run(toggles[key]);
-      if (e.key === 'Enter' && state.isRevealed) return run('editor.action.selectAllMatches');
-      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && (inFind || inReplace)) {
-        return this.#findHistoryNav(e.target, e.key === 'ArrowUp');
-      }
-      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-        && ['matchCase', 'wholeWord', 'isRegex', 'preserveCase'].includes(e.target)) {
-        const order = e.target === 'preserveCase'
-          ? ['preserveCase'] : ['matchCase', 'wholeWord', 'isRegex'];
-        const index = order.indexOf(e.target) + (e.key === 'ArrowRight' ? 1 : -1);
-        if (index < 0 || index >= order.length) {
-          this.#rustView.focusFindInput(e.target === 'preserveCase' ? 'replace' : 'find');
-        } else {
-          this.#rustView.focusFindElement(order[index]);
-        }
-        return true;
-      }
-      return false;
-    }
-    if (mod && e.alt && e.key === 'Enter') return run('editor.action.replaceAll');
-    if (mod && e.key === 'Enter' && (inFind || inReplace)) {
-      const value = inFind ? state.searchString : state.replaceString;
-      const next = value.slice(0, e.selStart ?? value.length) + '\n'
-        + value.slice(e.selEnd ?? value.length);
-      this.#findChange(inFind
-        ? { searchString: next, moveCursor: true } : { replaceString: next });
-      return true;
-    }
-    if (mod && !e.alt) {
-      if (key === 'f') return run('actions.find');
-      if (key === 'h' && !IS_MAC) return run('editor.action.startFindReplaceAction');
-      if (IS_MAC && e.meta && e.alt && key === 'f') return run('editor.action.startFindReplaceAction');
-      if (e.key === 'F3') return run(e.shift
-        ? 'editor.action.previousSelectionMatchFindAction'
-        : 'editor.action.nextSelectionMatchFindAction');
-      if (e.shift && e.code === 'Digit1') return run('editor.action.replaceOne');
-      if (key === 'd') return this.#runAction('editor.action.addSelectionToNextFindMatch', {}, 'keyboard'), true;
-      return false;
-    }
-    if (e.key === 'F3') {
-      return run(e.shift
-        ? 'editor.action.previousMatchFindAction' : 'editor.action.nextMatchFindAction');
-    }
-    if (e.key === 'Enter' && (inFind || inReplace)) {
-      if (inReplace) {
-        return run(IS_MAC && e.meta ? 'editor.action.replaceAll' : 'editor.action.replaceOne');
-      }
-      if (this.#findPendingSearch !== undefined) {
+    const act = this.#findSession.widgetKey(e.key, e.code ?? '', !!e.ctrl, !!e.meta, !!e.alt,
+      !!e.shift, e.target ?? '', e.selStart, e.selEnd, state, !!this.#options.readOnly,
+      this.#findPendingSearch !== undefined);
+    if (!act) return false;
+    const view = this.#rustView;
+    const input = (replace) => (replace ? 'replace' : 'find');
+    switch (act.act) {
+      case 'run':
+        this.#runFindAction(act.id, {}, 'keyboard');
+        break;
+      case 'history':
+        this.#findHistoryNav(state, act.replace, act.back);
+        break;
+      case 'input':
+        if (act.select) view.focusFindInput(input(act.replace));
+        else view.focusFindInput(input(act.replace), false);
+        break;
+      case 'element':
+        view.focusFindElement(act.name);
+        break;
+      case 'editor':
+        this.focus();
+        break;
+      case 'break':
+        this.#findChange(act.replace
+          ? { replaceString: act.value } : { searchString: act.value, moveCursor: true });
+        break;
+      case 'pending': {
         const value = this.#findPendingSearch;
         this.#findPendingSearch = undefined;
         this.#findChange({ searchString: value, moveCursor: true });
-        return true;
+        break;
       }
-      return run(e.shift
-        ? 'editor.action.previousMatchFindAction' : 'editor.action.nextMatchFindAction');
+      case 'addSelection':
+        this.#runAction('editor.action.addSelectionToNextFindMatch', {}, 'keyboard');
+        break;
+      default:
+        break;
     }
-    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && (inFind || inReplace)) {
-      const value = inFind ? state.searchString : state.replaceString;
-      const multiline = value.includes('\n');
-      if (!multiline) return this.#findHistoryNav(e.target, e.key === 'ArrowUp');
-      return false;
-    }
-    if (e.key === 'Tab') {
-      const replaceVisible = state.isReplaceRevealed && !this.#options.readOnly;
-      const focusInput = (which) => { this.#rustView.focusFindInput(which, false); return true; };
-      const focusEl = (which) => { this.#rustView.focusFindElement(which); return true; };
-      if (inFind && !e.shift) return replaceVisible ? focusInput('replace') : focusEl('matchCase');
-      if (inReplace && !e.shift) return focusEl('matchCase');
-      if (inReplace && e.shift) return focusInput('find');
-      if (e.target === 'matchCase' && e.shift && replaceVisible) return focusInput('replace');
-      if (e.target === 'isRegex' && !e.shift && replaceVisible) return focusEl('preserveCase');
-      if (e.target === 'preserveCase' && !e.shift) {
-        if (state.searchString && state.matchesCount && state.canNavigateBack) return focusEl('previous');
-        if (state.searchString && state.matchesCount && state.canNavigateForward) return focusEl('next');
-        return focusEl('close');
-      }
-      if (e.target === 'close' && !e.shift && replaceVisible) {
-        if (state.searchString) return focusEl('replace');
-        this.focus();
-        return true;
-      }
-      if (e.target === 'replace' && e.shift) return focusEl('close');
-      return false;
-    }
-    return false;
+    return true;
   }
 
-  #findHistoryNav(target, previous) {
-    const state = this.#core.findState();
-    const history = target === 'find' ? this.#findHistory : this.#replaceHistory;
-    const value = target === 'find' ? state.searchString : state.replaceString;
-    const next = history.show(value, previous);
-    if (next === null) return true;
-    this.#findChange(target === 'find'
-      ? { searchString: next, moveCursor: true } : { replaceString: next });
-    this.#rustView.focusFindInput(target, false);
-    return true;
+  #findHistoryNav(state, replace, back) {
+    const value = replace ? state.replaceString : state.searchString;
+    const next = this.#findSession.historyShow(replace, value, back);
+    if (next === undefined) return;
+    ariaAlert(next || 'Cleared Input', true);
+    this.#findChange(replace
+      ? { replaceString: next } : { searchString: next, moveCursor: true });
+    this.#rustView.focusFindInput(replace ? 'replace' : 'find', false);
   }
 
   /** Editor keybindings for find (weight 100/105), before the defaults. */
   #findEditorKey(e) {
-    const mod = e.ctrl || e.meta;
-    const key = e.key.toLowerCase();
-    const state = this.#findState;
-    const run = (id) => { this.#runFindAction(id, {}, 'keyboard'); return true; };
-    if (e.key === 'Escape' && state?.isRevealed && !mod && !e.alt) {
-      return run('closeFindWidget');
-    }
-    if (mod && e.alt && e.key === 'Enter' && state?.isRevealed) {
-      return run('editor.action.replaceAll');
-    }
-    if (mod && !e.alt) {
-      if (key === 'f') return run('actions.find');
-      if (key === 'h' && !IS_MAC) return run('editor.action.startFindReplaceAction');
-      if (e.key === 'F3') {
-        return run(e.shift
-          ? 'editor.action.previousSelectionMatchFindAction'
-          : 'editor.action.nextSelectionMatchFindAction');
-      }
-      if (e.shift && e.code === 'Digit1' && state?.isRevealed) {
-        return run('editor.action.replaceOne');
-      }
-      if (IS_MAC && key === 'e') return run('actions.findWithSelection');
-      if (IS_MAC && key === 'g') {
-        return run(e.shift
-          ? 'editor.action.previousMatchFindAction' : 'editor.action.nextMatchFindAction');
-      }
-      return false;
-    }
-    if (e.alt && !mod) {
-      const toggles = {
-        c: 'toggleFindCaseSensitive', w: 'toggleFindWholeWord', r: 'toggleFindRegex',
-        l: 'toggleFindInSelection', p: 'togglePreserveCase',
-      };
-      if (IS_MAC) return false; // macOS uses Cmd+Alt
-      if (toggles[key]) return run(toggles[key]);
-      if (e.key === 'Enter' && state?.isRevealed) return run('editor.action.selectAllMatches');
-      return false;
-    }
-    if (IS_MAC && e.meta && e.alt) {
-      const toggles = {
-        c: 'toggleFindCaseSensitive', w: 'toggleFindWholeWord', r: 'toggleFindRegex',
-        l: 'toggleFindInSelection', p: 'togglePreserveCase', f: 'editor.action.startFindReplaceAction',
-      };
-      if (toggles[key]) return run(toggles[key]);
-      return false;
-    }
-    if (e.key === 'F3') {
-      return run(e.shift
-        ? 'editor.action.previousMatchFindAction' : 'editor.action.nextMatchFindAction');
-    }
-    return false;
+    const id = this.#findSession.editorKey(e.key, e.code ?? '', !!e.ctrl, !!e.meta, !!e.alt,
+      !!e.shift, !!this.#findState?.isRevealed);
+    if (id === undefined) return false;
+    this.#runFindAction(id, {}, 'keyboard');
+    return true;
   }
 
   dispose() {

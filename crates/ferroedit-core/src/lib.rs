@@ -20,6 +20,7 @@ mod decorations;
 mod edit_ops;
 mod editor;
 mod find;
+pub mod find_session;
 mod folding;
 pub mod format;
 mod grapheme;

@@ -8,6 +8,7 @@
 
 mod code_action_session;
 mod goto_session;
+mod find_session;
 mod hints_session;
 mod hover_session;
 mod rename_session;

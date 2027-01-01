@@ -1,6 +1,6 @@
 # Port plan: Monaco to Rust/WebAssembly, one-to-one
 
-Status: milestones 0 to 5 are done; milestone 6 (view and input) is implemented with the recorded gaps in its entry (section 7) and section 10; milestone 7's contrib scope is complete except the explicitly ruled milestone 8/9 items; milestone 8's pinned components are wired in with the recorded gaps in its entry (section 7) and section 10; milestone 9 (full API) is closed at 445 of 465 declarations ported, the pixel gate enforced at 11 of 11, and the remaining 20 declarations evidence-noted and ruled below (section 10). Milestone 10 slice 1 is landed: the base/platform audit finds no VS Code-only files in the package (319 of 319 assigned to milestones 1/4/6/7/8 and reached from the editor entries), the OUTSIDE_EDITOR drag target and selection drag-and-drop are ported (446 of 465 declarations), and the other ruled declarations are evidence-closed as types-only with no standalone surface; whether any pure platform layer beyond the package is wanted is the owner's decision. Next after that decision is milestone 11 (a Rust TypeScript language service replacing the pinned one). This document
+Status: milestones 0 to 5 are done; milestone 6 (view and input) is implemented with the recorded gaps in its entry (section 7) and section 10; milestone 7's contrib scope is complete except the explicitly ruled milestone 8/9 items; milestone 8's pinned components are wired in with the recorded gaps in its entry (section 7) and section 10; milestone 9 (full API) is closed at 445 of 465 declarations ported, the pixel gate enforced at 11 of 11, and the remaining 20 declarations evidence-noted and ruled below (section 10). Milestone 10 slice 1 is landed: the base/platform audit finds no VS Code-only files in the package (319 of 319 assigned to milestones 1/4/6/7/8 and reached from the editor entries), the OUTSIDE_EDITOR drag target and selection drag-and-drop are ported (446 of 465 declarations), and the other ruled declarations are evidence-closed as types-only with no standalone surface; whether any pure platform layer beyond the package is wanted is the owner's decision. Milestone 11 (a Rust TypeScript language service replacing the pinned one) is done (2027-01-01); next is milestone 12. This document
 defines what "one-to-one" means, which parts are ported and which are reused unchanged, and what gates each milestone.
 Anything that would be an approximation is either a gate that must
 close or a named decision for the owner.
@@ -1500,28 +1500,31 @@ divergences.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
     compiler. Cases that match, by `--feature` (2027-01-01): diagnostics 753 of 753,
     suggestions and locations 485 of 485 each, files and globals 27 of 27 each, corpus 782 of
-    782, quickinfo 493 of 493, definition 492 of 492 (1 skipped), signaturehelp 490 of 490,
-    completions 500 of 500 (2 skipped), references, rename and highlights 507 of 507 each,
-    inlayhints 498 of 498, codefixes 618 of 618 (5 skipped), options 44 of 44, emit 2,436 of 2,436
-    (6 skipped) and declarations 618 of 618. That is 10,269
-    of 10,269 cases. All 779 broken-code quick fix cases (`WIDE=1`, 3 skipped) match too. A
+    782, quickinfo 496 of 496, definition 495 of 495 (1 skipped), signaturehelp 493 of 493,
+    completions 503 of 503 (2 skipped), references, rename and highlights 510 of 510 each,
+    inlayhints 501 of 501, codefixes 618 of 618 (5 skipped), options 44 of 44, emit 2,436 of 2,436
+    (6 skipped) and declarations 618 of 618. That is 10,293
+    of 10,293 cases. All 779 broken-code quick fix cases (`WIDE=1`, 3 skipped) match too. A
     skipped case is one where the pinned compiler itself throws.
-    Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
-    b3496db). `web/rust-ts.worker.js` serves Monaco's worker methods
-    from two modules: `ferroedit-ts-wasm-syntax` (611KB, 201KB
-    gzipped) loads with the worker, and `ferroedit-ts-wasm` (4.01MB,
-    1.22MB gzipped) on the first request that needs types. A page opts
-    in through Monaco's own `MonacoEnvironment.getWorkerUrl`; the
-    pinned worker is still the default. `ts-worker-run.cjs` compares
-    the two through Monaco's worker API: 1,753 of 1,753 answers match.
-    Median times there: first syntactic diagnostics 5.1ms against
-    340ms; first semantic diagnostics 200ms against 2ms (the Rust
-    worker builds the program then, the pinned one at the syntactic
-    request); after an edit to a 600-line file, completions 26ms
-    against 9ms and semantic diagnostics 26ms against 31ms. The Rust
-    service makes a new checker on every change and reuses unchanged
-    parses, bindings and interned names; copying the library symbols
-    and merging globals is what is left of the edit cost.
+    Slice 3, the worker (2026-12-27; the default since 2027-01-01). `web/rust-ts.worker.js`
+    serves Monaco's worker methods from two modules: `ferroedit-ts-wasm-syntax` (612KB, 201KB
+    gzipped) loads with the worker, and `ferroedit-ts-wasm` (5.26MB, 1.59MB gzipped) on the first
+    request that needs types; `lib.js`, the library declarations, is the pinned one.
+    `web/workers.js` starts this worker for `typescript` and `javascript`, and the compiler it
+    replaces (`ts.worker.js`, `tsWorker.js`, `typescriptServices.js` and its three parts) is no
+    longer shipped: the tests read the copy in `node_modules/monaco-editor` and check its SHA-256
+    (`scripts/ts-pinned.cjs`). `customWorkerPath` behaves as it does in Monaco, where loading it
+    throws in a module worker. `ts-worker-run.cjs` compares the two workers through Monaco's
+    worker API: 1,986 of 1,986 answers match, deeply nested code included. Speed and memory on a
+    5,000-line file are in `tests/bench/TS_RESULTS.md`: first syntax errors 325ms against
+    Monaco's 1,413ms, first type errors 1,125ms against 1,415ms, type errors after an edit 353ms
+    against 543ms, completions after an edit 90ms against 87ms, hover 3.7ms against 3.0ms, and
+    184MB of renderer memory against 467MB. The Rust service makes a new checker on every change
+    and reuses unchanged parses, bindings and interned names; copying the library symbols and
+    merging globals is what is left of the edit cost. Completions, hover, definition, references,
+    rename, highlights and signature help answer without checking the whole file first, as
+    TypeScript does, and match it in both orders (`FRESH=1` on `ts-check-run.cjs` asks before the
+    diagnostics).
     Quick fixes (2026-12-27): `checker/code_fixes.rs` answers
     spelling, unused declarations, missing `const`, missing `this.`,
     unreachable code, unused labels, missing call parentheses, `NaN`
@@ -1599,8 +1602,12 @@ divergences.
     ported and compared with the other quick fixes. Source maps are written beside the source or
     inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
-    reused across modules) the port prints the type structurally. The
-    pinned file stays until the gaps close.
+    reused across modules) the port prints the type structurally.
+    Done (2027-01-01), with these differences and gaps recorded above: a JSDoc tag name ending
+    in `-` where its comment ends (TypeScript never returns; for the owner to rule on), the
+    structural print where TypeScript overflows its stack, a private name's symbol id, no
+    `parseJsonText` and only the `ParseAll` JSDoc mode (neither reached by the worker), and the
+    three quick fixes that need a config file.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
     matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). Not started.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
@@ -1995,10 +2002,9 @@ model/provider-option types consumed by the inline-edit gutter menu
 `IInlineCompletionProviderOption`,
 `IInlineCompletionProviderOptionValue`), and the OUTSIDE_EDITOR mouse
 target Monaco creates only for drag-selection events outside the
-editor. Milestone 11 replaces the pinned `typescriptServices.js` with
-a Rust TypeScript language service; no remaining declaration belongs
-to it directly, but provider behaviour must stay oracle-identical
-when the pinned worker is replaced. The other recorded gaps above
+editor. Milestone 11 replaced the pinned `typescriptServices.js` with
+a Rust TypeScript language service; no remaining declaration belonged
+to it. The other recorded gaps above
 (synchronous JavaScript provider registration, cursor-layer blinking
 beyond the default mode, padding outside content height,
 minimap-disabled geometry, editor-worker computations still in core,

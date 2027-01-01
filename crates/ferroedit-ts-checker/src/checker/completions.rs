@@ -403,7 +403,6 @@ impl<'p> Checker<'p> {
         position: usize,
         collate: &dyn Fn(&[u16], &[u16]) -> Ordering,
     ) -> Option<Vec<Entry>> {
-        self.semantic_diagnostics(file);
         let program = self.program;
         let source = &program.files[file];
         let mut tree = (*source.tree).clone();
@@ -415,7 +414,6 @@ impl<'p> Checker<'p> {
     }
 
     pub fn completion_details_at(&mut self, file: usize, position: usize, name: &[u16]) -> Option<Details> {
-        self.semantic_diagnostics(file);
         let program = self.program;
         let source = &program.files[file];
         let mut tree = (*source.tree).clone();

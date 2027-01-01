@@ -19,7 +19,6 @@ pub struct DefinitionSpan {
 
 impl<'p> Checker<'p> {
     pub fn definition_at(&mut self, file: usize, position: usize) -> Vec<DefinitionSpan> {
-        self.semantic_diagnostics(file);
         let mut found = Vec::new();
         if let Some(file_name) = self.referenced_file_at(file, position) {
             // A file that is there is all there is to show; one that is not comes before what

@@ -248,7 +248,6 @@ pub(crate) fn is_type_node_kind(kind: u16) -> bool {
 
 impl<'p> Checker<'p> {
     pub fn signature_help_at(&mut self, file: usize, position: usize, trigger: Trigger) -> Option<SignatureHelp> {
-        self.semantic_diagnostics(file);
         let program = self.program;
         let source = &program.files[file];
         let mut tree = (*source.tree).clone();

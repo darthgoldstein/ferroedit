@@ -60,6 +60,11 @@ fn options(list: &str) -> CompilerOptions {
     o
 }
 
+/// Whether requests come before the file's diagnostics, as they do right after a keystroke.
+fn fresh() -> bool {
+    std::env::var_os("FRESH").is_some()
+}
+
 /// Every global symbol as `name:flags:declarations`, by name.
 fn globals(checker: &Checker) -> String {
     let mut all: Vec<String> = checker.tables[checker.globals as usize]
@@ -259,8 +264,9 @@ fn quick_info(program: &Program, roots: &[String]) -> String {
             let source = &program.files[file];
             let mut positions = Vec::new();
             name_positions(&source.tree, &source.text, source.tree.root, &mut positions);
-            // The worker has asked for diagnostics by the time anyone hovers.
-            checker.semantic_diagnostics(file);
+            // The editor has asked for diagnostics by the time anyone hovers, unless the run is of
+            // the answers before that (`FRESH`).
+            if !fresh() { checker.semantic_diagnostics(file); }
             for (j, &position) in positions.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
@@ -316,8 +322,9 @@ fn definition(program: &Program, roots: &[String]) -> String {
             let source = &program.files[file];
             let mut positions = Vec::new();
             name_positions(&source.tree, &source.text, source.tree.root, &mut positions);
-            // The worker has asked for diagnostics by the time anyone hovers.
-            checker.semantic_diagnostics(file);
+            // The editor has asked for diagnostics by the time anyone hovers, unless the run is of
+            // the answers before that (`FRESH`).
+            if !fresh() { checker.semantic_diagnostics(file); }
             for (j, &position) in positions.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
@@ -376,7 +383,7 @@ fn signature_help(program: &Program, roots: &[String]) -> String {
         }
         out.push('[');
         if let Some(file) = program.file_index(root) {
-            checker.semantic_diagnostics(file);
+            if !fresh() { checker.semantic_diagnostics(file); }
             for (j, (position, typed)) in signature_positions(&program.files[file].text).into_iter().enumerate() {
                 if j > 0 {
                     out.push(',');
@@ -439,7 +446,7 @@ fn completions(program: &Program, roots: &[String], positions: &str) -> String {
         out.push('[');
         let group = groups.next().unwrap_or("");
         if let Some(file) = program.file_index(root) {
-            checker.semantic_diagnostics(file);
+            if !fresh() { checker.semantic_diagnostics(file); }
             let mut first = true;
             let mut push = |line: Vec<u16>, out: &mut String| {
                 if !first {
@@ -529,7 +536,7 @@ fn at_positions(feature: &str, program: &Program, roots: &[String], positions: &
         out.push('[');
         let group = groups.next().unwrap_or("");
         if let Some(file) = program.file_index(root) {
-            checker.semantic_diagnostics(file);
+            if !fresh() { checker.semantic_diagnostics(file); }
             for (j, position) in group.split(',').filter_map(|p| p.parse::<usize>().ok()).enumerate() {
                 if j > 0 {
                     out.push(',');
@@ -625,7 +632,7 @@ fn inlay_hints(program: &Program, roots: &[String]) -> String {
         }
         out.push('[');
         if let Some(file) = program.file_index(root) {
-            checker.semantic_diagnostics(file);
+            if !fresh() { checker.semantic_diagnostics(file); }
             let length = program.files[file].text.len();
             let mut first = true;
             for (p, preferences) in inlay_preferences().into_iter().enumerate() {

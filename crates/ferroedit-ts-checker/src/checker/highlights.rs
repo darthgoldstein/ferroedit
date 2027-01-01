@@ -22,7 +22,6 @@ pub struct Highlight {
 
 impl<'p> Checker<'p> {
     pub fn highlights_at(&mut self, file: usize, position: usize) -> Vec<Highlight> {
-        self.semantic_diagnostics(file);
         let Some(location) = self.location_at(file, position) else { return Vec::new() };
         let node = location.node;
         let parent = self.parent_of_loc(location);

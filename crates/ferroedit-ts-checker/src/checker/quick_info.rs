@@ -89,7 +89,6 @@ impl<'p> Checker<'p> {
     }
 
     pub fn quick_info_at(&mut self, file: usize, position: usize) -> Option<QuickInfo> {
-        self.semantic_diagnostics(file);
         let Touched { node, keyword, start, end } = self.touched_name(file, position)?;
         let mut constructor = None;
         match keyword {

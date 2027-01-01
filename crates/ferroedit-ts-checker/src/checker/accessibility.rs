@@ -410,11 +410,13 @@ impl<'p> Checker<'p> {
     fn variable_of_container_type(&mut self, container: SymbolId, enclosing: Node, meaning: u32) -> Option<SymbolId> {
         let flags = self.symbol(container).flags;
         let left = Self::qualified_left_meaning(meaning);
-        if flags & left != 0 || flags & sf::TYPE == 0 || meaning != sf::VALUE {
+        if flags & left != 0 || flags & sf::TYPE == 0 {
             return None;
         }
+        // TypeScript resolves the declared type before it looks at the meaning, which decides
+        // the order of the types made later.
         let declared = self.get_declared_type_of_symbol(container);
-        if self.flags(declared) & tf::OBJECT == 0 {
+        if self.flags(declared) & tf::OBJECT == 0 || meaning != sf::VALUE {
             return None;
         }
         for (table, _) in self.symbol_tables_in_scope(enclosing) {

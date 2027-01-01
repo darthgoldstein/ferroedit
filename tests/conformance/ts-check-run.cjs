@@ -5,6 +5,7 @@
 //   node tests/conformance/ts-check-run.cjs                        # report, exit 1 on any mismatch
 //   node tests/conformance/ts-check-run.cjs --feature=files --filter=imports --show=5
 //   node tests/conformance/ts-check-run.cjs --feature=diagnostics --show=0  # only the counts
+//   FRESH=1 node tests/conformance/ts-check-run.cjs --feature=quickinfo    # asked before diagnostics
 //
 // Requires: cargo.
 const fs = require('node:fs');
@@ -21,6 +22,8 @@ const option = (name, fallback) => {
   return arg ? arg.slice(name.length + 3) : fallback;
 };
 const ONLY = option('feature', null);
+// Ask before the file's diagnostics have been computed, as happens right after a keystroke.
+const FRESH = !!process.env.FRESH;
 const FILTER = option('filter', null);
 const SHOW = Number(option('show', 10));
 
@@ -188,7 +191,7 @@ function atPositions(ts, c, answer) {
       (c.positions ??= []).push('');
       return [];
     }
-    s.getSemanticDiagnostics(name);
+    if (!FRESH) s.getSemanticDiagnostics(name);
     const positions = tokenPositions(ts, file);
     (c.positions ??= []).push(positions.join(','));
     return positions.map((pos) => {
@@ -265,7 +268,7 @@ const FEATURES = {
         const file = program.getSourceFile(name);
         if (!file) return [];
         // The editor has asked for diagnostics by the time anyone hovers.
-        s.getSemanticDiagnostics(name);
+        if (!FRESH) s.getSemanticDiagnostics(name);
         return namePositions(ts, file).map((pos) => {
           const info = s.getQuickInfoAtPosition(name, pos);
           if (!info) return `${pos}:none`;
@@ -284,7 +287,7 @@ const FEATURES = {
       return JSON.stringify(c.files.map(([name]) => {
         const file = program.getSourceFile(name);
         if (!file) return [];
-        s.getSemanticDiagnostics(name);
+        if (!FRESH) s.getSemanticDiagnostics(name);
         return namePositions(ts, file).map((pos) => {
           const found = s.getDefinitionAtPosition(name, pos) ?? [];
           return `${pos}:${found.map((d) => `${d.fileName.split('/').pop()}@${d.textSpan.start}+${d.textSpan.length}`).join(' ')}`;
@@ -323,7 +326,7 @@ const FEATURES = {
       const program = s.getProgram();
       return JSON.stringify(c.files.map(([name, source]) => {
         if (!program.getSourceFile(name)) return [];
-        s.getSemanticDiagnostics(name);
+        if (!FRESH) s.getSemanticDiagnostics(name);
         const spans = [[0, source.length], [source.length >> 2, source.length >> 1]];
         return INLAY_PREFERENCES.flatMap((preferences, p) => spans.map(([start, length], n) => {
           const hints = s.provideInlayHints(name, { start, length }, preferences);
@@ -342,7 +345,7 @@ const FEATURES = {
       return JSON.stringify(c.files.map(([name]) => {
         const file = program.getSourceFile(name);
         if (!file) return [];
-        s.getSemanticDiagnostics(name);
+        if (!FRESH) s.getSemanticDiagnostics(name);
         const out = [];
         for (const [pos, typed] of signaturePositions(file.text)) {
           const triggerReason = typed ? { kind: 'characterTyped', triggerCharacter: typed } : { kind: 'invoked' };
@@ -372,7 +375,7 @@ const FEATURES = {
           (c.positions ??= []).push('');
           return [];
         }
-        s.getSemanticDiagnostics(name);
+        if (!FRESH) s.getSemanticDiagnostics(name);
         const out = [];
         const positions = completionPositions(ts, file);
         (c.positions ??= []).push(positions.join(','));

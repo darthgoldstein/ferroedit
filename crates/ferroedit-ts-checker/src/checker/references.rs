@@ -124,7 +124,6 @@ struct ExportInfo {
 
 impl<'p> Checker<'p> {
     pub fn references_at(&mut self, file: usize, position: usize) -> Option<Vec<ReferenceSpan>> {
-        self.semantic_diagnostics(file);
         let location = self.location_at(file, position)?;
         let files: Vec<usize> = (0..self.program.files.len()).collect();
         let entries = self.referenced_entries(location, &files, Use::References)?;
@@ -161,7 +160,6 @@ impl<'p> Checker<'p> {
     }
 
     pub fn rename_locations(&mut self, file: usize, position: usize) -> Option<Vec<ReferenceSpan>> {
-        self.semantic_diagnostics(file);
         let location = self.location_at(file, position)?;
         let location = self.adjusted_location(location, true);
         if !self.is_eligible_for_rename(location) {
@@ -2797,7 +2795,6 @@ impl<'p> Checker<'p> {
 
     /// `getRenameInfo`, never renaming the file a path names.
     pub fn rename_info(&mut self, file: usize, position: usize) -> RenameInfo {
-        self.semantic_diagnostics(file);
         if let Some(location) = self.location_at(file, position) {
             let location = self.adjusted_location(location, true);
             if self.is_eligible_for_rename(location) {

@@ -14,6 +14,7 @@ mod hints_session;
 mod keymap;
 mod menu_widget;
 mod mouse_session;
+mod overlay_widgets;
 mod quick_input_session;
 mod hover_session;
 mod rename_session;

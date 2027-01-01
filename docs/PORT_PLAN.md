@@ -1752,6 +1752,10 @@ divergences.
       and no longer cross from JavaScript as JSON text per line. `web/ferroedit.js` is 20,951
       lines. Typing and scrolling speed did not change. 22 editor suite groups pass, view's
       pixel comparison among them (`cargo test`: 266).
+    - The message over the cursor and the empty editor's placeholder are built in Rust
+      (`overlay_widgets.rs`). `web/ferroedit.js` is 20,928 lines.
+    - All editor suites passed after the screen-lines move (2027-01-02). Several runners did not
+      wait for their HTTP server and failed at startup in a run of all suites; they wait now.
     - Still to move for the features listed as moved: their timers, cancellation tokens and
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'

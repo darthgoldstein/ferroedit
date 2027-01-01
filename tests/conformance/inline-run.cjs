@@ -6,6 +6,7 @@
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { serverReady } = require('./server.cjs');
 
 const PORT = process.env.PORT || 8351;
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -459,6 +460,7 @@ async function main() {
   const server = spawn('python3', ['-m', 'http.server', String(PORT)], {
     cwd: ROOT, stdio: 'ignore',
   });
+  await serverReady(PORT);
   try {
     const browser = await chromium.launch({
       args: ['--no-sandbox', '--force-device-scale-factor=1'],

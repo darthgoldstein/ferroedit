@@ -4,6 +4,7 @@
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { serverReady } = require('./server.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const PORT = Number(process.env.PORT || 8352);
@@ -230,6 +231,7 @@ async function main() {
   const server = spawn('python3', ['-m', 'http.server', String(PORT)], {
     cwd: ROOT, stdio: 'ignore',
   });
+  await serverReady(PORT);
   const filter = process.argv[2] ?? '';
   let failures = 0;
   let ran = 0;

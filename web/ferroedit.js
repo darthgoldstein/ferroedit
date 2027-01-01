@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, wrapBudget, wrapBreaks, wrappedExtraLines, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, wrapBudget, wrapBreaks, wrappedExtraLines, messageNode, placeholderNode, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -8735,17 +8735,7 @@ export class StandaloneEditor {
     const text = typeof message === 'string' ? message : message.value ?? '';
     ariaAlert(text);
     this.#closeMessage();
-    const node = document.createElement('div');
-    node.className = 'monaco-editor-overlaymessage fadeIn';
-    node.style.marginLeft = '-6px';
-    const anchorTop = document.createElement('div');
-    anchorTop.className = 'anchor top';
-    const body = document.createElement('div');
-    body.className = 'message';
-    body.textContent = text;
-    const anchorBottom = document.createElement('div');
-    anchorBottom.className = 'anchor below';
-    node.append(anchorTop, body, anchorBottom);
+    const node = messageNode(text);
     const widget = {
       getId: () => 'messageoverlay',
       getDomNode: () => node,
@@ -8773,24 +8763,11 @@ export class StandaloneEditor {
       this.#misc.placeholderNode = null;
       return;
     }
-    let node = this.#misc.placeholderNode;
-    if (!node) {
-      node = document.createElement('div');
-      node.className = 'editorPlaceholder';
-      node.style.position = 'absolute';
-      node.style.pointerEvents = 'none';
-      this.#root.append(node);
-      this.#misc.placeholderNode = node;
-    }
     const layout = this.getLayoutInfo();
-    node.textContent = empty ? placeholder : '';
-    node.style.display = 'block';
-    node.style.left = `${layout.contentLeft}px`;
-    node.style.width = `${layout.contentWidth - (layout.verticalScrollbarWidth ?? 0)}px`;
-    node.style.top = '0px';
-    node.style.fontFamily = this.#options.fontFamily;
-    node.style.fontSize = `${this.#options.fontSize || 14}px`;
-    node.style.lineHeight = `${this.#lineHeight()}px`;
+    this.#misc.placeholderNode = placeholderNode(this.#misc.placeholderNode ?? undefined,
+      this.#root, empty ? placeholder : '', layout.contentLeft,
+      layout.contentWidth - (layout.verticalScrollbarWidth ?? 0), `${this.#options.fontFamily}`,
+      this.#options.fontSize || 14, this.#lineHeight());
   }
 
   #syncUnicodeHighlights() {

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -132,15 +132,6 @@ function debounceInformation(registry, min, max) {
 }
 
 // Monaco command ids for the keys that move the cursor.
-const MOVEMENT_BY_KEY = {
-  ArrowLeft: 'cursorLeft',
-  ArrowRight: 'cursorRight',
-  ArrowUp: 'cursorUp',
-  ArrowDown: 'cursorDown',
-  Home: 'cursorHome',
-  End: 'cursorEnd',
-};
-
 // Cursor commands, by Monaco command id. Each `cursorXxx` also has a `cursorXxxSelect` form.
 const CURSOR_COMMANDS = new Set([
   'cursorLeft', 'cursorRight', 'cursorUp', 'cursorDown', 'cursorHome', 'cursorLineStart', 'cursorEnd',
@@ -2602,7 +2593,8 @@ export class StandaloneEditor {
   #foldingResolve = null;
   #foldingGeneration = 0;
   #foldingRevealTimer = 0;
-  #chordPending = false;
+  // The editor's own keybindings, with the chord under way.
+  #keymap = null;
   #suggest = null;
   #overtyping = { locked: false, last: [] };
   #hover = null;
@@ -11192,7 +11184,7 @@ export class StandaloneEditor {
     }
     if (['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) return;
     // A chord in progress, or the show-hover chord itself, keeps it.
-    if (this.#chordPending) return;
+    if (this.#keymap?.chordPending) return;
     if ((e.ctrl || e.meta) && !e.shift && !e.alt && e.code === 'KeyK') return;
     if (this.#hover.currentResult) this.#hideContentHover();
     if (this.#glyphHover.visible) this.#hideGlyphHover();
@@ -20415,13 +20407,17 @@ export class StandaloneEditor {
   #onKeyDown(e) {
     this.#formatContributionsReady();
     if (e.composing) return false;
+    const key = e.key;
+    const code = e.code ?? '';
+    const mods = (e.ctrl ? 1 : 0) | (e.meta ? 2 : 0) | (e.alt ? 4 : 0) | (e.shift ? 8 : 0);
     if (this.#pasteDrop.postPaste || this.#pasteDrop.postDrop) {
       const typeId = this.#pasteDrop.postPaste ? 'pasteIntoEditor' : 'dropIntoEditor';
-      if ((e.ctrl || e.meta) && !e.shift && !e.alt && e.code === 'Period') {
+      const act = postEditKey(key, code, mods);
+      if (act === 'showPostEdit') {
         this.#showPostEditSelector(typeId);
         return true;
       }
-      if (e.key === 'Escape' && !e.ctrl && !e.meta && !e.alt) {
+      if (act === 'clearPostEdit') {
         this.#clearPostEditWidget(typeId);
         return true;
       }
@@ -20429,48 +20425,11 @@ export class StandaloneEditor {
     if (this.#codeActions?.session.hasMenu && this.#codeActionMenuKey(e)) return true;
     const mod = e.ctrl || e.meta;
     const shift = e.shift;
-    // Folding keybindings: CtrlCmd+Shift+[ / ] (Alt on macOS), and the
-    // CtrlCmd+K chords.
-    if (this.#chordPending) {
-      if (['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) return false;
-      this.#chordPending = false;
-      if (mod) {
-        const id = {
-          BracketLeft: 'editor.foldRecursively',
-          BracketRight: 'editor.unfoldRecursively',
-          KeyL: shift ? 'editor.toggleFoldRecursively' : 'editor.toggleFold',
-          KeyI: 'editor.action.showHover',
-          KeyF: 'editor.action.formatSelection',
-          F12: 'editor.action.revealDefinitionAside',
-          F2: 'togglePeekWidgetFocus',
-          Slash: 'editor.foldAllBlockComments',
-          Digit8: 'editor.foldAllMarkerRegions',
-          Digit9: 'editor.unfoldAllMarkerRegions',
-          Minus: 'editor.foldAllExcept',
-          Equal: 'editor.unfoldAllExcept',
-          Digit0: 'editor.foldAll',
-          KeyJ: 'editor.unfoldAll',
-          Comma: 'editor.createFoldingRangeFromSelection',
-          Period: 'editor.removeManualFoldingRanges',
-          KeyC: 'editor.action.addCommentLine',
-          KeyU: 'editor.action.removeCommentLine',
-          Digit1: 'editor.foldLevel1', Digit2: 'editor.foldLevel2',
-          Digit3: 'editor.foldLevel3', Digit4: 'editor.foldLevel4',
-          Digit5: 'editor.foldLevel5', Digit6: 'editor.foldLevel6',
-          Digit7: 'editor.foldLevel7',
-        }[e.code];
-        if (id) { this.trigger('keyboard', id); return true; }
-      }
-    }
-    if (mod && !shift && !e.alt && e.code === 'KeyK') {
-      this.#chordPending = true;
-      return true;
-    }
-    if (mod && (IS_MAC ? e.alt && !shift : shift && !e.alt)
-      && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
-      this.trigger('keyboard', e.code === 'BracketLeft' ? 'editor.fold' : 'editor.unfold');
-      return true;
-    }
+    // Folding keybindings and the CtrlCmd+K chords.
+    this.#keymap ??= new Keymap();
+    const chord = this.#keymap.chord(key, code, mods, IS_MAC, IS_LINUX);
+    if (chord === undefined) return false;
+    if (chord) return this.#keyAct(chord);
     // Registered commands / keybindings first.
     const binding = keybindingFor(e);
     if (binding && this.#commands?.has(binding.command)) {
@@ -20484,15 +20443,9 @@ export class StandaloneEditor {
     }
     if (this.#codeActionKey(e)) return true;
     if (this.#gotoKey(e)) return true;
-    if (e.code === 'F2' && !e.alt) {
-      if (mod && shift) { this.trigger('keyboard', 'editor.action.linkedEditing'); return true; }
-      if (!mod && !shift) { this.trigger('keyboard', 'editor.action.rename'); return true; }
-    }
-    if (e.code === 'F7' && !mod && !e.alt && this.#wordHighlight.decorationIds.length) {
-      this.trigger('keyboard', shift
-        ? 'editor.action.wordHighlight.prev' : 'editor.action.wordHighlight.next');
-      return true;
-    }
+    const functionAct = functionKey(
+      key, code, mods, !!this.#wordHighlight.decorationIds.length);
+    if (functionAct) return this.#keyAct(functionAct);
     if (this.#miscKey(e)) return true;
     if (this.#parameterHintsKey(e)) return true;
     if (this.#inlineKey(e)) return true;
@@ -20510,74 +20463,51 @@ export class StandaloneEditor {
       }
     }
     if (this.#findEditorKey(e)) return true;
-    if (IS_LINUX && mod && shift && !e.alt && e.code === 'KeyI') {
-      if (this.#formatSupported('editor.action.formatDocument')) {
+    return this.#keyAct(defaultKey(key, code, mods, IS_MAC, IS_LINUX));
+  }
+
+  /** Carries out what the keymap says a key does. */
+  #keyAct(act) {
+    const [kind, id] = act.split(':');
+    switch (kind) {
+      case 'taken':
+        return true;
+      case 'trigger':
+        this.trigger('keyboard', id);
+        return true;
+      case 'move':
+      case 'select':
+        this.#move(id, kind === 'select', 'keyboard');
+        return true;
+      case 'format':
+        if (!this.#formatSupported('editor.action.formatDocument')) return false;
         this.trigger('keyboard', 'editor.action.formatDocument');
         return true;
-      }
-      return false;
-    }
-    if (mod && !e.alt) {
-      switch (e.key.toLowerCase()) {
-        case 'z': shift ? this.redo() : this.undo(); return true;
-        case 'y': this.redo(); return true;
-        case 'a': this.#move('editor.action.selectAll', false, 'keyboard'); return true;
-        case 'home': this.#move('cursorTop', shift, 'keyboard'); return true;
-        case 'end': this.#move('cursorBottom', shift, 'keyboard'); return true;
-        case 'arrowleft': this.trigger('keyboard', shift ? 'cursorWordStartLeftSelect' : 'cursorWordStartLeft'); return true;
-        case 'arrowright': this.trigger('keyboard', shift ? 'cursorWordEndRightSelect' : 'cursorWordEndRight'); return true;
-        case 'arrowup': this.trigger('keyboard', 'editor.action.moveLinesUpAction'); return true;
-        case 'arrowdown': this.trigger('keyboard', 'editor.action.moveLinesDownAction'); return true;
-        case '/': this.trigger('keyboard', 'editor.action.commentLine'); return true;
-        case 'd': this.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch'); return true;
-        case 'x': case 'c': case 'v': return false; // clipboard events handle these
-        default: return false;
-      }
-    }
-    if (!IS_LINUX && e.alt && !mod && shift && e.code === 'KeyF') {
-      if (this.#formatSupported('editor.action.formatDocument')) {
-        this.trigger('keyboard', 'editor.action.formatDocument');
+      case 'undo':
+        this.undo();
         return true;
-      }
-      return false;
-    }
-    if (e.alt && !mod) {
-      switch (e.key) {
-        case 'ArrowUp': this.trigger('keyboard', 'editor.action.moveLinesUpAction'); return true;
-        case 'ArrowDown': this.trigger('keyboard', 'editor.action.moveLinesDownAction'); return true;
-        case 'ArrowLeft': this.trigger('keyboard', 'cursorWordStartLeft'); return true;
-        case 'ArrowRight': this.trigger('keyboard', 'cursorWordEndRight'); return true;
-        default: return false;
-      }
-    }
-    if (MOVEMENT_BY_KEY[e.key]) {
-      this.#move(MOVEMENT_BY_KEY[e.key], shift, 'keyboard');
-      return true;
-    }
-    switch (e.key) {
-      case 'Enter':
+      case 'redo':
+        this.redo();
+        return true;
+      case 'enter':
         this.#run(() => this.#core.typeKeyboard('\n'), 'keyboard');
         this.#formatTyped('\n');
         return true;
-      case 'Tab':
+      case 'tab':
+      case 'outdent':
         if (!this.#options.readOnly) {
-          this.#run(() => (shift ? this.#core.outdent() : this.#core.tab()), shift ? 'outdent' : 'tab');
+          this.#run(
+            () => (kind === 'outdent' ? this.#core.outdent() : this.#core.tab()), kind);
           this.#inlineTriggerAutomatic();
         }
         return true;
-      case 'Backspace':
+      case 'deleteLeft':
         this.#run(() => this.#core.deleteLeft(), 'deleteLeft');
         return true;
-      case 'Delete':
+      case 'deleteRight':
         this.#run(() => this.#core.deleteRight(), 'deleteRight');
         return true;
-      case 'PageUp':
-        this.trigger('keyboard', shift ? 'cursorPageUpSelect' : 'cursorPageUp');
-        return true;
-      case 'PageDown':
-        this.trigger('keyboard', shift ? 'cursorPageDownSelect' : 'cursorPageDown');
-        return true;
-      case 'Escape':
+      case 'escape':
         if (this.#linked.visible) {
           this.#linkedClearRanges();
           return true;

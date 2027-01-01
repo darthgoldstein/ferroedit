@@ -14,6 +14,7 @@ pub mod code_action;
 pub mod code_action_session;
 pub mod colorize;
 mod column_select;
+pub mod context_menu;
 mod cursor;
 mod cursor_move;
 mod decorations;

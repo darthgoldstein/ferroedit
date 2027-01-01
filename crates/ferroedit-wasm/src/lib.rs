@@ -11,6 +11,7 @@ mod color_session;
 mod goto_session;
 mod find_session;
 mod hints_session;
+mod menu_widget;
 mod quick_input_session;
 mod hover_session;
 mod rename_session;

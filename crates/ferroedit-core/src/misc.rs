@@ -1974,6 +1974,65 @@ fn text_replace(value: &str, up: bool) -> Option<String> {
     None
 }
 
+/// The banner for a document with too many characters to highlight:
+/// its message and its action, by the largest of the three counts.
+pub fn unicode_banner(
+    ambiguous: i64,
+    invisible: i64,
+    non_ascii: i64,
+) -> (&'static str, &'static str) {
+    let max = ambiguous.max(invisible).max(non_ascii);
+    if non_ascii >= max {
+        (
+            "This document contains many non-basic ASCII unicode characters",
+            "Disable Non ASCII Highlight",
+        )
+    } else if ambiguous >= max {
+        ("This document contains many ambiguous unicode characters", "Disable Ambiguous Highlight")
+    } else {
+        ("This document contains many invisible unicode characters", "Disable Invisible Highlight")
+    }
+}
+
+/// `ShowExcludeOptions`' entries for a highlighted character. `reason`
+/// is 0 ambiguous, 1 invisible, 2 non-ASCII; `locales` are those where
+/// an ambiguous one is common.
+pub fn unicode_exclude_options(
+    code_point: u32,
+    reason: Option<i64>,
+    locales: &[String],
+    in_string: bool,
+    in_comment: bool,
+) -> Vec<String> {
+    let hex = format!("U+{code_point:04x}");
+    let mut items = Vec::new();
+    if reason == Some(0) {
+        for locale in locales {
+            items.push(format!(
+                "Allow unicode characters that are more common in the language \"{locale}\"."
+            ));
+        }
+    }
+    items.push(if reason == Some(1) {
+        format!("Exclude {hex} (invisible character) from being highlighted")
+    } else {
+        let character = char::from_u32(code_point).map(String::from).unwrap_or_default();
+        format!("Exclude {hex} \"{character}\" from being highlighted")
+    });
+    if in_comment {
+        items.push("Disable highlighting of characters in comments".to_string());
+    } else if in_string {
+        items.push("Disable highlighting of characters in strings".to_string());
+    }
+    let kind = match reason {
+        Some(0) => "ambiguous",
+        Some(1) => "invisible",
+        _ => "non basic ASCII",
+    };
+    items.push(format!("Disable highlighting of {kind} characters"));
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2108,5 +2167,22 @@ mod tests {
         })));
         assert_eq!(out["ranges"].as_array().unwrap().len(), 1);
         assert_eq!(out["ranges"][0]["kind"], "invisible");
+    }
+}
+
+#[cfg(test)]
+mod unicode_text_tests {
+    use super::*;
+
+    #[test]
+    fn banner_and_exclude_options() {
+        assert_eq!(unicode_banner(3, 1, 3).1, "Disable Non ASCII Highlight");
+        assert_eq!(unicode_banner(3, 1, 2).1, "Disable Ambiguous Highlight");
+        assert_eq!(unicode_banner(1, 3, 2).1, "Disable Invisible Highlight");
+        let items = unicode_exclude_options(0x430, Some(0), &["ru".to_string()], true, false);
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[1], "Exclude U+0430 \"\u{430}\" from being highlighted");
+        assert_eq!(items[2], "Disable highlighting of characters in strings");
+        assert_eq!(items[3], "Disable highlighting of ambiguous characters");
     }
 }

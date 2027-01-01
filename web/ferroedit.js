@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -9127,61 +9127,15 @@ export class StandaloneEditor {
       if (!info.hasMore) this.#unicodeBannerHide();
       return;
     }
-    const max = Math.max(info.ambiguousCharacterCount,
-      info.nonBasicAsciiCharacterCount, info.invisibleCharacterCount);
-    let message;
-    let label;
-    if (info.nonBasicAsciiCharacterCount >= max) {
-      message = 'This document contains many non-basic ASCII unicode characters';
-      label = 'Disable Non ASCII Highlight';
-    } else if (info.ambiguousCharacterCount >= max) {
-      message = 'This document contains many ambiguous unicode characters';
-      label = 'Disable Ambiguous Highlight';
-    } else {
-      message = 'This document contains many invisible unicode characters';
-      label = 'Disable Invisible Highlight';
-    }
+    const counts = [info.ambiguousCharacterCount,
+      info.invisibleCharacterCount, info.nonBasicAsciiCharacterCount];
+    const message = unicodeBannerMessage(...counts);
     if (this.#misc.unicodeBanner?.message === message) return;
     this.#unicodeBannerHide();
-    const banner = document.createElement('div');
-    banner.className = 'editor-banner';
-    banner.tabIndex = 0;
-    banner.setAttribute('aria-label', message);
-    banner.style.cssText = 'position:absolute;top:0;left:0;right:0;z-index:30;'
-      + 'display:flex;overflow:visible;height:26px;'
-      + 'background:var(--vscode-banner-background,#04395e);'
-      + 'color:var(--vscode-banner-foreground,#fff);';
-    const icon = document.createElement('div');
-    icon.className = 'icon-container';
-    icon.setAttribute('aria-hidden', 'true');
-    const iconGlyph = document.createElement('div');
-    iconGlyph.className = 'codicon codicon-warning';
-    icon.append(iconGlyph);
-    const messageContainer = document.createElement('div');
-    messageContainer.className = 'message-container';
-    messageContainer.setAttribute('aria-hidden', 'true');
-    const messageSpan = document.createElement('span');
-    messageSpan.textContent = message;
-    messageContainer.append(messageSpan);
-    const actions = document.createElement('div');
-    actions.className = 'message-actions-container';
-    const link = document.createElement('a');
-    link.className = 'monaco-link';
-    link.textContent = label;
-    actions.append(link);
-    const actionContainer = document.createElement('div');
-    actionContainer.className = 'action-container';
-    const close = document.createElement('a');
-    close.className = 'action-label codicon codicon-close';
-    close.title = 'Close Banner';
-    close.style.cursor = 'pointer';
-    close.addEventListener('click', () => {
+    const banner = showUnicodeBanner(this.#root, ...counts, () => {
       this.#misc.unicodeBannerClosed = true;
       this.#unicodeBannerHide();
     });
-    actionContainer.append(close);
-    banner.append(icon, messageContainer, actions, actionContainer);
-    this.#root.append(banner);
     this.#misc.unicodeBanner = { element: banner, message };
     this.#zoneLayoutCache = null;
     this.#render();
@@ -9201,33 +9155,9 @@ export class StandaloneEditor {
   #unicodeShowExcludeOptions(args) {
     if (!args) return;
     const { codePoint, reason, inString, inComment } = args;
-    const char = String.fromCodePoint(codePoint);
-    const hex = `U+${codePoint.toString(16).padStart(4, '0')}`;
-    const items = [];
-    if (reason?.kind === 0) {
-      for (const locale of reason.notAmbiguousInLocales ?? []) {
-        items.push({
-          label: `Allow unicode characters that are more common in the language "${locale}".`,
-        });
-      }
-    }
-    items.push({
-      label: reason?.kind === 1
-        ? `Exclude ${hex} (invisible character) from being highlighted`
-        : `Exclude ${hex} "${char}" from being highlighted`,
-    });
-    if (inComment) {
-      items.push({ label: 'Disable highlighting of characters in comments' });
-    } else if (inString) {
-      items.push({ label: 'Disable highlighting of characters in strings' });
-    }
-    items.push({
-      label: reason?.kind === 0
-        ? 'Disable highlighting of ambiguous characters'
-        : reason?.kind === 1
-          ? 'Disable highlighting of invisible characters'
-          : 'Disable highlighting of non basic ASCII characters',
-    });
+    const items = unicodeExcludeOptions(
+      codePoint, reason?.kind, reason?.notAmbiguousInLocales ?? [], !!inString, !!inComment,
+    ).map((label) => ({ label }));
     this.#quickPick(items, {
       placeholder: 'Configure Unicode Highlight Options',
       onAccept: () => {},
@@ -17163,54 +17093,15 @@ export class StandaloneEditor {
   /** A small menu for the inlay/code-lens pickers, in the shell
    * context menu's shape. */
   #showHintsMenu(e, items, placeholder) {
-    document.querySelector('.ferroedit-context-menu')?.remove();
-    const menu = document.createElement('div');
-    menu.className = 'ferroedit-context-menu monaco-menu-container';
-    menu.style.cssText = `position:fixed;left:${e.x}px;top:${e.y}px;z-index:1000;background:var(--vscode-menu-background,#252526);color:var(--vscode-menu-foreground,#ccc);border:1px solid var(--vscode-menu-border,#454545);padding:4px 0;min-width:180px;font-size:13px;`;
-    if (placeholder) {
-      const head = document.createElement('div');
-      head.className = 'monaco-menu-item';
-      head.style.cssText = 'padding:4px 24px;opacity:0.7;';
-      head.textContent = placeholder;
-      menu.append(head);
-    }
-    for (const [label, run] of items) {
-      const item = document.createElement('div');
-      item.className = 'monaco-menu-item';
-      item.style.cssText = 'padding:4px 24px;cursor:pointer;';
-      const text = document.createElement('span');
-      text.textContent = label;
-      item.append(text);
-      item.addEventListener('mouseenter', () => {
-        item.style.background = 'var(--vscode-menu-selectionBackground,#04395e)';
-      });
-      item.addEventListener('mouseleave', () => { item.style.background = ''; });
-      item.addEventListener('mousedown', (event) => {
-        event.preventDefault();
-        menu.remove();
-        this.focus();
-        run();
-      });
-      menu.append(item);
-    }
-    menu.tabIndex = -1;
-    menu.addEventListener('mousedown', (event) => event.stopPropagation());
-    menu.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        menu.remove();
-        this.focus();
-      }
+    showMenu(this.#root, {
+      x: e.x,
+      y: e.y,
+      placeholder: placeholder ?? null,
+      items: items.map(([label], index) => ({ label, key: String(index) })),
+    }, (key) => {
+      this.focus();
+      if (key !== null) items[Number(key)][1]();
     });
-    this.#root.append(menu);
-    menu.focus();
-    const close = (event) => {
-      if (!menu.contains(event.target)) {
-        menu.remove();
-        document.removeEventListener('mousedown', close, true);
-      }
-    };
-    document.addEventListener('mousedown', close, true);
   }
 
   async #executeInlayHintProvider(payload) {
@@ -19219,121 +19110,30 @@ export class StandaloneEditor {
   }
 
   #showContextMenu(event) {
-    document.querySelector('.ferroedit-context-menu')?.remove();
-    const menu = document.createElement('div');
-    menu.className = 'ferroedit-context-menu monaco-menu-container';
-    menu.style.cssText = `position:fixed;left:${event.x}px;top:${event.y}px;z-index:1000;background:var(--vscode-menu-background,#252526);color:var(--vscode-menu-foreground,#ccc);border:1px solid var(--vscode-menu-border,#454545);padding:4px 0;min-width:180px;font-size:13px;`;
-    // The navigation group (`goToCommands.js`): each entry only
-    // with its provider, the peek entries in their submenu.
-    const gotoItems = [];
-    if (this.#gotoSupported('definition')) {
-      gotoItems.push(['Go to Definition', 'editor.action.revealDefinition',
-        IS_MAC ? '⌘F12' : 'Ctrl+F12']);
-    }
-    if (this.#gotoSupported('declaration')) {
-      gotoItems.push(['Go to Declaration', 'editor.action.revealDeclaration']);
-    }
-    if (this.#gotoSupported('typeDefinition')) {
-      gotoItems.push(['Go to Type Definition', 'editor.action.goToTypeDefinition']);
-    }
-    if (this.#gotoSupported('implementation')) {
-      gotoItems.push(['Go to Implementations', 'editor.action.goToImplementation',
-        IS_MAC ? '⌘F12' : 'Ctrl+F12']);
-    }
-    if (this.#gotoSupported('references')) {
-      gotoItems.push(['Go to References', 'editor.action.goToReferences', 'Shift+F12']);
-    }
-    if (this.#model && documentSymbolProviders.has(this.#model)) {
-      gotoItems.push(['Go to Symbol...', 'editor.action.quickOutline',
-        IS_MAC ? '⌘⇧O' : 'Ctrl+Shift+O']);
-    }
-    const peekItems = [];
-    if (this.#gotoSupported('definition')) {
-      peekItems.push(['Peek Definition', 'editor.action.peekDefinition']);
-    }
-    if (this.#gotoSupported('declaration')) {
-      peekItems.push(['Peek Declaration', 'editor.action.peekDeclaration']);
-    }
-    if (this.#gotoSupported('typeDefinition')) {
-      peekItems.push(['Peek Type Definition', 'editor.action.peekTypeDefinition']);
-    }
-    if (this.#gotoSupported('implementation')) {
-      peekItems.push(['Peek Implementations', 'editor.action.peekImplementation']);
-    }
-    if (this.#gotoSupported('references')) {
-      peekItems.push(['Peek References', 'editor.action.referenceSearch.trigger']);
-    }
-    const items = [
-      ...gotoItems,
-      ...(peekItems.length ? [['Peek', null, null, peekItems]] : []),
-      ...(!this.#options.readOnly && this.#model && renameProviders.has(this.#model)
-        ? [['Rename Symbol', 'editor.action.rename']] : []),
-      ...(!this.#options.readOnly
-        ? [['Change All Occurrences', 'editor.action.changeAll']] : []),
-      ...(this.#formatSupported('editor.action.formatDocument')
-        ? [['Format Document', 'editor.action.formatDocument']] : []),
-      ...(this.#formatSupported('editor.action.formatSelection')
-        && this.getSelections()?.some((selection) => !selection.isEmpty())
-        ? [['Format Selection', 'editor.action.formatSelection']] : []),
-      ...(!this.#options.readOnly && this.#model
-        && this.#codeActionProvidersFor(this.#model).length > 0
-        ? [['Refactor...', 'editor.action.refactor'],
-           ['Source Action...', 'editor.action.sourceAction']] : []),
-      ['Cut', 'cut'], ['Copy', 'copy'], ['Paste', 'paste'],
-      ['Command Palette', 'editor.action.quickCommand'],
-    ];
-    const renderItem = (parent, [label, id, keybinding, submenu]) => {
-      const item = document.createElement('div');
-      item.className = 'monaco-menu-item';
-      item.style.cssText = 'padding:4px 24px;cursor:pointer;display:flex;justify-content:space-between;gap:24px;position:relative;';
-      const text = document.createElement('span');
-      text.textContent = label;
-      item.append(text);
-      if (keybinding) {
-        const keys = document.createElement('span');
-        keys.className = 'monaco-keybinding';
-        keys.textContent = keybinding;
-        item.append(keys);
-      }
-      if (submenu) {
-        const arrow = document.createElement('span');
-        arrow.textContent = '›';
-        item.append(arrow);
-        const sub = document.createElement('div');
-        sub.className = 'ferroedit-context-submenu monaco-menu-container';
-        sub.style.cssText = 'position:absolute;left:100%;top:0;z-index:1001;background:var(--vscode-menu-background,#252526);color:var(--vscode-menu-foreground,#ccc);border:1px solid var(--vscode-menu-border,#454545);padding:4px 0;min-width:180px;display:none;';
-        for (const subItem of submenu) renderItem(sub, subItem);
-        item.append(sub);
-        item.addEventListener('mouseenter', () => { sub.style.display = 'block'; });
-        item.addEventListener('mouseleave', () => { sub.style.display = 'none'; });
-      }
-      item.addEventListener('mouseenter', () => { item.style.background = 'var(--vscode-menu-selectionBackground,#04395e)'; });
-      item.addEventListener('mouseleave', () => { item.style.background = ''; });
-      item.addEventListener('mousedown', (e) => {
-        if (submenu) return;
-        e.preventDefault();
-        menu.remove();
-        this.focus();
-        if (id === 'cut' || id === 'copy' || id === 'paste') document.execCommand(id);
-        else this.trigger('contextmenu', id);
-      });
-      parent.append(item);
-    };
-    for (const item of items) renderItem(menu, item);
-    menu.tabIndex = -1;
-    menu.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        menu.remove();
-        this.focus();
+    const writable = !this.#options.readOnly;
+    const items = contextMenuItems({
+      definition: this.#gotoSupported('definition'),
+      declaration: this.#gotoSupported('declaration'),
+      typeDefinition: this.#gotoSupported('typeDefinition'),
+      implementation: this.#gotoSupported('implementation'),
+      references: this.#gotoSupported('references'),
+      symbols: !!this.#model && documentSymbolProviders.has(this.#model),
+      readOnly: !writable,
+      rename: !!this.#model && renameProviders.has(this.#model),
+      formatDocument: this.#formatSupported('editor.action.formatDocument'),
+      formatSelection: this.#formatSupported('editor.action.formatSelection')
+        && !!this.getSelections()?.some((selection) => !selection.isEmpty()),
+      codeActions: writable && !!this.#model
+        && this.#codeActionProvidersFor(this.#model).length > 0,
+    }, IS_MAC);
+    showMenu(document.body, { x: event.x, y: event.y, flex: true, items }, (command) => {
+      this.focus();
+      if (command === 'cut' || command === 'copy' || command === 'paste') {
+        document.execCommand(command);
+      } else if (command !== null) {
+        this.trigger('contextmenu', command);
       }
     });
-    document.body.append(menu);
-    menu.focus();
-    const close = (e) => {
-      if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('mousedown', close, true); }
-    };
-    document.addEventListener('mousedown', close, true);
   }
 
   /** The theme on this editor, stored for the next render. */
@@ -21224,18 +21024,7 @@ export class StandaloneEditor {
 
   #showPostEditWidget(typeId, range, ranges, edits, activeIndex, canShowWidget) {
     this.#clearPostEditWidget(typeId);
-    const node = document.createElement('div');
-    node.className = 'post-edit-widget';
-    const button = document.createElement('a');
-    button.className = 'monaco-button';
-    button.setAttribute('role', 'button');
-    const label = typeId === 'pasteIntoEditor'
-      ? 'Show paste options...' : 'Show drop options...';
-    button.title = `${label} (${IS_MAC ? '⌘.' : 'Ctrl+.'})`;
-    const icon = document.createElement('span');
-    icon.className = 'codicon codicon-insert';
-    button.append(icon);
-    node.append(button);
+    const node = postEditButton(typeId === 'pasteIntoEditor', IS_MAC);
     const widget = {
       getId: () => `editor.widget.postEditWidget.${typeId}`,
       getDomNode: () => node,
@@ -21283,26 +21072,14 @@ export class StandaloneEditor {
     const state = this.#pasteDrop[key];
     if (!state) return;
     this.#hidePostEditSelector();
-    const node = document.createElement('div');
-    node.className = 'action-widget';
-    state.edits.forEach((edit, i) => {
-      const row = document.createElement('div');
-      row.className = 'monaco-list-row';
-      const check = document.createElement('span');
-      check.className = `codicon codicon-${i === state.activeIndex ? 'check' : 'blank'}`;
-      const label = document.createElement('span');
-      label.textContent = edit.title;
-      row.append(check, label);
-      row.addEventListener('click', () => {
-        this.#hidePostEditSelector();
-        if (i === state.activeIndex) return;
-        const { ranges, edits, canShowWidget } = state;
-        this.#clearPostEditWidget(typeId);
-        this.#model?.undo();
-        this.#applyEditAndShowIfNeeded(typeId, ranges, edits, i, canShowWidget);
-        this.focus();
-      });
-      node.append(row);
+    const node = postEditSelector(state.edits.map((edit) => edit.title), state.activeIndex, (i) => {
+      this.#hidePostEditSelector();
+      if (i === state.activeIndex) return;
+      const { ranges, edits, canShowWidget } = state;
+      this.#clearPostEditWidget(typeId);
+      this.#model?.undo();
+      this.#applyEditAndShowIfNeeded(typeId, ranges, edits, i, canShowWidget);
+      this.focus();
     });
     const buttonRect = state.widget.getDomNode().getBoundingClientRect();
     const rootRect = this.#root.getBoundingClientRect();

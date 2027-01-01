@@ -1619,7 +1619,7 @@ divergences.
     and `lib.js` loads whole, as in Monaco.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
     matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions, hover, code actions, go to and peek, hints, rename, find,
-    folding, formatting, code lens, links, colors and quick input are moved.
+    folding, formatting, code lens, links, colors, quick input and the popup menus are moved.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
       imported WebAssembly functions), but JavaScript holds the features' state, orders their
@@ -1698,6 +1698,17 @@ divergences.
       rows and what accepting does stay JavaScript. This also fixed Ctrl+Home, which did nothing
       in the port and focuses the first row in Monaco (now a quickaccess case).
       `web/ferroedit.js` is 21,800 lines. The quickaccess suite passes 30 of 30 (`cargo test`: 253).
+    - All 41 editor suites passed after the quick input move (2027-01-01, at 660007c).
+    - Menus and small widgets (2027-01-01): the context menu's entries (`context_menu.rs`), the
+      menus' DOM, the unicode banner and its text, the exclude options and the post-paste button
+      and list are now Rust (`menu_widget.rs`). The post-paste widgets have no suite: the default
+      providers never offer two edits, so the public API cannot show them.
+      `web/ferroedit.js` is 21,577 lines. The gaps, misc, codeaction, goto, format, rename, hints,
+      quickaccess, contrib2 and view suites pass (`cargo test`: 255).
+    - Still to move for the features listed as moved: their timers, cancellation tokens and
+      generation counters are mostly still JavaScript (links, colors and code lens among them),
+      and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'
+      DOM is also still JavaScript.
 13. **Recorded gaps.** Make the divergence register true (section 5). Not started.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
       notes) and check each item against the current build and Monaco 0.58.0.

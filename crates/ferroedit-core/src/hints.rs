@@ -1013,9 +1013,105 @@ pub fn code_lens_needs_resolve(has_command: bool, has_resolve: bool) -> bool {
     !has_command && has_resolve
 }
 
+/// `_renderCodeLensSymbols`: the lens widgets on the lines `old` become
+/// those on the lines `new` (both ascending). In order: `(old, None)` is
+/// disposed, `(old, new)` updated and `(None, new)` created.
+pub fn code_lens_reconcile(old: &[i64], new: &[i64]) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut plan = Vec::new();
+    let (mut o, mut n) = (0, 0);
+    while o < old.len() && n < new.len() {
+        match old[o].cmp(&new[n]) {
+            std::cmp::Ordering::Less => {
+                plan.push((Some(o), None));
+                o += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                plan.push((Some(o), Some(n)));
+                o += 1;
+                n += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                plan.push((None, Some(n)));
+                n += 1;
+            }
+        }
+    }
+    plan.extend((o..old.len()).map(|o| (Some(o), None)));
+    plan.extend((n..new.len()).map(|n| (None, Some(n))));
+    plan
+}
+
+/// After an edit, which lens widgets stay: those with an anchor left,
+/// and one to a line. Each is `(line, anchored)`.
+pub fn code_lens_kept(groups: &[(i64, bool)]) -> Vec<bool> {
+    let mut last = None;
+    groups
+        .iter()
+        .map(|&(line, anchored)| {
+            let kept = anchored && last != Some(line);
+            if kept {
+                last = Some(line);
+            }
+            kept
+        })
+        .collect()
+}
+
+/// A lens title as a menu entry: without its icons.
+pub fn code_lens_menu_label(title: &str) -> String {
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(at) = rest.find("$(") {
+        let named = &rest[at + 2..];
+        let close = named.find(')').filter(|&close| {
+            let (name, modifier) = match named[..close].split_once('~') {
+                Some((name, modifier)) => (name, Some(modifier)),
+                None => (&named[..close], None),
+            };
+            !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && modifier.is_none_or(|m| {
+                    !m.is_empty() && m.chars().all(|c| c.is_ascii_alphabetic())
+                })
+        });
+        match close {
+            Some(close) => {
+                // An escaping backslash goes with its icon.
+                out.push_str(rest[..at].strip_suffix('\\').unwrap_or(&rest[..at]));
+                rest = &named[close + 1..];
+            }
+            None => {
+                out.push_str(&rest[..at + 2]);
+                rest = named;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lens_widgets_follow_their_lines() {
+        assert_eq!(
+            code_lens_reconcile(&[1, 3, 5], &[3, 4, 5, 9]),
+            vec![
+                (Some(0), None),
+                (Some(1), Some(0)),
+                (None, Some(1)),
+                (Some(2), Some(2)),
+                (None, Some(3)),
+            ],
+        );
+        assert_eq!(
+            code_lens_kept(&[(1, true), (1, true), (2, false), (2, true)]),
+            vec![true, false, false, true],
+        );
+        assert_eq!(code_lens_menu_label("$(gear~spin) Run \\$(x) $( y"), "Run  $( y");
+    }
 
     #[test]
     fn parameter_options_validate() {

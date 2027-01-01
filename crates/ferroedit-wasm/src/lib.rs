@@ -4765,6 +4765,32 @@ pub fn inlay_hover_parts(input: JsValue) -> JsValue {
 }
 
 /// `getCodeLensModel`'s sort order over `[line, column, rank]` rows.
+/// `[old, new]` pairs turning the lens widgets on `old` lines into
+/// those on `new`; -1 where one side has none.
+#[wasm_bindgen(js_name = codeLensReconcile)]
+pub fn code_lens_reconcile(old: Vec<u32>, new: Vec<u32>) -> JsValue {
+    let lines = |lines: Vec<u32>| lines.into_iter().map(i64::from).collect::<Vec<i64>>();
+    let plan: Vec<[i64; 2]> = ferroedit_core::hints::code_lens_reconcile(&lines(old), &lines(new))
+        .into_iter()
+        .map(|(o, n)| [o.map_or(-1, |o| o as i64), n.map_or(-1, |n| n as i64)])
+        .collect();
+    json_to_js(&serde_json::json!(plan))
+}
+
+/// Which lens widgets stay after an edit, given each one's line and
+/// whether it still has an anchor.
+#[wasm_bindgen(js_name = codeLensKept)]
+pub fn code_lens_kept(lines: Vec<u32>, anchored: Vec<u8>) -> Vec<u8> {
+    let groups: Vec<(i64, bool)> =
+        lines.into_iter().zip(anchored).map(|(line, a)| (i64::from(line), a != 0)).collect();
+    ferroedit_core::hints::code_lens_kept(&groups).into_iter().map(u8::from).collect()
+}
+
+#[wasm_bindgen(js_name = codeLensMenuLabel)]
+pub fn code_lens_menu_label(title: &str) -> String {
+    ferroedit_core::hints::code_lens_menu_label(title)
+}
+
 #[wasm_bindgen(js_name = codeLensSort)]
 pub fn code_lens_sort(entries: JsValue) -> JsValue {
     let entries: Vec<(i64, i64, i64)> = hn_list(&entries)

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -17502,36 +17502,20 @@ export class StandaloneEditor {
       this.#model.getLineCount())
       .map((indices) => indices.map((index) => symbols.lenses[index]));
     if (groups.length === 0 && state.lenses.length === 0) return;
+    const plan = codeLensReconcile(
+      state.lenses.map((group) => this.#codeLensGroupLine(group)),
+      groups.map((items) => items[0].symbol.range.startLineNumber));
     const next = [];
-    let groupIndex = 0;
-    let lensIndex = 0;
-    const disposeGroup = (group) => {
-      if (group.decorationIds.length) this.removeDecorations(group.decorationIds);
-    };
-    while (groupIndex < groups.length && lensIndex < state.lenses.length) {
-      const groupLine = groups[groupIndex][0].symbol.range.startLineNumber;
-      const lensLine = this.#codeLensGroupLine(state.lenses[lensIndex]);
-      if (lensLine < groupLine) {
-        disposeGroup(state.lenses[lensIndex]);
-        lensIndex++;
-      } else if (lensLine === groupLine) {
-        const group = state.lenses[lensIndex];
-        this.#codeLensUpdateGroup(group, groups[groupIndex]);
-        next.push(group);
-        groupIndex++;
-        lensIndex++;
+    for (const [old, now] of plan) {
+      const group = state.lenses[old];
+      if (now < 0) {
+        if (group.decorationIds.length) this.removeDecorations(group.decorationIds);
+      } else if (old < 0) {
+        next.push(this.#codeLensCreateGroup(groups[now]));
       } else {
-        next.push(this.#codeLensCreateGroup(groups[groupIndex]));
-        groupIndex++;
+        this.#codeLensUpdateGroup(group, groups[now]);
+        next.push(group);
       }
-    }
-    while (lensIndex < state.lenses.length) {
-      disposeGroup(state.lenses[lensIndex]);
-      lensIndex++;
-    }
-    while (groupIndex < groups.length) {
-      next.push(this.#codeLensCreateGroup(groups[groupIndex]));
-      groupIndex++;
     }
     state.lenses = next;
     this.#render();
@@ -17712,23 +17696,22 @@ export class StandaloneEditor {
     if (!state?.sessionModel) return;
     // Lenses whose anchor collapsed, or that landed on the same line
     // as the previous group, go; the rest follow their decorations.
+    const lines = state.lenses.map((group) => this.#codeLensGroupLine(group));
+    const anchored = state.lenses.map((group) => group.decorationIds.some((id, index) => {
+      const range = this.#model?.getDecorationRange(id);
+      return !!range
+        && Range.isEmpty(group.items[index].symbol.range) === range.isEmpty();
+    }));
+    const stays = codeLensKept(lines, anchored.map(Number));
     const kept = [];
-    let lastLine = -1;
-    for (const group of state.lenses) {
-      const valid = group.decorationIds.some((id, index) => {
-        const range = this.#model?.getDecorationRange(id);
-        return !!range
-          && Range.isEmpty(group.items[index].symbol.range) === range.isEmpty();
-      });
-      const line = this.#codeLensGroupLine(group);
-      if (!valid || lastLine === line) {
-        if (group.decorationIds.length) this.removeDecorations(group.decorationIds);
-      } else {
-        group.line = line;
+    state.lenses.forEach((group, index) => {
+      if (stays[index]) {
+        group.line = lines[index];
         kept.push(group);
-        lastLine = line;
+      } else if (group.decorationIds.length) {
+        this.removeDecorations(group.decorationIds);
       }
-    }
+    });
     state.lenses = kept;
     this.#render();
     this.#codeLensSyncWidget();
@@ -17785,7 +17768,7 @@ export class StandaloneEditor {
     this.#showHintsMenu(
       { x: root.left + 40, y: caret ? caret.top : root.top },
       items.map((item) => [
-        item.label.replace(/\\?\$\([A-Za-z0-9-]+(?:~[A-Za-z]+)?\)/g, '').trim(),
+        codeLensMenuLabel(item.label),
         () => {
           void this.#executeCommand(
             item.command.id, item.command.arguments ?? []).catch(() => {});

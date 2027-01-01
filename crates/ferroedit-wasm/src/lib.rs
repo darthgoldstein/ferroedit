@@ -15,6 +15,7 @@ mod menu_widget;
 mod quick_input_session;
 mod hover_session;
 mod rename_session;
+mod sticky_session;
 mod inline_session;
 mod languages;
 mod model;
@@ -5096,11 +5097,6 @@ use ferroedit_core::contrib2 as c2;
 #[wasm_bindgen(js_name = sectionHeaders)]
 pub fn section_headers(input: JsValue) -> JsValue {
     json_to_js(&c2::section_headers(&hn_json(&input)))
-}
-
-#[wasm_bindgen(js_name = stickyState)]
-pub fn sticky_state(input: JsValue) -> JsValue {
-    json_to_js(&c2::sticky_state(&hn_json(&input)))
 }
 
 #[wasm_bindgen(js_name = stickyCandidateLines)]

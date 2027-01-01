@@ -41,6 +41,7 @@ pub mod line_tokens;
 pub mod color_picker;
 pub mod color_session;
 pub mod contrib2;
+pub mod sticky_session;
 pub mod debounce;
 pub mod links;
 pub mod language_config;

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -42,7 +42,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   HoverSession, hoverHitIsText, hoverLongLineWarnings, hoverUnicodeReason,
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
   miscMarkerMove, miscUnicodeHighlights,
-  stickyState, middleScrollFrame,
+  middleScrollFrame,
   unusualLineTerminatorsDecision, zoneWidgetLayout,
   quickAccessProvider, quickAccessHelpPicks, quickAccessGotoParse,
   quickAccessGotoColumn, quickAccessVisibleColumn,
@@ -2746,7 +2746,8 @@ export class StandaloneEditor {
     showEndForLine: -1,
     hoverIndex: -1,
     regionsVersion: 0,
-    indentCache: null,
+    // Chooses the model the sticky lines come from.
+    scroll: null,
     indentVersion: 0,
     indentTimer: 0,
   };
@@ -8252,60 +8253,22 @@ export class StandaloneEditor {
         .filter((entry) => entry.height > 0)
         .map((entry) => [entry.key, entry.height]),
     };
-    let state = null;
-    const tryOutline = options.defaultModel === 'outlineModel'
-      && this.#goto.stickySymbolGroups?.some(([, symbols]) => symbols.length);
-    if (tryOutline) {
-      state = stickyState({
-        ...base,
-        model: 'outlineModel',
-        symbolGroups: this.#goto.stickySymbolGroups,
-        previousProviderId: this.#sticky.previousProviderId ?? '',
-      });
-      if (!state.startLineNumbers.length && !this.#stickyOutlineValid()) {
-        state = null;
-      }
-    }
-    if (!state && options.defaultModel !== 'indentationModel') {
-      const regions = this.#core.foldingRegions()
-        .map(([start, end]) => [start, end]);
-      if (regions.length) {
-        state = stickyState({ ...base, model: 'foldingProviderModel', regions });
-      }
-    }
-    if (!state) {
-      // The indentation regions depend only on the text, language,
-      // tab size and region limit, not on the scroll position:
-      // cache them instead of rescanning the document per scroll
-      // step (Monaco's sticky model is built by an async provider).
-      // Monaco builds the sticky model in an async provider, so
-      // the indentation regions refresh when the folding
-      // recomputation settles (or the model/options change), not
-      // synchronously on every keystroke.
-      const indentKey = [
+    // The indentation regions depend only on the text, language,
+    // tab size and region limit, not on the scroll position.
+    // Monaco builds the sticky model in an async provider, so they
+    // refresh when the folding recomputation settles (or the
+    // model/options change), not on every keystroke.
+    this.#sticky.scroll ??= new StickyScroll();
+    const state = this.#sticky.scroll.state(this.#core, base, options.defaultModel,
+      this.#goto.stickySymbolGroups ?? [], [
         this.#sticky.indentVersion,
         this.#model.getLanguageId(),
         this.#options.foldingMaximumRegions ?? 5000,
         this.#model.getOptions().tabSize,
-      ].join('|');
-      if (this.#sticky.indentCache?.key !== indentKey) {
-        this.#sticky.indentCache = {
-          key: indentKey, regions: this.#core.indentFoldingRegions(),
-        };
-      }
-      const regions = this.#sticky.indentCache.regions;
-      state = regions.length
-        ? stickyState({ ...base, model: 'indentationModel', regions })
-        : { startLineNumbers: [], endLineNumbers: [], lastLineRelativePosition: 0 };
-    }
+      ].join('|'));
     this.#sticky.state = state;
     this.#sticky.stateKey = key;
     return state;
-  }
-
-  /** Whether the outline model itself is valid (has any symbols). */
-  #stickyOutlineValid() {
-    return !!this.#goto.stickySymbolGroups?.some(([, symbols]) => symbols.length);
   }
 
   /** The sticky lines' render data for the Rust view, or null. */
@@ -8314,37 +8277,22 @@ export class StandaloneEditor {
     if (!state?.startLineNumbers.length) return null;
     const options = this.#stickyOptions();
     const lh = this.#lineHeight();
-    const showEnd = this.#sticky.showEndForLine;
-    const foldingRegions = new Map(
-      this.#core.foldingRegions().map(([start, end, collapsed]) => [start, collapsed]));
-    const showControls = this.#options.showFoldingControls ?? 'mouseover';
-    const lines = state.startLineNumbers.map((start, index) => {
-      const end = state.endLineNumbers[index];
-      const n = showEnd === index ? end : start;
-      const text = this.#core.getLineContent(n);
+    const margins = this.#sticky.scroll.margins(this.#core, {
+      starts: state.startLineNumbers,
+      ends: state.endLineNumbers,
+      showEnd: this.#sticky.showEndForLine,
+      hoverIndex: this.#sticky.hoverIndex,
+      lineNumbers: typeof this.#options.lineNumbers === 'string'
+        ? this.#options.lineNumbers : 'on',
+      cursorLine: this.getPosition()?.lineNumber ?? 1,
+      folding: this.#options.folding !== false,
+      showFoldingControls: this.#options.showFoldingControls ?? 'mouseover',
+    });
+    const lines = margins.map((margin) => {
+      const text = this.#core.getLineContent(margin.n);
       // Rendered lines carry non-breaking spaces, as in Monaco.
       texts.push(text.replace(/ /g, '\u00a0'));
-      const label = this.#options.lineNumbers === 'off'
-        ? ''
-        : this.#options.lineNumbers === 'relative'
-          ? String(Math.abs(n - (this.getPosition()?.lineNumber ?? 1)))
-          : this.#options.lineNumbers === 'interval'
-            ? (n % 10 === 0 ? String(n) : '')
-            : String(n);
-      const collapsed = foldingRegions.get(n);
-      const folding = collapsed !== undefined
-        && this.#options.folding !== false
-        && showControls !== 'never'
-        ? collapsed : null;
-      return {
-        n,
-        label,
-        folding,
-        foldingVisible: folding !== null
-          && (collapsed || showControls === 'always'
-            || this.#sticky.hoverIndex === index),
-        line: this.#stickyLineData(n, text),
-      };
+      return { ...margin, line: this.#stickyLineData(margin.n, text) };
     });
     return {
       height: lines.length * lh + state.lastLineRelativePosition,
@@ -8434,13 +8382,8 @@ export class StandaloneEditor {
         this.#refreshHiddenRanges();
         this.#model.flushEvents();
         // Monaco adjusts the scroll so the sticky line stays put.
-        const lh = this.#lineHeight();
-        if (wasCollapsed) {
-          this.#scrollTo(this.#scroller.scrollTop + (index + 1) * lh);
-        } else {
-          this.#scrollTo(Math.max(0,
-            this.#scroller.scrollTop - (index + 1) * lh));
-        }
+        this.#scrollTo(stickyFoldScrollTop(
+          this.#scroller.scrollTop, index, this.#lineHeight(), wasCollapsed));
         this.#sticky.stateKey = '';
         this.#render();
       }
@@ -8491,18 +8434,11 @@ export class StandaloneEditor {
         // editor option; Monaco standalone is inert here.
         return true;
       case 'editor.action.focusStickyScroll':
-        if (count) this.#rustView?.focusStickyLine(count - 1);
-        return true;
-      case 'editor.action.selectNextStickyScrollLine': {
-        const focused = this.#rustView?.focusedStickyLine() ?? -1;
-        if (focused >= 0 && focused < count - 1) {
-          this.#rustView.focusStickyLine(focused + 1);
-        }
-        return true;
-      }
+      case 'editor.action.selectNextStickyScrollLine':
       case 'editor.action.selectPreviousStickyScrollLine': {
-        const focused = this.#rustView?.focusedStickyLine() ?? -1;
-        if (focused > 0) this.#rustView.focusStickyLine(focused - 1);
+        const target = stickyFocusTarget(id.slice('editor.action.'.length),
+          this.#rustView?.focusedStickyLine() ?? -1, count);
+        if (target !== undefined) this.#rustView?.focusStickyLine(target);
         return true;
       }
       case 'editor.action.goToFocusedStickyScrollLine': {
@@ -19503,7 +19439,6 @@ export class StandaloneEditor {
         && selection.startColumn === selection.endColumn;
       currentLines.set(effective, (currentLines.get(effective) ?? false) || empty);
     }
-    const colorMap = currentThemeInfo().colorMap;
     const lines = [];
     const texts = [];
     let maxWidth = 0;
@@ -19511,31 +19446,9 @@ export class StandaloneEditor {
       const n = this.#viewToModelLine(viewLine);
       const text = this.#core.getLineContent(n);
       maxWidth = Math.max(maxWidth, text.length);
-      const raw = this.#model ? this.#model.core.currentEncodedLineTokens(n) : null;
-      // The spans are a pure function of the encoded tokens, the line length and the colour map, so a line
-      // whose tokens did not change reuses the spans of the last render.
-      const cachedSpans = this.#spanCache.get(n);
-      let spans;
-      if (cachedSpans && cachedSpans.textLength === text.length && cachedSpans.colorMap === colorMap
-        && cachedSpans.raw.length === (raw?.length || 0)
-        && cachedSpans.raw.every((value, i) => value === raw[i])) {
-        spans = cachedSpans.spans;
-      } else {
-        spans = [];
-        if (raw?.length) {
-          for (let i = 0; i + 1 < raw.length; i += 2) {
-            const metadata = raw[i + 1];
-            const fontStyle = (metadata >> 11) & 0xf;
-            const cls = `mtk${(metadata >> 15) & 0x1ff}`
-              + (fontStyle & 1 ? ' mtki' : '') + (fontStyle & 2 ? ' mtkb' : '')
-              + (fontStyle & 4 ? ' mtku' : '') + (fontStyle & 8 ? ' mtks' : '');
-            const bgIndex = (metadata >> 24) & 0xff;
-            spans.push([Math.min(raw[i], text.length), cls, bgIndex !== 2 ? (colorMap[bgIndex] || '') : '']);
-          }
-        }
-        if (this.#spanCache.size > 1000) this.#spanCache.clear();
-        this.#spanCache.set(n, { raw: raw || [], textLength: text.length, colorMap, spans });
-      }
+      const spans = this.#lineSpans(n, text);
+      // The encoded tokens `spans` came from.
+      const raw = this.#spanCache.get(n).raw;
       const lineClasses = [];
       const marginClasses = [];
       const glyphClasses = [];

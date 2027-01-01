@@ -345,11 +345,6 @@ function dataTransferOf(event) {
 // Options of the model or the service, whose change is not a change of the editor's configuration.
 // The diff editor's decoration classes, rendered as `cdr` overlay
 // boxes (Monaco's view overlays) rather than line classes.
-const DIFF_DECORATION_CLASSES = new Set([
-  'line-insert', 'line-delete', 'char-insert', 'char-delete',
-  'char-insert diff-range-empty', 'char-delete diff-range-empty',
-  'diff-unchanged-lines',
-]);
 const NOT_EDITOR_OPTIONS = new Set([
   'value', 'language', 'model', 'theme', 'tabSize', 'indentSize', 'insertSpaces', 'detectIndentation',
   'trimAutoWhitespace', 'largeFileOptimizations', 'autoDetectHighContrast',
@@ -2560,7 +2555,6 @@ export class StandaloneEditor {
   #themeVersion = 0;
   // The token spans of a line by line number, with the encoded tokens they were made from: a line whose tokens
   // did not change keeps its spans across renders.
-  #spanCache = new Map();
   #minimapCache = { key: '', data: null };
   #resizeObserver = null;
   #highlightTimer = undefined;
@@ -2838,7 +2832,6 @@ export class StandaloneEditor {
     this.#model = model ?? null;
     // Another model's text, tokens and decorations are not the last render's, whatever its versions say.
     this.#lastRenderKey = "";
-    this.#spanCache.clear();
     this.#decorationsDirty = true;
     if (!model) {
       this.#render();
@@ -8146,7 +8139,6 @@ export class StandaloneEditor {
 
   /** One sticky line's spans and inline decorations, as a view line. */
   #stickyLineData(n, text) {
-    const spans = this.#lineSpans(n, text);
     const inline = [];
     const injected = [];
     for (const d of this.#decorationsCache) {
@@ -8168,41 +8160,13 @@ export class StandaloneEditor {
           opts.afterContentClassName]);
       }
     }
+    // The view fills the token spans from the model.
     return {
-      n, spans, inline, injected,
+      n, inline, injected,
       lineClasses: [], marginClasses: [], glyphClasses: [],
       linesDecorationsClasses: [], linesDecorationsTooltip: '',
       indent: 0, current: false, continuation: false, topOffset: 0,
     };
-  }
-
-  /** Token spans of a line, cached as the render loop caches them. */
-  #lineSpans(n, text) {
-    const colorMap = currentThemeInfo().colorMap;
-    const raw = this.#model ? this.#model.core.currentEncodedLineTokens(n) : null;
-    const cached = this.#spanCache.get(n);
-    if (cached && cached.textLength === text.length
-      && cached.colorMap === colorMap
-      && cached.raw.length === (raw?.length || 0)
-      && cached.raw.every((value, i) => value === raw[i])) {
-      return cached.spans;
-    }
-    const spans = [];
-    if (raw?.length) {
-      for (let i = 0; i + 1 < raw.length; i += 2) {
-        const metadata = raw[i + 1];
-        const fontStyle = (metadata >> 11) & 0xf;
-        const cls = `mtk${(metadata >> 15) & 0x1ff}`
-          + (fontStyle & 1 ? ' mtki' : '') + (fontStyle & 2 ? ' mtkb' : '')
-          + (fontStyle & 4 ? ' mtku' : '') + (fontStyle & 8 ? ' mtks' : '');
-        const bgIndex = (metadata >> 24) & 0xff;
-        spans.push([Math.min(raw[i], text.length), cls,
-          bgIndex !== 2 ? (colorMap[bgIndex] || '') : '']);
-      }
-    }
-    if (this.#spanCache.size > 1000) this.#spanCache.clear();
-    this.#spanCache.set(n, { raw: raw || [], textLength: text.length, colorMap, spans });
-    return spans;
   }
 
   /** Sticky click: reveal and select the line (shift: its end). */
@@ -17962,7 +17926,6 @@ export class StandaloneEditor {
 
   semanticTokensChanged(model) {
     if (this.#disposed || this.#model !== model) return;
-    this.#spanCache.clear();
     this.#render();
   }
 
@@ -19113,6 +19076,52 @@ export class StandaloneEditor {
     return data;
   }
 
+  /** What the view reads of a decoration (`view_lines::Decoration`). */
+  #viewDecoration(d) {
+    const opts = d.options;
+    const { startLineNumber, startColumn, endLineNumber, endColumn } = d.range;
+    const injected = (text) => text && {
+      content: text.content ?? '',
+      className: text.inlineClassName ?? '',
+      style: text.widthInEm && !text.inlineClassName?.includes('colorpicker-color-decoration')
+        ? `display:inline-block;width:${text.widthInEm}em;` : '',
+    };
+    return {
+      range: [startLineNumber, startColumn, endLineNumber, endColumn],
+      className: opts.className || '',
+      wholeLine: !!opts.isWholeLine,
+      fillLineOnLineBreak: !!opts.shouldFillLineOnLineBreak,
+      zIndex: opts.zIndex ?? 0,
+      marginClass: opts.marginClassName || '',
+      glyphClass: opts.glyphMarginClassName || '',
+      glyphLane: opts.glyphMargin?.position ?? 2,
+      linesClass: opts.linesDecorationsClassName || '',
+      firstLineClass: opts.firstLineDecorationClassName || '',
+      linesTooltip: opts.linesDecorationsTooltip || '',
+      inlineClass: opts.inlineClassName || '',
+      beforeClass: opts.beforeContentClassName || '',
+      afterClass: opts.afterContentClassName || '',
+      hideInComments: !!opts.hideInCommentTokens,
+      hideInStrings: !!opts.hideInStringTokens,
+      before: injected(opts.before) || undefined,
+      after: injected(opts.after) || undefined,
+      key: opts.description === 'InlayHint' ? d.id
+        : opts.description === 'colorDetector' ? `color:${d.id}` : '',
+      order: Number(String(d.id).replace(/\D/g, '')) || 0,
+    };
+  }
+
+  /** The glyph lanes of the window's lines that have glyph decorations. */
+  #glyphLanes(decorations, firstModel, lastModel) {
+    const lines = new Set();
+    for (const d of decorations) {
+      if (!d.options.glyphMarginClassName) continue;
+      const end = Math.min(d.range.endLineNumber, lastModel);
+      for (let n = Math.max(d.range.startLineNumber, firstModel); n <= end; n++) lines.add(n);
+    }
+    return [...lines].map((n) => [n, this.#glyphLanesAtLine(n)]);
+  }
+
   // `force` is an internal request from the decorations or tokens frame: it renders unless everything the render
   // reads is as it was at the last one. `bypass` is the public `render(true)`, which redraws regardless.
   #render(force = false, bypass = false) {
@@ -19195,221 +19204,33 @@ export class StandaloneEditor {
     this.#firstModel = firstModel;
     this.#lastModel = lastModel;
     const zoneBefore = this.#zoneHeightAbove(firstModel - 1);
-    let zoneOffset = 0;
-    let zoneEntryIndex = 0;
-    const zoneEntries = zoneLayout.entries;
-    while (zoneEntryIndex < zoneEntries.length
-      && zoneEntries[zoneEntryIndex].key < firstModel) {
-      zoneEntryIndex++;
-    }
 
     // Decorations are read asynchronously (see #readDecorations): reading
     // them synchronously here would flush decoration-change events at the
     // wrong time relative to model/editor events.
     const decorations = this.#decorationsCache.filter(
       (d) => d.range.endLineNumber >= firstModel && d.range.startLineNumber <= lastModel);
-    const byLine = new Map();
-    for (const d of decorations) {
-      for (let ln = d.range.startLineNumber; ln <= d.range.endLineNumber; ln++) {
-        if (!byLine.has(ln)) byLine.set(ln, []);
-        byLine.get(ln).push(d);
-      }
-    }
-    // Monaco's current-line highlight renders on every cursor's
-    // line (the view line it maps to: the nearest visible line
-    // when it is hidden), and only an empty selection gets the
-    // exact (content) highlight; a non-empty selection keeps at
-    // most the margin highlight (`renderLineHighlight`).
-    const currentLines = new Map();
-    const activeLines = new Set();
-    for (const [selectionIndex, selection] of selections.entries()) {
-      const line = selection.positionLineNumber;
-      // Only the primary cursor's line number is active.
-      if (selectionIndex === 0) activeLines.add(line);
-      let effective = line;
-      for (const [hs, he] of this.#hiddenRanges) {
-        if (line >= hs && line <= he) {
-          effective = he + 1 <= count ? he + 1 : hs - 1;
-          break;
-        }
-      }
-      const empty = selection.startLineNumber === selection.endLineNumber
-        && selection.startColumn === selection.endColumn;
-      currentLines.set(effective, (currentLines.get(effective) ?? false) || empty);
-    }
-    const lines = [];
     const texts = [];
     let maxWidth = 0;
-    for (let viewLine = first; viewLine <= last; viewLine++) {
-      const n = this.#viewToModelLine(viewLine);
-      const text = this.#core.getLineContent(n);
-      maxWidth = Math.max(maxWidth, text.length);
-      const spans = this.#lineSpans(n, text);
-      // The encoded tokens `spans` came from.
-      const raw = this.#spanCache.get(n).raw;
-      const lineClasses = [];
-      const marginClasses = [];
-      const glyphClasses = [];
-      const linesDecorationsClasses = [];
-      let linesDecorationsTooltip = '';
-      const inline = [];
-      const overlays = [];
-      const injected = [];
-      for (const d of byLine.get(n) || []) {
-        const opts = d.options;
-        // `hideInCommentTokens` / `hideInStringTokens`: the
-        // decoration does not render over those tokens.
-        if (opts.hideInCommentTokens || opts.hideInStringTokens) {
-          const offset = d.range.startLineNumber === n
-            ? d.range.startColumn - 1 : 0;
-          let tokenType = 0;
-          if (raw) {
-            for (let i = 0; i + 1 < raw.length; i += 2) {
-              if (raw[i] > offset) {
-                tokenType = (raw[i + 1] >> 8) & 3;
-                break;
-              }
-            }
-          }
-          if ((opts.hideInCommentTokens && tokenType === 1)
-            || (opts.hideInStringTokens && tokenType === 2)) {
-            continue;
-          }
-        }
-        // Monaco renders a decoration's `className` as a `cdr`
-        // overlay box over its range (core decorations rendering),
-        // never as a class on the line element: a background class
-        // there would paint the whole line (word highlighting did),
-        // and a border class would shift the text. Whole-line
-        // decorations span the content width; a range continuing
-        // past the line end fills to the end of the line's text,
-        // or to the content width when `shouldFillLineOnLineBreak`
-        // (and for the diff editor's char boxes, as Monaco's diff
-        // decorations set it).
-        if (opts.className) {
-          overlays.push([
-            opts.isWholeLine ? 0
-              : d.range.startLineNumber === n ? d.range.startColumn - 1 : 0,
-            opts.isWholeLine ? text.length
-              : d.range.endLineNumber === n ? d.range.endColumn - 1 : text.length,
-            `cdr ${opts.className}`,
-            opts.isWholeLine ? 1
-              : (d.range.endLineNumber > n
-                && (opts.shouldFillLineOnLineBreak
-                  || DIFF_DECORATION_CLASSES.has(opts.className)) ? 2 : 0),
-            opts.zIndex ?? 0,
-          ]);
-        }
-        if (opts.marginClassName) marginClasses.push(`cmdr ${opts.marginClassName}`);
-        if (opts.glyphMarginClassName) {
-          const lane = opts.glyphMargin?.position ?? 2;
-          glyphClasses.push([opts.glyphMarginClassName,
-            Math.max(0, this.#glyphLanesAtLine(n).indexOf(lane))]);
-        }
-        if (opts.linesDecorationsClassName) {
-          linesDecorationsClasses.push(`cldr ${opts.linesDecorationsClassName}`);
-        }
-        if (opts.firstLineDecorationClassName && d.range.startLineNumber === n) {
-          linesDecorationsClasses.push(`cldr ${opts.firstLineDecorationClassName}`);
-          if (opts.linesDecorationsTooltip) linesDecorationsTooltip = opts.linesDecorationsTooltip;
-        }
-        if (opts.inlineClassName) {
-          inline.push([
-            d.range.startLineNumber === n ? d.range.startColumn - 1 : 0,
-            d.range.endLineNumber === n ? d.range.endColumn - 1 : text.length,
-            opts.inlineClassName,
-          ]);
-        }
-        if (opts.beforeContentClassName && d.range.startLineNumber === n) {
-          inline.push([d.range.startColumn - 1, d.range.startColumn - 1, opts.beforeContentClassName]);
-        }
-        for (const direction of ['before', 'after']) {
-          const textOptions = opts[direction];
-          if (!textOptions) continue;
-          const atStart = direction === 'before';
-          if (atStart ? d.range.startLineNumber !== n : d.range.endLineNumber !== n) continue;
-          const column = atStart ? d.range.startColumn : d.range.endColumn;
-          const tokenClass = (spans.find(([end]) => end > column - 1)
-            ?? spans[spans.length - 1])?.[1] ?? '';
-          injected.push({
-            offset: column - 1,
-            text: textOptions.content ?? '',
-            className: [tokenClass, textOptions.inlineClassName].filter(Boolean).join(' '),
-            style: textOptions.widthInEm
-              && !textOptions.inlineClassName?.includes('colorpicker-color-decoration')
-              ? `display:inline-block;width:${textOptions.widthInEm}em;` : '',
-            key: opts.description === 'InlayHint' ? d.id
-              : opts.description === 'colorDetector' ? `color:${d.id}` : '',
-            column,
-            order: Number(String(d.id).replace(/\D/g, '')) || 0,
-          });
-        }
-        if (opts.afterContentClassName) {
-          if (d.range.endLineNumber === n) {
-            inline.push([d.range.endColumn - 1, d.range.endColumn - 1, opts.afterContentClassName]);
-          } else if (d.range.startLineNumber === n && this.#isHiddenLine(n + 1)) {
-            // A collapsed region: the after content (the ellipsis) renders
-            // at the end of its first, visible line.
-            inline.push([text.length, text.length, opts.afterContentClassName]);
-          }
-        }
-      }
-      injected.sort((a, b) => a.offset - b.offset || a.order - b.order);
-      while (zoneEntryIndex < zoneEntries.length
-        && zoneEntries[zoneEntryIndex].key <= n) {
-        zoneOffset += zoneEntries[zoneEntryIndex].height;
-        zoneEntryIndex++;
-      }
-      const segments = this.#wrapSegments(text);
-      segments.forEach(([segStart, segEnd], segIndex) => {
-        lines.push({
-          injected: injected
-            .filter((span) => span.offset >= segStart && span.offset <= segEnd)
-            .map(({ order, ...span }) => ({ ...span, offset: span.offset - segStart })),
-          topOffset: zoneOffset,
-          n,
-          spans: spans.filter(([end]) => end > segStart).map(([end, cls, bg]) => [Math.min(end, segEnd) - segStart, cls, bg]),
-          lineClasses, marginClasses, glyphClasses, linesDecorationsClasses, linesDecorationsTooltip,
-          indent: (text.match(/^[ \t]*/)[0].replace(/\t/g, ' '.repeat(this.#tabSize || 4))).length,
-          inline: inline
-            .filter(([a, b, cls], index, all) => all.findIndex((other) => other[0] === a
-              && other[1] === b && other[2] === cls) === index)
-            .map(([a, b, cls]) => [Math.max(0, a - segStart), Math.max(0, b - segStart), cls]),
-          overlays: overlays
-            .filter(([a, b, , whole], index, all) => (whole || (b > segStart && a < segEnd)
-              || (a === b && a >= segStart && a <= segEnd))
-              && all.findIndex((other) => other[0] === a && other[1] === b
-                && other[2] === all[index][2] && other[3] === whole
-                && other[4] === all[index][4]) === index)
-            .sort(([a1, b1, c1, w1, z1], [a2, b2, c2, w2, z2]) => {
-              // Monaco's overlay order: by decoration zIndex, with
-              // the diff editor's whole-line char boxes first, then
-              // line boxes, then char boxes.
-              const rank = (cls, whole) => cls.includes('char-') && whole === 1 ? 0
-                : cls.includes('line-') ? 1 : cls.includes('char-') ? 2 : 3;
-              return (z1 - z2) || (rank(c1, w1) - rank(c2, w2));
-            })
-            .map(([a, b, cls, whole, zIndex]) => [
-              Math.max(0, a - segStart), Math.max(0, b - segStart), cls,
-              whole || 0, zIndex || 0,
-            ]),
-          current: currentLines.has(n) && (selections.some((selection) => {
-            if (selection.positionLineNumber !== n) return false;
-            const offset = selection.positionColumn - 1;
-            return offset >= segStart
-              && (offset < segEnd || (offset === segEnd && segEnd === text.length));
-          }) || (segIndex === 0
-            && !selections.some((s2) => s2.positionLineNumber === n))),
-          currentExact: currentLines.get(n) ?? false,
-          active: activeLines.has(n),
-          finalNewline: n === count && text.length === 0
-            ? (this.#options.renderFinalNewline === 'off' ? 2
-              : this.#options.renderFinalNewline === 'on' ? 0 : 1)
-            : 0,
-          continuation: segIndex > 0,
-        });
-        texts.push(text.slice(segStart, segEnd));
-      });
+    if (this.#model) {
+      this.#rustView.setModel(this.#model.core);
+      maxWidth = this.#rustView.buildLines(JSON.stringify({
+        first,
+        last,
+        lineCount: count,
+        hidden: this.#hiddenRanges,
+        zones: zoneLayout.entries.map((entry) => [entry.key, entry.height]),
+        selections: selections.map((s) => [s.startLineNumber, s.startColumn,
+          s.endLineNumber, s.endColumn, s.positionLineNumber, s.positionColumn]),
+        tabSize: this.#tabSize || 4,
+        finalNewline: this.#options.renderFinalNewline ?? '',
+        wrapBudget: this.#wrapBudget(),
+        decorations: decorations.map((d) => this.#viewDecoration(d)),
+        glyphLanes: this.#glyphLanes(decorations, firstModel, lastModel),
+        colorMap: currentThemeInfo().colorMap,
+      }));
+    } else {
+      this.#rustView.dropModel();
     }
 
     const info = this.#themeInfo || currentThemeInfo();
@@ -19419,10 +19240,7 @@ export class StandaloneEditor {
     const sticky = this.#model ? this.#stickyRenderData(texts) : null;
     const zoneMinWidth = Math.max(0,
       ...[...this.#viewZones.values()].map((r) => r.zone.minWidthInPx ?? 0));
-    if (this.#model) this.#rustView.setModel(this.#model.core);
-    else this.#rustView.dropModel();
     this.#rustView.render(JSON.stringify({
-      lines,
       firstLine: first,
       lineCount: count,
       lineHeight: lh,

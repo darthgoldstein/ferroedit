@@ -1,0 +1,469 @@
+//! The view's rendered lines for one window: token spans, injected
+//! text, decoration classes and boxes, the current line, and soft
+//! wrapping, from the text, its tokens and the decorations there.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::Deserialize;
+
+use crate::wrapping;
+
+/// Text a decoration injects before or after its range.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InjectedText {
+    pub content: String,
+    pub class_name: String,
+    pub style: String,
+}
+
+/// What the view reads of a decoration. An empty class is no class.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Decoration {
+    /// `[startLine, startColumn, endLine, endColumn]`.
+    pub range: [usize; 4],
+    pub class_name: String,
+    pub whole_line: bool,
+    pub fill_line_on_line_break: bool,
+    pub z_index: i32,
+    pub margin_class: String,
+    pub glyph_class: String,
+    pub glyph_lane: u32,
+    pub lines_class: String,
+    pub first_line_class: String,
+    pub lines_tooltip: String,
+    pub inline_class: String,
+    pub before_class: String,
+    pub after_class: String,
+    pub hide_in_comments: bool,
+    pub hide_in_strings: bool,
+    pub before: Option<InjectedText>,
+    pub after: Option<InjectedText>,
+    /// Identifies an injected part to mouse events.
+    pub key: String,
+    /// The order of injected texts at one offset.
+    pub order: u64,
+}
+
+/// One injected-text span of a line: text that is not in the model,
+/// rendered at a model offset. `column` is the model column a click on
+/// it maps to.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InjectedSpan {
+    pub offset: u32,
+    pub text: String,
+    pub class_name: String,
+    pub style: String,
+    pub key: String,
+    pub column: u32,
+}
+
+/// A rendered line. Offsets are UTF-16 units from its start.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewLine {
+    pub n: u32,
+    /// Token spans: `[endOffset, className, backgroundOrEmpty]`.
+    pub spans: Vec<(u32, String, String)>,
+    /// Whole-line decoration classes.
+    pub line_classes: Vec<String>,
+    /// Margin (glyph/lines decorations) classes.
+    pub margin_classes: Vec<String>,
+    /// Inline decoration spans: `[startOffset, endOffset, className]`.
+    pub inline: Vec<(u32, u32, String)>,
+    /// Overlay decoration boxes:
+    /// `[startOffset, endOffset, className, whole, zIndex]`.
+    pub overlays: Vec<(u32, u32, String, u32, i32)>,
+    pub current: bool,
+    /// A cursor on this line has an empty selection (the exact
+    /// current-line highlight applies).
+    pub current_exact: bool,
+    /// The cursor's own line (active line number), which differs from
+    /// `current` when the cursor line is hidden: the highlight renders
+    /// on the nearest visible line, the number does not.
+    pub active: bool,
+    /// Final-newline rendering: 1 dimmed number, 2 no number.
+    pub final_newline: u32,
+    pub continuation: bool,
+    /// `[className, laneIndex]` per glyph-margin decoration.
+    pub glyph_classes: Vec<(String, u32)>,
+    pub lines_decorations_classes: Vec<String>,
+    pub lines_decorations_tooltip: String,
+    pub indent: u32,
+    pub injected: Vec<InjectedSpan>,
+    /// Extra height above this line within the window (view zones, as
+    /// code lens reserves), in pixels.
+    pub top_offset: f64,
+}
+
+/// The window to render and what the editor holds of it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Window {
+    /// The view lines to render.
+    pub first: usize,
+    pub last: usize,
+    pub line_count: usize,
+    /// `[start, end]` model lines that folding hides, ascending.
+    pub hidden: Vec<(usize, usize)>,
+    /// `[keyLine, height]` per view zone, by key line.
+    pub zones: Vec<(usize, f64)>,
+    /// `[startLine, startColumn, endLine, endColumn, positionLine,
+    /// positionColumn]`, the primary first.
+    pub selections: Vec<[usize; 6]>,
+    pub tab_size: usize,
+    /// `renderFinalNewline`.
+    pub final_newline: String,
+    pub wrap_budget: usize,
+    pub decorations: Vec<Decoration>,
+    /// `[line, lanes]` for the lines with glyph decorations.
+    pub glyph_lanes: Vec<(usize, Vec<u32>)>,
+    /// The theme's colours by the ids in token metadata.
+    pub color_map: Vec<Option<String>>,
+}
+
+impl Window {
+    fn is_hidden(&self, line: usize) -> bool {
+        self.hidden.iter().any(|&(start, end)| start <= line && line <= end)
+    }
+
+    /// The model line on a view line.
+    pub fn model_line(&self, view_line: usize) -> usize {
+        let mut line = view_line;
+        for &(start, end) in &self.hidden {
+            if start > line {
+                break;
+            }
+            line += end - start + 1;
+        }
+        line
+    }
+
+    /// The lines holding a cursor's highlight, each with whether one of
+    /// its selections is empty. A hidden cursor line highlights the
+    /// nearest visible one.
+    fn current_lines(&self) -> BTreeMap<usize, bool> {
+        let mut current = BTreeMap::new();
+        for &[start_line, start_column, end_line, end_column, line, _] in &self.selections {
+            let hidden = self.hidden.iter().find(|&&(start, end)| start <= line && line <= end);
+            let effective = match hidden {
+                Some(&(_, end)) if end < self.line_count => end + 1,
+                Some(&(start, _)) => start.saturating_sub(1),
+                None => line,
+            };
+            let empty = start_line == end_line && start_column == end_column;
+            *current.entry(effective).or_insert(false) |= empty;
+        }
+        current
+    }
+}
+
+/// Token spans from `[endOffset, metadata]` pairs.
+pub fn token_spans(
+    tokens: &[u32],
+    len: usize,
+    color_map: &[Option<String>],
+) -> Vec<(u32, String, String)> {
+    tokens
+        .chunks_exact(2)
+        .map(|pair| {
+            let (end, metadata) = (pair[0], pair[1]);
+            let font_style = (metadata >> 11) & 0xf;
+            let mut class = format!("mtk{}", (metadata >> 15) & 0x1ff);
+            for (bit, name) in [(1, " mtki"), (2, " mtkb"), (4, " mtku"), (8, " mtks")] {
+                if font_style & bit != 0 {
+                    class.push_str(name);
+                }
+            }
+            let background = (metadata >> 24) & 0xff;
+            let background = match color_map.get(background as usize) {
+                Some(Some(color)) if background != 2 => color.clone(),
+                _ => String::new(),
+            };
+            (end.min(len as u32), class, background)
+        })
+        .collect()
+}
+
+/// The standard token type (1 comment, 2 string) of the token at `offset`.
+fn token_type_at(tokens: &[u32], offset: usize) -> u32 {
+    tokens
+        .chunks_exact(2)
+        .find(|pair| pair[0] as usize > offset)
+        .map_or(0, |pair| (pair[1] >> 8) & 3)
+}
+
+const DIFF_CLASSES: [&str; 7] = [
+    "line-insert",
+    "line-delete",
+    "char-insert",
+    "char-delete",
+    "char-insert diff-range-empty",
+    "char-delete diff-range-empty",
+    "diff-unchanged-lines",
+];
+
+/// Monaco's order of overlay boxes within one zIndex: the diff editor's
+/// whole-line char boxes, then line boxes, then char boxes.
+fn overlay_rank(class: &str, whole: u32) -> u8 {
+    if class.contains("char-") && whole == 1 {
+        0
+    } else if class.contains("line-") {
+        1
+    } else if class.contains("char-") {
+        2
+    } else {
+        3
+    }
+}
+
+/// The rendered lines of the window, each with its text, and the
+/// longest line's length. `line` answers a model line's text and its
+/// encoded tokens.
+pub fn build(
+    window: &Window,
+    mut line: impl FnMut(usize) -> (Vec<u16>, Vec<u32>),
+) -> (Vec<(ViewLine, Vec<u16>)>, usize) {
+    let mut out = Vec::new();
+    let mut max_len = 0;
+    let current_lines = window.current_lines();
+    let first_model = window.model_line(window.first);
+    let mut zone_offset = 0.0;
+    let mut zone = window.zones.partition_point(|&(key, _)| key < first_model);
+    for view_line in window.first..=window.last {
+        let n = window.model_line(view_line);
+        let (text, tokens) = line(n);
+        let len = text.len();
+        max_len = max_len.max(len);
+        let spans = token_spans(&tokens, len, &window.color_map);
+        let mut built = ViewLine { n: n as u32, ..ViewLine::default() };
+        let mut inline: Vec<(usize, usize, &str)> = Vec::new();
+        let mut overlays: Vec<(usize, usize, String, u32, i32)> = Vec::new();
+        let mut injected: Vec<(InjectedSpan, u64)> = Vec::new();
+        for d in &window.decorations {
+            let [start_line, start_column, end_line, end_column] = d.range;
+            if start_line > n || end_line < n {
+                continue;
+            }
+            let start = if start_line == n { start_column.saturating_sub(1) } else { 0 };
+            let end = if end_line == n { end_column.saturating_sub(1) } else { len };
+            if d.hide_in_comments || d.hide_in_strings {
+                let kind = token_type_at(&tokens, start);
+                if (d.hide_in_comments && kind == 1) || (d.hide_in_strings && kind == 2) {
+                    continue;
+                }
+            }
+            // A `className` is a box over the range, never a class on the
+            // line. A range running past the line end fills to the text's
+            // end, or to the content width with
+            // `shouldFillLineOnLineBreak` (and for the diff editor's boxes).
+            if !d.class_name.is_empty() {
+                let whole = if d.whole_line {
+                    1
+                } else if end_line > n
+                    && (d.fill_line_on_line_break || DIFF_CLASSES.contains(&d.class_name.as_str()))
+                {
+                    2
+                } else {
+                    0
+                };
+                let (from, to) = if d.whole_line { (0, len) } else { (start, end) };
+                overlays.push((from, to, format!("cdr {}", d.class_name), whole, d.z_index));
+            }
+            if !d.margin_class.is_empty() {
+                built.margin_classes.push(format!("cmdr {}", d.margin_class));
+            }
+            if !d.glyph_class.is_empty() {
+                let lane = window
+                    .glyph_lanes
+                    .iter()
+                    .find(|(line, _)| *line == n)
+                    .and_then(|(_, lanes)| lanes.iter().position(|&lane| lane == d.glyph_lane))
+                    .unwrap_or(0);
+                built.glyph_classes.push((d.glyph_class.clone(), lane as u32));
+            }
+            if !d.lines_class.is_empty() {
+                built.lines_decorations_classes.push(format!("cldr {}", d.lines_class));
+            }
+            if !d.first_line_class.is_empty() && start_line == n {
+                built.lines_decorations_classes.push(format!("cldr {}", d.first_line_class));
+                if !d.lines_tooltip.is_empty() {
+                    built.lines_decorations_tooltip = d.lines_tooltip.clone();
+                }
+            }
+            if !d.inline_class.is_empty() {
+                inline.push((start, end, &d.inline_class));
+            }
+            if !d.before_class.is_empty() && start_line == n {
+                inline.push((start, start, &d.before_class));
+            }
+            for (text_options, at_line, column) in [
+                (&d.before, start_line, start_column),
+                (&d.after, end_line, end_column),
+            ] {
+                let Some(options) = text_options else { continue };
+                if at_line != n {
+                    continue;
+                }
+                let offset = column.saturating_sub(1);
+                let token_class = spans
+                    .iter()
+                    .find(|span| span.0 as usize > offset)
+                    .or(spans.last())
+                    .map_or("", |span| span.1.as_str());
+                let class_name = [token_class, options.class_name.as_str()]
+                    .into_iter()
+                    .filter(|class| !class.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                injected.push((
+                    InjectedSpan {
+                        offset: offset as u32,
+                        text: options.content.clone(),
+                        class_name,
+                        style: options.style.clone(),
+                        key: d.key.clone(),
+                        column: column as u32,
+                    },
+                    d.order,
+                ));
+            }
+            if !d.after_class.is_empty() {
+                if end_line == n {
+                    inline.push((end, end, &d.after_class));
+                } else if start_line == n && window.is_hidden(n + 1) {
+                    // A collapsed region: the after content (the ellipsis)
+                    // renders at the end of its first, visible line.
+                    inline.push((len, len, &d.after_class));
+                }
+            }
+        }
+        injected.sort_by_key(|(span, order)| (span.offset, *order));
+        while let Some(&(_, height)) = window.zones.get(zone).filter(|&&(key, _)| key <= n) {
+            zone_offset += height;
+            zone += 1;
+        }
+        built.top_offset = zone_offset;
+        let mut seen = HashSet::new();
+        inline.retain(|entry| seen.insert(*entry));
+        let mut seen = HashSet::new();
+        overlays.retain(|entry| seen.insert(entry.clone()));
+        overlays.sort_by_key(|(_, _, class, whole, z)| (*z, overlay_rank(class, *whole)));
+        let mut indent = 0;
+        for &unit in &text {
+            match unit {
+                0x20 => indent += 1,
+                0x09 => indent += if window.tab_size == 0 { 4 } else { window.tab_size },
+                _ => break,
+            }
+        }
+        built.indent = indent as u32;
+        built.current_exact = current_lines.get(&n).copied().unwrap_or(false);
+        built.active = window.selections.first().is_some_and(|s| s[4] == n);
+        built.final_newline = if n == window.line_count && len == 0 {
+            match window.final_newline.as_str() {
+                "off" => 2,
+                "on" => 0,
+                _ => 1,
+            }
+        } else {
+            0
+        };
+
+        let breaks = wrapping::breaks(&text, window.wrap_budget);
+        let mut start = 0;
+        for (index, end) in breaks.iter().copied().chain([len]).enumerate() {
+            let mut piece = built.clone();
+            piece.continuation = index > 0;
+            let shift = |offset: usize| offset.saturating_sub(start) as u32;
+            piece.injected = injected
+                .iter()
+                .filter(|(span, _)| (start..=end).contains(&(span.offset as usize)))
+                .map(|(span, _)| InjectedSpan { offset: span.offset - start as u32, ..span.clone() })
+                .collect();
+            piece.spans = spans
+                .iter()
+                .filter(|span| span.0 as usize > start)
+                .map(|(to, class, background)| {
+                    (shift((*to as usize).min(end)), class.clone(), background.clone())
+                })
+                .collect();
+            piece.inline = inline
+                .iter()
+                .map(|&(a, b, class)| (shift(a), shift(b), class.to_string()))
+                .collect();
+            piece.overlays = overlays
+                .iter()
+                .filter(|(a, b, _, whole, _)| {
+                    *whole != 0 || (*b > start && *a < end) || (a == b && (start..=end).contains(a))
+                })
+                .map(|(a, b, class, whole, z)| (shift(*a), shift(*b), class.clone(), *whole, *z))
+                .collect();
+            piece.current = current_lines.contains_key(&n)
+                && (window.selections.iter().any(|selection| {
+                    let offset = selection[5].saturating_sub(1);
+                    selection[4] == n
+                        && offset >= start
+                        && (offset < end || (offset == end && end == len))
+                }) || (index == 0 && !window.selections.iter().any(|s| s[4] == n)));
+            out.push((piece, text[start..end].to_vec()));
+            start = end;
+        }
+    }
+    (out, max_len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn spans_wrapping_and_decorations() {
+        let window = Window {
+            first: 1,
+            last: 2,
+            line_count: 4,
+            hidden: vec![(2, 3)],
+            zones: vec![(0, 10.0), (4, 20.0)],
+            selections: vec![[3, 1, 3, 1, 3, 1]],
+            wrap_budget: 4,
+            decorations: vec![
+                Decoration {
+                    range: [1, 2, 1, 7],
+                    class_name: "a".into(),
+                    inline_class: "b".into(),
+                    ..Decoration::default()
+                },
+                Decoration {
+                    range: [1, 1, 4, 1],
+                    after_class: "fold".into(),
+                    ..Decoration::default()
+                },
+            ],
+            ..Window::default()
+        };
+        let (lines, max_len) = build(&window, |n| {
+            let text = if n == 1 { "ab cd ef" } else { "x" };
+            (units(text), vec![2, 1 << 15, 8, 2 << 15])
+        });
+        assert_eq!(max_len, 8);
+        let numbers: Vec<_> = lines.iter().map(|(line, _)| (line.n, line.continuation)).collect();
+        assert_eq!(numbers, [(1, false), (1, true), (1, true), (4, false)]);
+        let first = &lines[0].0;
+        assert_eq!(lines[0].1, units("ab "));
+        assert_eq!(first.spans, [(2, "mtk1".into(), String::new()), (3, "mtk2".into(), String::new())]);
+        assert_eq!(first.overlays, [(1, 6, "cdr a".into(), 0, 0)]);
+        assert_eq!(first.inline, [(1, 6, "b".into()), (8, 8, "fold".into())]);
+        assert_eq!(first.top_offset, 0.0);
+        // The hidden cursor line highlights line 4, without a number.
+        let last = &lines[3].0;
+        assert!(last.current && last.current_exact && !last.active);
+        assert_eq!(last.top_offset, 20.0);
+    }
+}

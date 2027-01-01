@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use ferroedit_core::token_theme::TokenTheme;
+use ferroedit_core::view_lines::{self, InjectedSpan, ViewLine};
 use ferroedit_core::TextModel;
 
 use js_sys::{Array, Function, JsString, Object, Reflect};
@@ -171,62 +172,6 @@ fn measure_font(font_family: &str, font_size: f64, letter_spacing: f64) -> FontM
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-struct RenderLine {
-    n: u32,
-    /// Token spans: [endColumnOffset, className, backgroundOrEmpty]
-    spans: Vec<(u32, String, String)>,
-    /// Whole-line decoration classes.
-    line_classes: Vec<String>,
-    /// Margin (glyph/lines decorations) classes.
-    margin_classes: Vec<String>,
-    /// Inline decoration spans: [startOffset, endOffset, className]
-    inline: Vec<(u32, u32, String)>,
-    /// Overlay decoration boxes:
-    /// [startOffset, endOffset, className, whole, zIndex]
-    overlays: Vec<(u32, u32, String, u32, i32)>,
-    current: bool,
-    /// A cursor on this line has an empty selection (the exact
-    /// current-line highlight applies).
-    #[serde(default)]
-    current_exact: bool,
-    /// The cursor's own line (active line number), which differs
-    /// from `current` when the cursor line is hidden: the highlight
-    /// renders on the nearest visible line, the number does not.
-    #[serde(default)]
-    active: bool,
-    /// Final-newline rendering: 1 dimmed number, 2 no number.
-    #[serde(default)]
-    final_newline: u32,
-    continuation: bool,
-    /// [className, laneIndex] per glyph-margin decoration.
-    glyph_classes: Vec<(String, u32)>,
-    lines_decorations_classes: Vec<String>,
-    lines_decorations_tooltip: String,
-    indent: u32,
-    /// Injected text (inlay hints and `before`/`after` decorations).
-    injected: Vec<InjectedSpan>,
-    /// Extra height above this line within the window (view zones,
-    /// as code lens reserves), in pixels.
-    top_offset: f64,
-}
-
-/// One injected-text span of a line: text that is not in the model,
-/// rendered at a model offset. `key` identifies an inlay hint part
-/// for mouse events (empty for other injected text); `column` is the
-/// model column a click on it maps to.
-#[derive(Deserialize, Default, Clone)]
-#[serde(rename_all = "camelCase", default)]
-struct InjectedSpan {
-    offset: u32,
-    text: String,
-    class_name: String,
-    style: String,
-    key: String,
-    column: u32,
-}
-
 /// One sticky-scroll line as the shell computes it from the core's
 /// sticky state: the rendered line (spans and all), its line-number
 /// label, and its folding icon when the line starts a folding region.
@@ -238,7 +183,7 @@ struct StickyLineData {
     /// `Some(collapsed)` when a folding icon shows.
     folding: Option<bool>,
     folding_visible: bool,
-    line: RenderLine,
+    line: ViewLine,
 }
 
 #[derive(Deserialize, Default)]
@@ -341,7 +286,9 @@ struct OverviewRulerData {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct RenderData {
-    lines: Vec<RenderLine>,
+    /// Built by `buildLines`.
+    #[serde(skip)]
+    lines: Vec<ViewLine>,
     first_line: u32,
     line_count: u32,
     line_height: f64,
@@ -393,8 +340,12 @@ struct RenderData {
 }
 
 struct Inner {
-    /// The model, for the minimap's text.
+    /// The model the lines and the minimap are read from.
     model: Option<SharedModel>,
+    /// The lines of the next frame, and their texts.
+    window: (Vec<ViewLine>, Vec<JsString>),
+    /// The theme's colours by the ids in token metadata.
+    color_map: Vec<Option<String>>,
     root: HtmlElement,
     overflow_guard: HtmlElement,
     margin: HtmlElement,
@@ -671,6 +622,8 @@ impl FerroeditView {
             overflow_guard,
             margin,
             model: None,
+            window: (Vec::new(), Vec::new()),
+            color_map: Vec::new(),
             glyph_margin,
             margin_zones,
             margin_overlays,
@@ -1113,13 +1066,57 @@ impl FerroeditView {
         }
     }
 
-    /// Renders one frame. `meta` is a JSON string (RenderData), `texts` the
-    /// line texts as JS strings in the same order as meta.lines.
+    /// Builds the window's lines for the next frame from the model
+    /// (`view_lines::Window` as JSON), and answers the longest line's
+    /// length.
+    #[wasm_bindgen(js_name = buildLines)]
+    pub fn build_lines(&self, window: &str) -> usize {
+        let Ok(mut window) = serde_json::from_str::<view_lines::Window>(window) else { return 0 };
+        let Ok(mut inner) = self.inner.try_borrow_mut() else { return 0 };
+        let theme = ferroedit_core::token_theme::current_token_theme();
+        let model = inner.model.as_ref().and_then(|m| m.try_borrow().ok());
+        let mut lines = Vec::new();
+        let mut texts = Vec::new();
+        let mut longest = 0;
+        if let Some(model) = model.as_ref() {
+            let (built, max_len) = view_lines::build(&window, |line| {
+                (
+                    model.line_content_units(line).unwrap_or_default(),
+                    line_tokens(model, line, &theme),
+                )
+            });
+            longest = max_len;
+            for (line, text) in built {
+                lines.push(line);
+                texts.push(crate::to_js_string(&text));
+            }
+        }
+        drop(model);
+        inner.window = (lines, texts);
+        inner.color_map = std::mem::take(&mut window.color_map);
+        longest
+    }
+
+    /// Renders one frame of the lines `buildLines` built. `meta` is a
+    /// JSON string (RenderData), `sticky_texts` the sticky lines' texts.
     #[wasm_bindgen(js_name = render)]
-    pub fn render(&self, meta: &str, texts: Array) {
-        let data: RenderData = serde_json::from_str(meta).unwrap_or_default();
+    pub fn render(&self, meta: &str, sticky_texts: Array) {
+        let mut data: RenderData = serde_json::from_str(meta).unwrap_or_default();
         let Ok(mut inner) = self.inner.try_borrow_mut() else { return };
         if inner.disposed { return; }
+        let (lines, line_texts) = std::mem::take(&mut inner.window);
+        data.lines = lines;
+        if let Some(sticky) = &mut data.sticky {
+            let theme = ferroedit_core::token_theme::current_token_theme();
+            if let Some(model) = inner.model.as_ref().and_then(|m| m.try_borrow().ok()) {
+                for row in &mut sticky.lines {
+                    let line = row.line.n as usize;
+                    let len = model.line_content_units(line).map_or(0, |text| text.len());
+                    let tokens = line_tokens(&model, line, &theme);
+                    row.line.spans = view_lines::token_spans(&tokens, len, &inner.color_map);
+                }
+            }
+        }
         inner.first_line = data.first_line.max(1);
         inner.scroll_top = data.scroll_top;
         inner.line_height = data.line_height.max(1.0);
@@ -1217,7 +1214,7 @@ impl FerroeditView {
         inner.line_els.clear();
         inner.injected_els.clear();
         for (idx, line) in data.lines.iter().enumerate() {
-            let text: JsString = texts.get(idx as u32).dyn_into().unwrap_or_else(|_| JsString::from(""));
+            let text = line_texts.get(idx).cloned().unwrap_or_else(|| JsString::from(""));
             let mut classes = String::from("view-line");
             for c in &line.line_classes { classes.push(' '); classes.push_str(c); }
             let line_el = el("div", &classes);
@@ -1454,8 +1451,8 @@ impl FerroeditView {
                             lh, lh, z, top
                         ),
                     );
-                    let text: JsString = texts
-                        .get((data.lines.len() + index) as u32)
+                    let text: JsString = sticky_texts
+                        .get(index as u32)
                         .dyn_into()
                         .unwrap_or_else(|_| JsString::from(""));
                     // Monaco's rendered line is a plain span wrapping
@@ -2674,7 +2671,7 @@ fn clipboard(inner: &Handles, e: Event, kind: &str) {
 fn append_spans(
     line_el: &HtmlElement,
     text: &JsString,
-    line: &RenderLine,
+    line: &ViewLine,
     render_whitespace: &str,
 ) -> Vec<(HtmlElement, String, u32)> {
     // The injected-text spans rendered, for hit-testing.
@@ -3324,6 +3321,11 @@ fn canvas_ctx(canvas: &web_sys::HtmlCanvasElement, width: f64, height: f64)
     Some(ctx)
 }
 
+/// A line's encoded tokens as they are now.
+fn line_tokens(model: &TextModel, line: usize, theme: &TokenTheme) -> Vec<u32> {
+    MONARCH.with(|reg| model.current_encoded_line_tokens(reg, line, theme).raw().to_vec())
+}
+
 /// A line's [text, colour] token runs, up to `max_column` UTF-16 units.
 /// Read from the model while painting, so only drawn lines are built.
 fn minimap_runs<'a>(
@@ -3336,9 +3338,7 @@ fn minimap_runs<'a>(
 ) -> Vec<(String, &'a str)> {
     let mut text = model.line_content_units(line).unwrap_or_default();
     text.truncate(max_column);
-    let tokens = MONARCH.with(|reg| {
-        model.current_encoded_line_tokens(reg, line, theme).raw().to_vec()
-    });
+    let tokens = line_tokens(model, line, theme);
     let mut runs = Vec::new();
     let mut start = 0;
     for pair in tokens.chunks_exact(2) {

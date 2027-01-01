@@ -131,6 +131,47 @@ That does not mean no divergence is known: the entries of milestones 3 and 5 to 
 known gaps and approximations in prose that were never entered here and have no failing case (found
 2026-12-30). Some have since been closed without the note being updated. Milestone 13 goes through them.
 
+### Gap list (milestone 13)
+
+Every gap the milestone entries record in prose, gathered so that each one is checked and closed here.
+An item gets its failing case and a register entry when work on it starts. "Check" means not yet
+compared with the current build. Items that repeat across features are listed once.
+
+| ID | Gap | Noted under | State |
+|---|---|---|---|
+| G-1 | Soft wrapping: the break points and wrapping column are approximations of Monaco's line breaks computer; continuation lines are not indented (`wrappingIndent`); line tops, carets and hit testing take a wrapped line as one row | 6, folding | Open. The line breaks computer is ported (`line_breaks.rs`, 128,000 of 128,000 random lines match, `linebreaks-run.cjs`); the view still uses the old one |
+| G-2 | With wrapping on, cursor movement, Home/End and selections go by model lines, not view lines (found 2027-01-02) | none | Open |
+| G-3 | A view zone's `afterColumn` does not place it after a wrapped segment | 6, sticky | Check |
+| G-4 | Whitespace rendering marks whole segments, not each character; control characters are not rendered specially | 6 | Check |
+| G-5 | Content, overlay and glyph-margin widgets are positioned approximately; glyph lane count comes from the rendered window | 6 | Check |
+| G-6 | Smooth scrolling, the EditContext input path, touch input | 6 | Check |
+| G-7 | Screen-reader content, accessibility announcements, the accessibility help dialog and accessible views | 6, most of 7 | Check |
+| G-8 | Context menu and pickers are a simplified shell menu, not Monaco's menu and quick-input widgets | 7 | Check |
+| G-9 | Notification, progress and dialog services: failures are silent | 7 | Check |
+| G-10 | No command service: internal `_execute*` commands and `trigger` of some actions differ | 7 | Check |
+| G-11 | No keybinding or context-key service: chords, chord timeout, some platform keys | 7 | Check |
+| G-12 | Dynamic CSS rules are not garbage-collected | 7 | Check |
+| G-13 | Lists are not virtualised; no type-to-filter or drag-and-drop in the reference tree and quick input | 7 | Check |
+| G-14 | Breadcrumbs in the peek view; the peek preview is a full editor and does not track reference ranges | goto | Check |
+| G-15 | Markdown renderer subset in places that still use the core renderer | hover, code lens | Check |
+| G-16 | Suggest: snippet variables, nested snippet merging, overtyping capturer, word definition for locality, too-large models | suggest | Check |
+| G-17 | Code actions: bulk-edit preview, file and workspace edits, snippet edits, version conflicts, fix-all special case | code actions | Check |
+| G-18 | Rename and word highlight: adaptive debounce, multi-editor highlight state, too-large exclusion | rename | Check |
+| G-19 | Formatting: glob matching is a subset, surrogate adjustment of invalid ranges, stable scroll | format | Check |
+| G-20 | Inline completions: `fontFamily` on the inline text, provider options, partial-accept word definitions, summary fields | inline | Check |
+| G-21 | Semantic tokens: pending edits reschedule instead of adjusting; span edit adjustment is an outline | semantic | Check |
+| G-22 | Sticky scroll context menu and modifier-click on sticky text; zone-widget marker, `setCssClass`, smooth reveal | sticky | Check |
+| G-23 | Copy with syntax highlighting, `globalFindClipboard`, `editor.remeasureFonts` | 4, 5, find | Check |
+| G-24 | Tokenization: lazy loading order, refused function actions, `getLanguages` copies, theme data read leniently | 3, 5 | Check |
+| G-25 | Layout info's minimap width differs; `setBanner` reserves no height; service overrides are not honoured | 9 | Check |
+| G-26 | Diff editor: breadcrumbs, structural diff, worker offload, moved-block compare, syntax tokens in deleted lines, word wrap | 8 | Moves to milestone 14 |
+| G-27 | Workers: provider registration beyond diagnostics, some computations run in the core | 8, 9 | Check |
+| G-28 | Pixel parity is not gated for any widget | most of 7 | Check |
+
+Already closed, with the notes still standing in the milestone entries: codicon glyphs, the painted
+minimap, overview ruler and section headers, the registered colour defaults, `FontInfo` and `EditorZoom`,
+view screenshots (11 of 11 pixel cases now match), diff editors not throwing.
+
 | ID | Area | Divergence | Status |
 |---|---|---|---|
 | D-1 | Text buffer | `getPositionAt` for an offset on the `\n` of a CRLF pair. Monaco returns a column one past the end of the line's content (`a\r\nb`, offset 2 gives (1,3)). | **Closed.** Ferroedit now returns the same raw column, ported from `PieceTreeBase.getPositionAt`. Covered by the CRLF cases and the exhaustive probe. |
@@ -1772,7 +1813,8 @@ divergences.
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'
       DOM is also still JavaScript.
-13. **Recorded gaps.** Make the divergence register true (section 5). Not started.
+13. **Recorded gaps.** Make the divergence register true (section 5). Started 2027-01-02: the gap list is
+    in section 5.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
       notes) and check each item against the current build and Monaco 0.58.0.
     - Remove what is closed. For each item still open, add a failing conformance case and a register

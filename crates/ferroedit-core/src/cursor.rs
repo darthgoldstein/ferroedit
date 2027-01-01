@@ -497,7 +497,7 @@ fn max_position(a: Position, b: Position) -> Position {
 // ---------------------------------------------------------------------------------------------------
 
 /// `isFullWidthCharacter` from `base/common/strings.js`.
-fn is_full_width_character(c: u32) -> bool {
+pub(crate) fn is_full_width_character(c: u32) -> bool {
     (0x2E80..=0xD7AF).contains(&c)
         || (0xF900..=0xFAFF).contains(&c)
         || (0xFF01..=0xFF5E).contains(&c)

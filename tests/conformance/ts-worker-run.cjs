@@ -118,6 +118,22 @@ export const big = 9007199254740993;
     },
   },
   {
+    // Nesting as deep as generated code has it, for the recursion of every request.
+    name: 'deep',
+    language: 'typescript',
+    every: 400,
+    files: {
+      'main.ts': `const text = 'a'${" + 'a'".repeat(200)};
+const calls = Promise.resolve(1)${'.then((x) => x + 1)'.repeat(100)};
+const nested = ${'[{ a: '.repeat(60)}1${' }]'.repeat(60)};
+const grouped = ${'('.repeat(200)}1${')'.repeat(200)};
+function choose(n: number): string {
+  ${Array.from({ length: 400 }, (_, i) => `if (n === ${i}) { return '${i}'; } else `).join('')}{ return ''; }
+}
+`,
+    },
+  },
+  {
     name: 'syntax-errors',
     language: 'typescript',
     files: { 'main.ts': `const x = ;\nfunction f( {\n  return 1\n}\nclass C { m() { if (true) }\n` },

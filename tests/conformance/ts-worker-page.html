@@ -2,15 +2,12 @@
 <meta charset="utf-8">
 <title>TypeScript worker conformance page</title>
 <script>
-  // `side=rust` swaps the pinned TypeScript worker for the Rust one.
+  // `side=rust` asks for the Rust TypeScript worker, `side=pinned` for Monaco's own.
   const side = new URLSearchParams(location.search).get('side');
-  if (side === 'rust') {
-    window.MonacoEnvironment = {
-      getWorkerUrl: (workerId, label) => (label === 'typescript' || label === 'javascript'
-        ? new URL('../../web/rust-ts.worker.js', location.href).href
-        : null),
-    };
-  }
+  const url = side === 'rust' ? '../../web/rust-ts.worker.js' : '../../web/pinned/vs/languages/features/typescript/ts.worker.js';
+  window.MonacoEnvironment = {
+    getWorkerUrl: (workerId, label) => (label === 'typescript' || label === 'javascript' ? new URL(url, location.href).href : null),
+  };
 </script>
 <script type="module">
   const ferroedit = await import('../../web/ferroedit.js');

@@ -7,7 +7,7 @@ use ferroedit_ts_syntax::hash::{HashMap, HashSet};
 
 use ferroedit_ts_syntax::chars::{is_identifier_start, is_identifier_text, leading_comment_ranges};
 use ferroedit_ts_syntax::kind as k;
-use ferroedit_ts_syntax::scanner::number_to_string;
+use ferroedit_ts_syntax::scanner::{number_to_string, Scanner};
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
 
@@ -551,7 +551,39 @@ impl<'p> Checker<'p> {
         }
         let mut builder = self.display_builder(enclosing);
         builder.flags |= format;
-        self.print_type(t, &mut builder).text
+        let text = self.print_type(t, &mut builder).text;
+        self.cut_display(text)
+    }
+
+    /// `getDisplayPartWriter`: past ten times the limit no more pieces are written, and the
+    /// text ends in `...`.
+    fn cut_display(&self, mut text: Vec<u16>) -> Vec<u16> {
+        let most = self.display_limit * 10;
+        if text.len() <= most {
+            return text;
+        }
+        // A piece is written while what came before it is within the limit, and a line's
+        // indentation together with the piece after it.
+        let mut scanner = Scanner::new(&text, self.program.options.emit_script_target(), false);
+        scanner.skip_trivia = false;
+        let mut end = 0;
+        let mut line_start = true;
+        let mut indented = false;
+        while end <= most || indented {
+            let kind = scanner.scan();
+            if kind == k::END_OF_FILE_TOKEN {
+                break;
+            }
+            indented = line_start && kind == k::WHITESPACE_TRIVIA;
+            line_start = kind == k::NEW_LINE_TRIVIA;
+            end = scanner.pos;
+        }
+        text.truncate(end);
+        if text.last().is_some_and(|&c| !matches!(c, 9 | 10 | 13 | 32)) {
+            text.push(u16::from(b' '));
+        }
+        text.extend(utf16("..."));
+        text
     }
 
     /// `signatureToDisplayParts`, as text.
@@ -565,7 +597,7 @@ impl<'p> Checker<'p> {
         if !arrow && text.last() == Some(&u16::from(b';')) {
             text.pop();
         }
-        text
+        self.cut_display(text)
     }
 
     /// The type parameters of a class, interface or type alias, as `<T, U = V>`.

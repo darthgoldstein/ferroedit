@@ -112,4 +112,9 @@ take({ type: "any", value: "" });
 declare const k: { kind: "string" | "number" | "nonoptional" | "success" | "any" };
 k.kind;
 `),
+  // Types too long for one answer: each is written until it passes the writer's limit.
+  one('deep', `const nested = ${'[{ a: '.repeat(30)}1${' }]'.repeat(30)};\nnested;\nfunction give() { return nested; }\nfunction take(value: typeof nested, other = nested) {}\ntake(nested);\n`),
+  // Past what a hover writes too.
+  one('deeper', `const nested = ${'[{ a: '.repeat(70)}1${' }]'.repeat(70)};\nnested;\ndeclare function give(value: typeof nested, ...rest: typeof nested[]): typeof nested;\ngive;\n`),
+  one('long', `const wide = { ${Array.from({ length: 90 }, (_, i) => `property${i}: ${i}`).join(', ')} };\nwide;\ndeclare function many<T>(${Array.from({ length: 90 }, (_, i) => `argument${i}: T`).join(', ')}): void;\nmany;\n`),
 ];

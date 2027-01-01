@@ -7,6 +7,7 @@
 //! (see `web/ferroedit.js`) is the shell; the DOM view is Rust (`view.rs`).
 
 mod code_action_session;
+mod goto_session;
 mod hover_session;
 mod inline_session;
 mod languages;
@@ -4262,44 +4263,6 @@ pub fn goto_references_model(links: JsValue) -> JsValue {
     json_to_js(&gt::references_model(&gt_list(&links)))
 }
 
-/// The nearest reference to a position, or null.
-#[wasm_bindgen(js_name = gotoNearestReference)]
-pub fn goto_nearest_reference(
-    references: JsValue,
-    uri: JsValue,
-    line: JsValue,
-    column: JsValue,
-) -> JsValue {
-    match gt::nearest_reference(
-        &gt_refs(&references),
-        &uri.as_string().unwrap_or_default(),
-        line.as_f64().unwrap_or(0.0) as i64,
-        column.as_f64().unwrap_or(0.0) as i64,
-    ) {
-        Some(index) => JsValue::from_f64(index as f64),
-        None => JsValue::NULL,
-    }
-}
-
-/// The reference containing a position, or null.
-#[wasm_bindgen(js_name = gotoReferenceAt)]
-pub fn goto_reference_at(
-    references: JsValue,
-    uri: JsValue,
-    line: JsValue,
-    column: JsValue,
-) -> JsValue {
-    match gt::reference_at(
-        &gt_refs(&references),
-        &uri.as_string().unwrap_or_default(),
-        line.as_f64().unwrap_or(0.0) as i64,
-        column.as_f64().unwrap_or(0.0) as i64,
-    ) {
-        Some(index) => JsValue::from_f64(index as f64),
-        None => JsValue::NULL,
-    }
-}
-
 /// The next/previous reference across the group structure, or null.
 #[wasm_bindgen(js_name = gotoNextReference)]
 pub fn goto_next_reference(groups: JsValue, reference: JsValue, next: JsValue) -> JsValue {
@@ -4325,41 +4288,6 @@ pub fn goto_next_reference(groups: JsValue, reference: JsValue, next: JsValue) -
         Some(index) => JsValue::from_f64(index as f64),
         None => JsValue::NULL,
     }
-}
-
-/// `basename`/`dirname` of a resource path.
-#[wasm_bindgen(js_name = gotoResourceNames)]
-pub fn goto_resource_names(path: JsValue, authority: JsValue) -> JsValue {
-    let path = path.as_string().unwrap_or_default();
-    let authority = authority.as_string().unwrap_or_default();
-    json_to_js(&serde_json::json!({
-        "basename": gt::basename(&path, &authority),
-        "dirname": gt::dirname_path(&path),
-    }))
-}
-
-/// The aria message of a file group.
-#[wasm_bindgen(js_name = gotoFileAria)]
-pub fn goto_file_aria(count: JsValue, base: JsValue, fs_path: JsValue) -> JsValue {
-    JsValue::from_str(&gt::file_aria_message(
-        count.as_f64().unwrap_or(0.0) as usize,
-        &base.as_string().unwrap_or_default(),
-        &fs_path.as_string().unwrap_or_default(),
-    ))
-}
-
-/// The aria message of one reference; `preview` may be null.
-#[wasm_bindgen(js_name = gotoReferenceAria)]
-pub fn goto_reference_aria(preview: JsValue, base: JsValue, range: JsValue) -> JsValue {
-    let preview = preview.as_string();
-    let range = gt::range4(
-        &js_to_json(&range).unwrap_or(serde_json::Value::Null),
-    );
-    JsValue::from_str(&gt::reference_aria_message(
-        preview.as_deref(),
-        &base.as_string().unwrap_or_default(),
-        range,
-    ))
 }
 
 /// The one-line preview of a reference from its three text pieces.

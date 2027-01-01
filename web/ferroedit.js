@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -27,9 +27,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   formatMergeRanges, formatIntersectingPair, formatEditPlan, formatOnTypeTrigger,
   formatOnTypeCancels,
   gotoValidateOptions, gotoPreference, gotoIncludeLocation, gotoCompact, gotoTitle,
-  gotoNoResultMessage, gotoDecision, gotoReferencesModel, gotoNearestReference,
-  gotoReferenceAt, gotoNextReference, gotoResourceNames, gotoFileAria,
-  gotoReferenceAria, gotoPreviewText, gotoSymbolMessage, gotoSymbolResets,
+  gotoNoResultMessage, gotoDecision, gotoReferencesModel, gotoNextReference, gotoPreviewText, gotoSymbolMessage, gotoSymbolResets,
   gotoLinkRange, gotoLinkHoverText, gotoPreviewRange, gotoStripPreview,
   gotoLinkEnabled, gotoOutlineModel, gotoSymbolKindInfo, gotoSymbolPicks,
   gotoOutlineLabel,
@@ -14853,40 +14851,32 @@ export class StandaloneEditor {
   }
 
   /** `ReferencesController.toggleWidget`: opening closes the
-   * widget that is there; asking again over the same range only
-   * closes it. The nearest reference to the anchor is selected and
-   * shown in the preview; the tree takes the focus unless
-   * `peekWidgetDefaultFocus` says the editor. */
+   * widget that is there; asking again over the same line only
+   * closes it. The selection, the tree and its keys are the
+   * session's (`goto_session.rs`). */
   #openPeek(references, anchor, peekMode) {
     const existing = this.#goto.peek;
     if (existing) {
-      const sameRange = existing.anchor.lineNumber === anchor.lineNumber;
+      const sameLine = existing.session.anchorLine === anchor.lineNumber;
       this.#closePeek(false);
-      if (sameRange) return;
+      if (sameLine) return;
     }
-    const nearest = references.references.length
-      ? gotoNearestReference(
-        references.references.map((reference) => ({
-          uri: reference.uri, range: reference.range,
-        })),
-        this.#model?.uri.toString() ?? '', anchor.lineNumber, anchor.column)
-      : null;
+    const session = new PeekSession({
+      references: references.references.map(({ link, group, range, uri }) => ({
+        uri, path: link.path, authority: link.authority, fsPath: link.fsPath, range, group,
+      })),
+      groups: references.groups.map((group) => group.children),
+      first: references.first,
+      title: references.title,
+    }, anchor.lineNumber, anchor.column, !!peekMode, this.#model?.uri.toString() ?? '',
+    this.getOption('peekWidgetDefaultFocus') !== 'editor');
     const peek = {
       references,
-      anchor,
-      peekMode,
-      selected: nearest ?? references.first ?? 0,
-      focusedRow: 0,
-      expanded: new Set(),
-      treeFocused: this.getOption('peekWidgetDefaultFocus') !== 'editor',
+      session,
       previewEditor: null,
       previewUri: null,
       previewDecorations: [],
-      rows: [],
     };
-    if (references.references.length) {
-      peek.expanded.add(references.references[peek.selected].group);
-    }
     this.#goto.peek = peek;
     // The peek view is a ZoneWidget: it reserves real view-zone
     // height below the anchor line and reveals the anchor range.
@@ -14900,9 +14890,9 @@ export class StandaloneEditor {
       peekLayout.height);
     this.#gotoSyncWidget();
     if (references.references.length) {
-      this.#peekShowReference(peek.selected);
+      this.#peekShowReference(session.selected);
     }
-    if (peek.treeFocused) this.#rustView?.focusPeekTree();
+    if (session.treeFocused) this.#rustView?.focusPeekTree();
     else peek.previewEditor?.focus();
     this.#gotoSyncWidget();
   }
@@ -14921,62 +14911,14 @@ export class StandaloneEditor {
     if (focusEditor && !this.#disposed) this.focus();
   }
 
-  /** The tree rows of the peek widget: each file group, with its
-   * references when expanded. */
-  #peekRows(peek) {
-    const rows = [];
-    // With a single file group the tree root is the group and no
-    // file row shows; the references are the top level.
-    if (peek.references.groups.length === 1) {
-      for (const reference of peek.references.groups[0].children) {
-        rows.push({ type: 'reference', reference, group: 0 });
-      }
-      return rows;
-    }
-    peek.references.groups.forEach((group, groupIndex) => {
-      rows.push({ type: 'file', group: groupIndex });
-      if (peek.expanded.has(groupIndex)) {
-        for (const reference of group.children) {
-          rows.push({ type: 'reference', reference, group: groupIndex });
-        }
-      }
-    });
-    return rows;
-  }
-
-  #peekRowSync(peek, row) {
-    const { references } = peek;
-    if (row.type === 'file') {
-      const group = references.groups[row.group];
-      const link = references.references[group.children[0]].link;
-      const names = gotoResourceNames(link.path, link.authority);
-      return {
-        kind: 'file',
-        ariaLabel: gotoFileAria(group.children.length, names.basename, link.fsPath),
-        level: 1,
-        expanded: peek.expanded.has(row.group),
-        selected: false,
-        focused: false,
-        name: names.basename,
-        description: names.dirname,
-        count: group.children.length,
-        before: '', highlight: '', after: '',
-      };
-    }
-    const reference = references.references[row.reference];
+  /** A reference's preview line, split around the match. */
+  #peekPreview(peek, index) {
+    const reference = peek.references.references[index];
     const preview = gotoPreview(reference.link, reference.range);
-    const names = gotoResourceNames(reference.link.path, reference.link.authority);
-    const value = preview?.value ?? '';
-    const highlight = preview?.highlight ?? { start: 0, end: 0 };
+    if (!preview) return null;
+    const { value, highlight } = preview;
     return {
-      kind: 'reference',
-      ariaLabel: gotoReferenceAria(
-        preview ? value : null, names.basename, reference.range),
-      level: peek.references.groups.length === 1 ? 1 : 2,
-      expanded: false,
-      selected: row.reference === peek.selected,
-      focused: false,
-      name: '', description: '', count: 0,
+      value,
       before: value.slice(0, highlight.start),
       highlight: value.slice(highlight.start, highlight.end),
       after: value.slice(highlight.end),
@@ -14990,7 +14932,7 @@ export class StandaloneEditor {
   #peekShowReference(index) {
     const peek = this.#goto.peek;
     if (!peek) return;
-    peek.selected = index;
+    peek.session.show(index);
     const reference = peek.references.references[index];
     if (!reference) return;
     const model = gotoModelForUri(reference.link.resource);
@@ -15031,66 +14973,47 @@ export class StandaloneEditor {
       peek.previewDecorations = preview.deltaDecorations(
         peek.previewDecorations, decorations);
     }
-    // The focused row follows the selection when the tree is
-    // driven by navigation commands.
-    const rows = this.#peekRows(peek);
-    const rowIndex = rows.findIndex(
-      (row) => row.type === 'reference' && row.reference === index);
-    if (rowIndex >= 0) peek.focusedRow = rowIndex;
   }
 
-  /** Open the focused reference (`onDidSelectReference`): `open`
-   * goes to it (keeping the peek in peek mode), `side` opens to
-   * the side, `show` only previews it. */
-  #peekOpenReference(index, kind) {
+  /** Does what a click, a key or a command in the tree asked for. */
+  #peekDo({ do: act, reference: index }) {
     const peek = this.#goto.peek;
     if (!peek) return;
     const reference = peek.references.references[index];
-    if (!reference) return;
-    if (kind === 'show') {
-      this.#peekShowReference(index);
-      this.#gotoSyncWidget();
-      return;
+    switch (act) {
+      case 'show':
+        this.#peekShowReference(index);
+        this.#gotoSyncWidget();
+        break;
+      case 'keep':
+        // Go there and keep the peek open at the target.
+        this.#jumpTo(reference, false);
+        peek.session.setAnchor(
+          reference.range.startLineNumber, reference.range.startColumn);
+        this.#peekShowReference(index);
+        this.#gotoSyncWidget();
+        if (peek.session.treeFocused) this.#rustView?.focusPeekTree();
+        break;
+      case 'jump':
+      case 'side':
+        this.#closePeek(false);
+        this.#jumpTo(reference, act === 'side');
+        break;
+      case 'next':
+      case 'previous':
+        this.#peekNextReference(act === 'next');
+        break;
+      case 'close':
+        this.#closePeek(true);
+        break;
+      default:
+        this.#gotoSyncWidget();
     }
-    const anchor = {
-      lineNumber: reference.range.startLineNumber,
-      column: reference.range.startColumn,
-    };
-    const references = peek.references;
-    const peekMode = peek.peekMode;
-    if (peekMode && kind === 'open') {
-      // Go there and keep the peek open at the target.
-      this.#jumpTo(reference, false);
-      peek.anchor = anchor;
-      this.#peekShowReference(index);
-      this.#gotoSyncWidget();
-      if (peek.treeFocused) this.#rustView?.focusPeekTree();
-      return;
-    }
-    this.#closePeek(false);
-    this.#jumpTo(reference, kind === 'side');
-    void references;
   }
 
   #peekOpenFocused(kind) {
     const peek = this.#goto.peek;
-    if (!peek) return;
-    const rows = this.#peekRows(peek);
-    const row = rows[peek.focusedRow];
-    if (!row) return;
-    if (row.type === 'file') {
-      if (kind === 'open') this.#peekToggleGroup(row.group);
-      return;
-    }
-    this.#peekOpenReference(row.reference, kind === 'open' ? 'show' : kind);
-  }
-
-  #peekToggleGroup(group) {
-    const peek = this.#goto.peek;
-    if (!peek) return;
-    if (peek.expanded.has(group)) peek.expanded.delete(group);
-    else peek.expanded.add(group);
-    this.#gotoSyncWidget();
+    if (peek) this.#peekDo(peek.session.openFocused(kind));
   }
 
   /** `goToNextReference` / `goToPreviousReference`: move to the
@@ -15098,27 +15021,20 @@ export class StandaloneEditor {
    * open, and restore the focus to where it was. */
   #peekNextReference(next) {
     const peek = this.#goto.peek;
-    if (!peek || !peek.references.references.length) return;
-    const groups = peek.references.groups.map((group) => group.children);
-    const target = gotoNextReference(groups, peek.selected, next);
-    if (target === null || target === undefined) return;
+    if (!peek) return;
+    const target = peek.session.next(next);
+    if (target === undefined) return;
     const reference = peek.references.references[target];
-    const wasTreeFocused = peek.treeFocused;
+    const wasTreeFocused = peek.session.treeFocused;
     // Monaco hides the widget, jumps, then shows it again at the
     // reference, so the reveal runs without the zone height.
     peek.zoneWidget?.hide();
     this.#jumpTo(reference, false);
-    peek.anchor = {
-      lineNumber: reference.range.startLineNumber,
-      column: reference.range.startColumn,
-    };
+    peek.session.moveTo(target);
+    const { anchorLine, anchorColumn } = peek.session;
     peek.zoneWidget?.show(
-      new Range(peek.anchor.lineNumber, peek.anchor.column,
-        peek.anchor.lineNumber, peek.anchor.column),
+      new Range(anchorLine, anchorColumn, anchorLine, anchorColumn),
       peekLayout.height);
-    if (!peek.expanded.has(reference.group)) {
-      peek.expanded.add(reference.group);
-    }
     this.#peekShowReference(target);
     this.#gotoSyncWidget();
     if (wasTreeFocused) this.#rustView?.focusPeekTree();
@@ -15128,8 +15044,7 @@ export class StandaloneEditor {
   #togglePeekFocus() {
     const peek = this.#goto.peek;
     if (!peek) return;
-    peek.treeFocused = !peek.treeFocused;
-    if (peek.treeFocused) this.#rustView?.focusPeekTree();
+    if (peek.session.toggleFocus()) this.#rustView?.focusPeekTree();
     else peek.previewEditor?.focus();
     this.#gotoSyncWidget();
   }
@@ -16508,57 +16423,21 @@ export class StandaloneEditor {
     let peekSync = { visible: false };
     const peek = state.peek;
     if (peek) {
-      const rows = this.#peekRows(peek);
-      peek.rows = rows;
-      const reference = peek.references.references[peek.selected];
-      const names = reference
-        ? gotoResourceNames(reference.link.path, reference.link.authority)
-        : { basename: '', dirname: '' };
       const zone = peek.zoneWidget;
       if (zone) zone.layout();
-      const height = zone ? zone.height : peekLayout.height * lineHeight;
-      const containerHeight = zone ? zone.containerHeight : height - 14;
-      const headHeight = 22;
-      const width = Math.max(0, rootRect.width - 14);
-      const bodyWidth = width;
-      const previewWidth = Math.round(bodyWidth * peekLayout.ratio);
-      const caret = this.#caretBox(peek.anchor.lineNumber, peek.anchor.column);
-      const top = zone?.visible
-        ? zone.top
-        : caret ? caret.bottom - rootRect.top : 0;
-      peekSync = {
-        visible: true,
-        resultsLoaded: true,
-        empty: peek.references.references.length === 0,
-        filename: names.basename,
-        dirname: names.dirname,
-        meta: peek.references.references.length
-          ? `${peek.references.title} (${peek.references.references.length})`
-          : '',
-        top,
-        left: 0,
-        width,
-        height,
-        containerTop: zone ? zone.containerTop : 7,
-        containerHeight,
-        sashTop: height - (zone ? zone.decoratingHeight / 2 : 7),
-        previewWidth,
-        treeWidth: bodyWidth - previewWidth,
-        headHeight,
-        rows: rows.map((row, index) => {
-          const sync = this.#peekRowSync(peek, row);
-          sync.focused = index === peek.focusedRow;
-          return sync;
-        }),
-        treeFocused: peek.treeFocused,
+      const caret = this.#caretBox(peek.session.anchorLine, peek.session.anchorColumn);
+      peekSync = JSON.parse(peek.session.view({
+        lineHeight,
+        editorWidth: rootRect.width,
+        anchorBottom: caret ? caret.bottom - rootRect.top : null,
+        ratio: peekLayout.ratio,
+        defaultLines: peekLayout.height,
+        zone: zone ? [zone.height, zone.containerTop, zone.decoratingHeight, zone.containerHeight]
+          : null,
+        zoneTop: zone?.visible ? zone.top : null,
         fontFamily: this.#options.fontFamily,
         fontSize: this.#options.fontSize || 14,
-        border: 'var(--vscode-peekView-border)',
-        headBackground: 'var(--vscode-peekViewTitle-background)',
-        headForeground: 'var(--vscode-peekViewTitle-foreground)',
-        bodyBackground: 'var(--vscode-peekViewEditor-background)',
-        arrowColor: 'var(--vscode-peekView-border)',
-      };
+      }, (index) => this.#peekPreview(peek, index)));
     }
 
     const outlineSync = this.#quickInputSyncData(rootRect);
@@ -16612,31 +16491,16 @@ export class StandaloneEditor {
       }
       case 'gotoPeekTitle': {
         if (!peek) return true;
-        this.#peekOpenReference(
-          peek.selected, event.ctrl || event.meta || event.alt ? 'side' : 'open');
+        this.#peekDo(peek.session.open(
+          peek.session.selected, event.ctrl || event.meta || event.alt ? 'side' : 'open'));
         return true;
       }
       case 'gotoPeekRow': {
         if (!peek) return true;
-        const rows = this.#peekRows(peek);
-        const row = rows[event.row];
-        if (!row) return true;
-        peek.focusedRow = event.row;
-        peek.treeFocused = true;
-        if (row.type === 'file') {
-          this.#peekToggleGroup(row.group);
-          this.#rustView?.focusPeekTree();
-          return true;
-        }
-        if (event.detail >= 2) {
-          this.#peekOpenReference(
-            row.reference,
-            event.ctrl || event.meta || event.alt ? 'side' : 'open');
-        } else {
-          this.#peekShowReference(row.reference);
-          this.#gotoSyncWidget();
-          this.#rustView?.focusPeekTree();
-        }
+        const done = peek.session.click(
+          event.row, event.detail ?? 1, !!(event.ctrl || event.meta || event.alt));
+        this.#peekDo(done);
+        if (done.do === 'show' || done.do === 'nothing') this.#rustView?.focusPeekTree();
         return true;
       }
       case 'gotoPeekKey':
@@ -16744,76 +16608,15 @@ export class StandaloneEditor {
     }
   }
 
-  /** Keys in the peek reference tree: arrows move the focus,
-   * Enter shows the focused reference, CtrlCmd+Enter opens it to
-   * the side, F4/Shift+F4 navigate, Escape closes. */
+  /** Keys in the peek reference tree. */
   #peekTreeKey(event) {
     const peek = this.#goto.peek;
     if (!peek) return false;
-    const rows = this.#peekRows(peek);
-    const move = (delta) => {
-      peek.focusedRow = Math.min(
-        rows.length - 1, Math.max(0, peek.focusedRow + delta));
-      this.#gotoSyncWidget();
-      return true;
-    };
-    switch (event.key) {
-      case 'ArrowDown': return move(1);
-      case 'ArrowUp': return move(-1);
-      case 'PageDown': return move(10);
-      case 'PageUp': return move(-10);
-      case 'Home': peek.focusedRow = 0; this.#gotoSyncWidget(); return true;
-      case 'End':
-        peek.focusedRow = rows.length - 1;
-        this.#gotoSyncWidget();
-        return true;
-      case 'ArrowRight': {
-        const row = rows[peek.focusedRow];
-        if (row?.type === 'file' && !peek.expanded.has(row.group)) {
-          peek.expanded.add(row.group);
-          this.#gotoSyncWidget();
-        }
-        return true;
-      }
-      case 'ArrowLeft': {
-        const row = rows[peek.focusedRow];
-        if (row?.type === 'file' && peek.expanded.has(row.group)) {
-          peek.expanded.delete(row.group);
-          this.#gotoSyncWidget();
-        } else if (row?.type === 'reference') {
-          const fileRow = rows.findIndex(
-            (candidate) => candidate.type === 'file'
-              && candidate.group === row.group);
-          if (fileRow >= 0) peek.focusedRow = fileRow;
-          this.#gotoSyncWidget();
-        }
-        return true;
-      }
-      case 'Enter': {
-        const row = rows[peek.focusedRow];
-        if (!row) return true;
-        if (event.ctrl || event.meta) {
-          if (row.type === 'reference') {
-            this.#peekOpenReference(row.reference, 'side');
-          }
-        } else if (row.type === 'file') {
-          this.#peekToggleGroup(row.group);
-        } else {
-          this.#peekShowReference(row.reference);
-          this.#gotoSyncWidget();
-        }
-        return true;
-      }
-      case 'F4':
-        this.#peekNextReference(!event.shift);
-        return true;
-      case 'Escape':
-        if (this.getOption('stablePeek')) return true;
-        this.#closePeek(true);
-        return true;
-      default:
-        return false;
-    }
+    const done = peek.session.key(event.key, !!(event.ctrl || event.meta), !!event.shift,
+      !!this.getOption('stablePeek'));
+    if (done === undefined) return false;
+    this.#peekDo(done);
+    return true;
   }
 
   /** Whether a point is inside the peek zone or the quick-input
@@ -21659,100 +21462,20 @@ export class StandaloneEditor {
    * provider precondition fails does not run and the key falls
    * through, as Monaco's keybinding service leaves it. */
   #gotoKey(e) {
-    const ctrlCmd = IS_MAC ? e.meta && !e.ctrl : e.ctrl && !e.meta;
-    const peek = this.#goto.peek ?? this.#previewOf?.#goto.peek;
-    // Reference navigation while the peek widget is open (also
-    // from the preview editor, whose keys reach its own handler).
-    if (peek) {
-      if (e.code === 'F4' && !ctrlCmd && !e.alt) {
-        this.trigger('keyboard', e.shift ? 'goToPreviousReference' : 'goToNextReference');
-        return true;
-      }
-      if (e.code === 'F12' && !ctrlCmd && !e.alt) {
-        this.trigger('keyboard', e.shift ? 'goToPreviousReference' : 'goToNextReference');
-        return true;
-      }
-      if (e.key === 'Escape' && !this.getOption('stablePeek')) {
-        this.trigger('keyboard', 'closeReferenceSearch');
-        return true;
-      }
-    }
-    if (e.code === 'F12' && !e.alt) {
-      if (ctrlCmd && e.shift) {
-        if (this.#gotoSupported('implementation')) {
-          this.trigger('keyboard', 'editor.action.peekImplementation');
-          return true;
-        }
-        return false;
-      }
-      if (ctrlCmd) {
-        // CtrlCmd+F12 is both Go to Implementations and (on the
-        // web) Go to Definition; implementations win when their
-        // provider exists.
-        if (this.#gotoSupported('implementation')) {
-          this.trigger('keyboard', 'editor.action.goToImplementation');
-          return true;
-        }
-        if (this.#gotoSupported('definition')) {
-          this.trigger('keyboard', 'editor.action.revealDefinition');
-          return true;
-        }
-        return false;
-      }
-      if (e.shift) {
-        if (this.#gotoSupported('references')) {
-          this.trigger('keyboard', 'editor.action.goToReferences');
-          return true;
-        }
-        return false;
-      }
-      if (this.#goto.symbolNav) {
-        this.trigger('keyboard', 'editor.gotoNextSymbolFromResult');
-        return true;
-      }
-      if (this.#gotoSupported('definition')) {
-        this.trigger('keyboard', 'editor.action.revealDefinition');
-        return true;
-      }
-      return false;
-    }
-    // Peek Definition: Alt+F12, CtrlCmd+Shift+F10 on Linux.
-    if (IS_LINUX
-      ? e.code === 'F10' && ctrlCmd && e.shift && !e.alt
-      : e.code === 'F12' && e.alt && !ctrlCmd && !e.shift) {
-      if (this.#gotoSupported('definition')) {
-        this.trigger('keyboard', 'editor.action.peekDefinition');
-        return true;
-      }
-      return false;
-    }
-    if (e.code === 'F1' && !ctrlCmd && !e.alt && !e.shift) {
-      this.trigger('keyboard', 'editor.action.quickCommand');
-      return true;
-    }
-    if (e.code === 'KeyG' && !e.shift && !e.alt
-      && (IS_MAC ? e.ctrl && !e.meta : ctrlCmd)) {
-      this.trigger('keyboard', 'editor.action.gotoLine');
-      return true;
-    }
-    if (ctrlCmd && e.shift && !e.alt && e.code === 'KeyO') {
-      if (this.#model && documentSymbolProviders.has(this.#model)) {
-        this.trigger('keyboard', 'editor.action.quickOutline');
-        return true;
-      }
-      return false;
-    }
-    if (e.key === 'Escape') {
-      if (this.#goto.symbolNav) {
-        this.#symbolNavCancel();
-        return true;
-      }
-      if (this.#goto.message && !this.#goto.message.sticky) {
-        this.#closeGotoMessage();
-        return true;
-      }
-    }
-    return false;
+    // Reference navigation while the peek widget is open also comes
+    // from the preview editor, whose keys reach its own handler.
+    const action = gotoKeyCommand(e.code ?? '', e.key ?? '', !!e.ctrl, !!e.meta, !!e.alt,
+      !!e.shift, IS_MAC, IS_LINUX, !!(this.#goto.peek ?? this.#previewOf?.#goto.peek),
+      !!this.getOption('stablePeek'), !!this.#goto.symbolNav,
+      !!this.#goto.message && !this.#goto.message.sticky,
+      (kind) => (kind === 'symbols'
+        ? !!this.#model && documentSymbolProviders.has(this.#model)
+        : this.#gotoSupported(kind)));
+    if (action === undefined) return false;
+    if (action === 'cancelSymbolNav') this.#symbolNavCancel();
+    else if (action === 'closeMessage') this.#closeGotoMessage();
+    else this.trigger('keyboard', action);
+    return true;
   }
 
   #onKeyDown(e) {

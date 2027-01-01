@@ -28,6 +28,8 @@ use web_sys::{
 mod find_widget;
 #[path = "suggest_widget.rs"]
 mod suggest_widget;
+#[path = "suggest_session.rs"]
+mod suggest_session;
 #[path = "hover_widget.rs"]
 mod hover_widget;
 #[path = "code_action_widget.rs"]
@@ -2155,12 +2157,8 @@ impl FerroeditView {
             find.set_width(if width > 0.0 { Some(width) } else { None });
         }
     }
-    /// Creates (on first call) and syncs the suggest widget DOM from the
-    /// shell's JSON state.
-    #[wasm_bindgen(js_name = updateSuggestWidget)]
-    pub fn update_suggest_widget(&self, json: &str) {
-        let sync: suggest_widget::SuggestSync =
-            serde_json::from_str(json).unwrap_or_default();
+    /// Creates (on first call) and syncs the suggest widget DOM.
+    fn sync_suggest(&self, sync: &suggest_widget::SuggestSync) {
         let Ok(mut inner) = self.inner.try_borrow_mut() else { return };
         if inner.suggest.is_none() {
             let on_event = inner.on_event.clone();
@@ -2174,7 +2172,7 @@ impl FerroeditView {
             inner.suggest = Some(dom);
         }
         if let Some(suggest) = inner.suggest.as_mut() {
-            suggest.sync(&sync);
+            suggest.sync(sync);
         }
     }
     #[wasm_bindgen(js_name = hasSuggestWidget)]

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, suggestInitialSort, suggestFilter, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, hoverDistanceToRect, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, hoverDistanceToRect, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionCommandArgs, codeActionSupportedContains,
   codeActionValidateLightbulb, codeActionOracleShouldTrigger, codeActionIndentLevel,
   codeActionLightbulbPlacement, codeActionLightbulbInfo, codeActionMenuItems,
@@ -522,14 +522,13 @@ function registerFoldingRangeProvider(selector, provider) {
 
 // -- Suggest (`editor/contrib/suggest`) -------------------------------------
 //
-// The scoring, filtering, sorting and snippet expansion are the core's
-// (`crates/ferroedit-core/src/suggest.rs`, ported from `filters.js`,
-// `completionModel.js` and `snippetParser.js`); the widget DOM is Rust
-// (`suggest_widget.rs`). This shell is Monaco's controller glue:
-// `suggest.js` (provider collection), `suggestModel.js` (triggers and
-// refiltering), `suggestController.js` (accepting, alternatives, commit
-// characters, tab completion), `suggestMemory.js`, the word-based
-// provider, and the snippet session (`snippetController2.js`).
+// The session's state and rules are Rust (`suggest_session.rs`: when it
+// starts and ends, filtering, focus, selection memory, keys and placement),
+// over the core's scoring and snippet expansion (`suggest.rs`), and the
+// widget DOM is Rust (`suggest_widget.rs`). This shell calls the providers
+// (and the word-based one), holds their completion objects and
+// cancellation tokens, runs the timers, applies accepted edits and runs the
+// snippet session (`snippetController2.js`).
 
 const SUGGEST_IDS = new Set([
   'acceptSelectedSuggestion', 'acceptSelectedSuggestionOnEnter', 'acceptAlternativeSelectedSuggestion',
@@ -541,26 +540,6 @@ const SUGGEST_IDS = new Set([
   'jumpToNextSnippetPlaceholder', 'jumpToPrevSnippetPlaceholder', 'leaveSnippet', 'acceptSnippet',
 ]);
 
-const SUGGEST_KIND_ICONS = {
-  0: 'codicon-symbol-method', 1: 'codicon-symbol-function', 2: 'codicon-symbol-constructor',
-  3: 'codicon-symbol-field', 4: 'codicon-symbol-variable', 5: 'codicon-symbol-class',
-  6: 'codicon-symbol-struct', 7: 'codicon-symbol-interface', 8: 'codicon-symbol-module',
-  9: 'codicon-symbol-property', 10: 'codicon-symbol-event', 11: 'codicon-symbol-operator',
-  12: 'codicon-symbol-unit', 13: 'codicon-symbol-value', 14: 'codicon-symbol-constant',
-  15: 'codicon-symbol-enum', 16: 'codicon-symbol-enum-member', 17: 'codicon-symbol-keyword',
-  18: 'codicon-symbol-text', 19: 'codicon-symbol-color', 20: 'codicon-symbol-file',
-  21: 'codicon-symbol-reference', 22: 'codicon-symbol-custom-color', 23: 'codicon-symbol-folder',
-  24: 'codicon-symbol-type-parameter', 25: 'codicon-account', 26: 'codicon-issues',
-  27: 'codicon-tools', 28: 'codicon-symbol-snippet',
-};
-const SUGGEST_KIND_LABELS = {
-  0: 'Method', 1: 'Function', 2: 'Constructor', 3: 'Field', 4: 'Variable', 5: 'Class',
-  6: 'Struct', 7: 'Interface', 8: 'Module', 9: 'Property', 10: 'Event', 11: 'Operator',
-  12: 'Unit', 13: 'Value', 14: 'Constant', 15: 'Enum', 16: 'Enum Member', 17: 'Keyword',
-  18: 'Text', 19: 'Color', 20: 'File', 21: 'Reference', 22: 'Custom Color', 23: 'Folder',
-  24: 'Type Parameter', 25: 'User', 26: 'Issue', 27: 'Tool', 28: 'Snippet',
-};
-
 // The registered completion item providers. Monaco asks them in
 // ordered groups of equal selector score and stops after the first
 // group that adds results; the word-based provider is registered
@@ -570,7 +549,6 @@ const SUGGEST_KIND_LABELS = {
 // which reads the editor's `wordBasedSuggestions` option.
 const completionProviders = new LanguageFeatureRegistry();
 completionProviders.register('*', { wordBased: true });
-const suggestStorage = {}; // expandSuggestionDocs, widget size (in-memory)
 
 function registerCompletionItemProvider(selector, provider) {
   const registration = completionProviders.register(selector, provider);
@@ -2271,63 +2249,26 @@ class SuggestItem {
     this.position = position;
     const label = completion.label;
     this.textLabel = typeof label === 'string' ? label : (label?.label ?? '');
-    this.labelLow = this.textLabel.toLowerCase();
-    this.sortTextLow = completion.sortText?.toLowerCase();
-    this.filterTextLow = completion.filterText?.toLowerCase();
-    this.isInvalid = !label || !this.textLabel;
-    const range = completion.range;
-    if (!this.isInvalid && range) {
-      const insert = range.insert ?? range;
-      const replace = range.replace ?? range;
-      if (insert.startLineNumber !== insert.endLineNumber
-        || replace.startLineNumber !== replace.endLineNumber
-        || insert.startLineNumber !== position.lineNumber
-        || replace.startLineNumber !== position.lineNumber
-        || insert.startColumn !== replace.startColumn) {
-        this.isInvalid = true;
-      } else {
-        this.editStart = { lineNumber: insert.startLineNumber, column: insert.startColumn };
-        this.editInsertEnd = { lineNumber: insert.endLineNumber, column: insert.endColumn };
-        this.editReplaceEnd = { lineNumber: replace.endLineNumber, column: replace.endColumn };
-      }
-    }
-    this.score = -100;
     this.distance = 0;
-    this.word = '';
-    this.matches = [];
     this.resolved = !provider?.resolveCompletionItem;
     this.resolvePromise = null;
   }
 
-  get label() { return this.completion.label; }
-  get kind() { return this.completion.kind; }
-  get detail() { return this.completion.detail; }
+  /** The columns the session found for the item's edit (`itemColumns`). */
+  place([invalid, editStart, insertEnd, replaceEnd]) {
+    if (invalid) return;
+    const lineNumber = this.position.lineNumber;
+    this.editStart = { lineNumber, column: editStart };
+    this.editInsertEnd = { lineNumber, column: insertEnd };
+    this.editReplaceEnd = { lineNumber, column: replaceEnd };
+  }
+
   get documentation() { return this.completion.documentation; }
-  get sortText() { return this.completion.sortText; }
-  get filterText() { return this.completion.filterText; }
-  get preselect() { return this.completion.preselect; }
   get insertText() { return this.completion.insertText; }
   get insertTextRules() { return this.completion.insertTextRules; }
-  get tags() { return this.completion.tags; }
   get commitCharacters() { return this.completion.commitCharacters; }
   get additionalTextEdits() { return this.completion.additionalTextEdits; }
   get command() { return this.completion.command; }
-  get range() { return this.completion.range; }
-  get isDeprecated() { return this.completion.tags?.includes(1) ?? false; }
-
-  /** The DTO the core's filtering and sorting take. */
-  coreInfo(distanceActive = true) {
-    return {
-      label: this.textLabel,
-      filterText: this.completion.filterText,
-      sortText: this.completion.sortText,
-      kind: this.completion.kind ?? 0,
-      editStartColumn: this.editStart?.column ?? this.position.column,
-      positionColumn: this.position.column,
-      invalid: this.isInvalid,
-      distance: distanceActive ? this.distance : 0,
-    };
-  }
 
   resolve(token) {
     if (!this.provider?.resolveCompletionItem) return Promise.resolve(this);
@@ -2350,102 +2291,6 @@ class SuggestItem {
     return this.resolvePromise;
   }
 }
-
-/** Suggest selection memory (`suggestMemory.js`), in-memory. */
-const suggestMemory = {
-  recent: [], // keys, most recent last
-  byPrefix: new Map(), // `${language}/${word}` -> label
-  memorize(item, context) {
-    if (!item) return;
-    const key = `${context.language}/${item.textLabel}`;
-    const i = this.recent.indexOf(key);
-    if (i >= 0) this.recent.splice(i, 1);
-    this.recent.push(key);
-    if (this.recent.length > 300) this.recent.shift();
-    if (context.wordUntilPosition) {
-      this.byPrefix.set(`${context.language}/${context.wordUntilPosition}`, item.textLabel);
-    }
-  },
-  select(items, context, mode) {
-    // The preselect item within the top-score group wins; `first` only
-    // looks for it. Recently-used modes pick the most recent item in the
-    // group (a preselect found later in the scan still wins, as Monaco's).
-    let bestScore = -Infinity;
-    for (const item of items) bestScore = Math.max(bestScore, item.score);
-    const top = items.filter((item) => item.score === bestScore);
-    if (mode === 'first') {
-      const i = top.findIndex((item) => item.preselect);
-      return i >= 0 ? items.indexOf(top[i]) : 0;
-    }
-    let result = 0;
-    let bestRecent = -1;
-    const prefixLabel = mode === 'recentlyUsedByPrefix' && context.wordUntilPosition
-      ? this.byPrefix.get(`${context.language}/${context.wordUntilPosition}`) : undefined;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item.score !== bestScore) continue;
-      if (item.preselect) return i;
-      if (prefixLabel !== undefined && item.textLabel === prefixLabel) return i;
-      const recent = this.recent.indexOf(`${context.language}/${item.textLabel}`);
-      if (recent > bestRecent) {
-        bestRecent = recent;
-        result = i;
-      }
-    }
-    return result;
-  },
-};
-
-/** Monaco's `getSuggestionComparator` snippet order for the option. */
-function snippetSortOrder(snippetSuggestions) {
-  return snippetSuggestions === 'top' ? 0 : snippetSuggestions === 'bottom' ? 2 : 1;
-}
-
-/** The kind filter of `createSuggestFilter`, as a set of hidden kinds. */
-function suggestKindFilter(options) {
-  const hidden = new Set();
-  const hide = (show, kinds) => { if (!show) for (const kind of kinds) hidden.add(kind); };
-  hide(options.showMethods, [0]);
-  hide(options.showFunctions, [1]);
-  hide(options.showConstructors, [2]);
-  hide(options.showFields, [3]);
-  hide(options.showVariables, [4]);
-  hide(options.showClasses, [5]);
-  hide(options.showStructs, [6]);
-  hide(options.showInterfaces, [7]);
-  hide(options.showModules, [8]);
-  hide(options.showProperties, [9]);
-  hide(options.showEvents, [10]);
-  hide(options.showOperators, [11]);
-  hide(options.showUnits, [12]);
-  hide(options.showValues, [13]);
-  hide(options.showConstants, [14]);
-  hide(options.showEnums, [15]);
-  hide(options.showEnumMembers, [16]);
-  hide(options.showKeywords, [17]);
-  hide(options.showWords, [18]);
-  hide(options.showColors, [19, 22]);
-  hide(options.showFiles, [20]);
-  hide(options.showReferences, [21]);
-  hide(options.showFolders, [23]);
-  hide(options.showTypeParameters, [24]);
-  hide(options.showSnippets, [28]);
-  hide(options.showUsers, [25]);
-  hide(options.showIssues, [26]);
-  return hidden;
-}
-
-const COLOR_RE = /#(?:[0-9a-fA-F]{3,8})\b|rgba?\([^)]*\)|hsla?\([^)]*\)/;
-function suggestItemColor(item) {
-  if (item.kind !== 19 && item.kind !== 22) return null;
-  for (const text of [item.textLabel, item.detail,
-    typeof item.documentation === 'string' ? item.documentation : item.documentation?.value]) {
-    const match = text?.match(COLOR_RE);
-    if (match) return match[0];
-  }
-  return null;
-}
-
 
 /** `SnippetParser.escape`. */
 function escapeSnippetText(text) {
@@ -6870,6 +6715,7 @@ export class StandaloneEditor {
     this.#disposeEmitter.dispose();
     for (const emitter of Object.values(this.#emitters)) emitter.dispose();
     this.#rustView?.dispose();
+    this.#suggest?.session.free();
   }
 
   // -- Suggest --------------------------------------------------------------
@@ -6878,34 +6724,24 @@ export class StandaloneEditor {
   // the core's filtering/scoring and the Rust widget DOM.
 
   #registerSuggest() {
+    const session = new SuggestSession();
+    const disposed = () => this.#disposed;
     this.#suggest = {
-      state: 'idle', // idle | manual | auto
-      auto: false,
-      triggerOptions: null,
-      requestToken: null,
-      items: [], // all collected, initially sorted (SuggestItem)
-      filtered: [], // the completion model's items
+      // The session's state and rules are Rust (`suggest_session.rs`).
+      session,
+      get state() { return disposed() ? 'idle' : ['idle', 'manual', 'auto'][session.state]; },
+      get auto() { return session.auto; },
+      get widgetState() { return disposed() ? 'hidden' : session.widgetState; },
+      items: [], // all collected, in the session's order (SuggestItem)
       disposables: [],
       incompleteProviders: new Set(),
       providerItems: new Map(), // provider entry -> its items (for reuse)
-      lineContext: null, // {leadingLineContent, leadingWord, characterCountDelta}
-      triggerContext: null, // {lineNumber, column, leadingWord}
-      widgetState: 'hidden', // hidden | loading | empty | open | frozen | details
-      focusedIndex: -1,
-      scrollTop: 0,
-      size: suggestStorage['suggestWidget.size'] ? { ...suggestStorage['suggestWidget.size'] } : null,
-      detailsSize: null,
-      detailsVisible: false,
-      explainMode: false,
-      visibleClass: false,
-      visibleTimer: 0,
+      requestToken: null,
       loadingTimer: 0,
+      visibleTimer: 0,
       quickTimer: 0,
-      commitCharacters: new Set(),
       alternatives: null,
       lineSuffix: null, // {id, column} decoration tracking text right of the cursor
-      lastAutoTrigger: false,
-      shy: false,
     };
     this.#snippet = null;
     this.#contributions.set('editor.contrib.suggestController', {
@@ -7001,31 +6837,43 @@ export class StandaloneEditor {
   }
 
   #suggestVisible() {
-    return ['open', 'frozen', 'details'].includes(this.#suggest.widgetState)
-      || (this.#suggest.widgetState === 'empty' && this.#suggest.items.length >= 0
-        && this.#suggest.state === 'manual' && !this.#suggest.shy);
+    return !this.#disposed && this.#suggest.session.visible;
   }
 
   #suggestFocusedItem() {
     const s = this.#suggest;
-    return s.focusedIndex >= 0 ? s.filtered[s.focusedIndex] : undefined;
+    const id = this.#disposed ? -1 : s.session.focusedId;
+    return id >= 0 ? s.items[id] : undefined;
   }
 
-  /** The line context at the cursor (`LineContext`). */
-  #suggestLineContext() {
+  /** The session, with the options as they are now. */
+  #suggestSession() {
+    const { session } = this.#suggest;
+    session.setOptions({
+      ...this.#suggestOptions(),
+      snippetSuggestions: this.#suggestScalar('snippetSuggestions', 'inline'),
+      suggestSelection: this.#suggestScalar('suggestSelection', 'first'),
+      acceptSuggestionOnCommitCharacter:
+        this.#suggestScalar('acceptSuggestionOnCommitCharacter', true) !== false,
+      acceptSuggestionOnEnter: this.#suggestScalar('acceptSuggestionOnEnter', 'on'),
+      itemHeight: this.#suggestItemHeight(),
+    });
+    return session;
+  }
+
+  /** The text around the cursor, as the session reads it. */
+  #suggestCursor() {
     const position = this.getPosition();
     const model = this.#model;
-    const leadingLineContent = model.getLineContent(position.lineNumber).substring(0, position.column - 1);
-    const leadingWord = model.getWordUntilPosition(position);
-    return { position, leadingLineContent, leadingWord };
-  }
-
-  #suggestShouldAutoTrigger(lineContext = this.#suggestLineContext()) {
-    const word = this.#model.getWordAtPosition(lineContext.position);
-    if (!word) return false;
-    const { column } = lineContext.position;
-    if (!(column === word.endColumn || column === word.startColumn + 1)) return false;
-    return Number.isNaN(Number(word.word));
+    const word = model.getWordUntilPosition(position);
+    return {
+      line: position.lineNumber,
+      column: position.column,
+      leading: model.getLineContent(position.lineNumber).substring(0, position.column - 1),
+      wordStart: word.startColumn,
+      word: word.word,
+      wordAt: model.getWordAtPosition(position),
+    };
   }
 
   // -- Triggering (`suggestModel.js`) --
@@ -7034,28 +6882,18 @@ export class StandaloneEditor {
     const s = this.#suggest;
     if (!this.#model || this.#options.readOnly) return Promise.resolve(false);
     const retrigger = !!options.retrigger;
-    this.#suggestCancel(retrigger);
+    this.#suggestStop(retrigger);
     this.#overtyping.locked = true;
     const auto = !!options.auto;
-    s.state = auto ? 'auto' : 'manual';
-    s.auto = auto;
-    s.shy = !!options.shy;
-    s.triggerOptions = options;
     const position = this.getPosition();
-    const lineContext = this.#suggestLineContext();
-    s.triggerContext = {
-      lineNumber: position.lineNumber,
-      column: position.column,
-      leadingWord: lineContext.leadingWord,
-    };
+    const request = this.#suggestSession().begin(auto, !!options.shy, retrigger,
+      options.triggerKind ?? 0, !!options.quick, this.#suggestCursor());
+    if (!retrigger) this.#syncSuggestWidget();
     // Loading state after a delay (manual only shows it).
     clearTimeout(s.loadingTimer);
     if (!auto) {
       s.loadingTimer = setTimeout(() => {
-        if (s.state !== 'idle' && s.widgetState === 'hidden') {
-          s.widgetState = 'loading';
-          this.#syncSuggestWidget();
-        }
+        if (s.session.loadingElapsed(request)) this.#syncSuggestWidget();
       }, options.shy ? 250 : 50);
     }
     const tokenSource = new CancellationTokenSource();
@@ -7067,7 +6905,6 @@ export class StandaloneEditor {
       showDeprecated: this.#suggestOptions().showDeprecated,
       providerFilter: options.providerFilter ?? null,
       providerItemsToReuse: options.providerItemsToReuse ?? null,
-      snippetSuggestions: this.#suggestScalar('snippetSuggestions', 'inline'),
     };
     const promise = this.#collectCompletionItems(position, context, tokenSource.token, collectOptions)
       .then((result) => {
@@ -7076,29 +6913,43 @@ export class StandaloneEditor {
           return false;
         }
         clearTimeout(s.loadingTimer);
-        const current = this.#suggestLineContext();
-        s.items = result.items;
+        const order = this.#suggestSession().setItems(
+          result.items.map((item) => [item.completion, item.position.lineNumber,
+            item.position.column, !!item.provider?.resolveCompletionItem, item.resolved,
+            item.distance]),
+          result.incompleteProviders.size > 0, this.#suggestCursor());
+        s.items = Array.from(order, (i) => result.items[i]);
+        s.items.forEach((item, id) => item.place(s.session.itemColumns(id)));
         s.disposables = result.disposables;
         s.incompleteProviders = result.incompleteProviders;
         s.providerItems = result.providerItems;
-        s.lineContext = {
-          leadingLineContent: current.leadingLineContent,
-          leadingWord: current.leadingWord,
-          characterCountDelta: current.position.column - position.column,
-        };
-        this.#suggestRefilter(auto ? 'auto' : 'manual', options);
-        return s.filtered.length > 0;
+        const found = this.#suggestSession().refilter(auto, this.#suggestCursor(),
+          this.#model.getLanguageId());
+        if (found.result === 'cancelled') {
+          this.#suggestCancel(false);
+          this.#suggestClear();
+          return false;
+        }
+        this.#suggestShow(found);
+        return s.session.filteredCount > 0;
       }, () => false);
-    s.pendingPromise = promise;
     // The line suffix marker: text right of the cursor, for overwriteAfter.
     this.#suggestSetLineSuffix(position);
     return promise;
   }
 
+  /** Draws what filtering led to. */
+  #suggestShow({ focused, visibleTimer }) {
+    if (focused >= 0) this.#suggestFocused(focused);
+    else this.#syncSuggestWidget();
+    if (visibleTimer) this.#suggestShowVisibleClass();
+  }
+
   #suggestKindFilter() {
-    const hidden = suggestKindFilter(this.#suggestOptions());
-    if (this.#suggestScalar('snippetSuggestions', 'inline') === 'none') hidden.add(28);
-    return hidden;
+    return new Set(SuggestSession.hiddenKinds({
+      ...this.#suggestOptions(),
+      snippetSuggestions: this.#suggestScalar('snippetSuggestions', 'inline'),
+    }));
   }
 
   #suggestSetLineSuffix(position) {
@@ -7196,10 +7047,8 @@ export class StandaloneEditor {
       }));
       items.forEach((item, i) => { item.distance = distances[i] ?? 0; });
     }
-    const order = suggestInitialSort(items.map((item) => item.coreInfo()),
-      snippetSortOrder(options.snippetSuggestions));
     return {
-      items: Array.from(order, (i) => items[i]),
+      items,
       disposables,
       incompleteProviders,
       providerItems,
@@ -7257,103 +7106,34 @@ export class StandaloneEditor {
     };
   }
 
-  /** Filtering the collected items against the line context. */
-  #suggestRefilter(reason, triggerOptions = {}) {
-    const s = this.#suggest;
-    const options = this.#suggestOptions();
-    const position = this.getPosition();
-    const { leadingLineContent, characterCountDelta } = s.lineContext;
-    const source = triggerOptions.refilterSource ?? s.items;
-    const distanceActive = !!s.triggerContext
-      && position.lineNumber === s.triggerContext.lineNumber
-      && position.column === s.triggerContext.column;
-    const filtered = suggestFilter(
-      source.map((item) => item.coreInfo(distanceActive)),
-      leadingLineContent,
-      characterCountDelta,
-      position.column,
-      options.filterGraceful,
-      options.matchOnWordStartOnly,
-      this.#suggestScalar('snippetSuggestions', 'inline'),
-    );
-    s.filtered = filtered.map((entry) => {
-      const item = source[entry.index];
-      item.score = entry.score;
-      item.word = entry.word;
-      item.matches = entry.matches;
-      return item;
-    });
-    if (s.filtered.length === 0) {
-      if (s.auto) {
-        this.#suggestCancel(false);
-        this.#suggestClear();
-      } else if (s.shy) {
-        s.widgetState = 'hidden';
-        this.#syncSuggestWidget();
-      } else {
-        s.widgetState = 'empty';
-        this.#syncSuggestWidget();
-        this.#suggestShowVisibleClass();
-      }
-      return;
-    }
-    // Selection: memory, then the selection mode's focus rule.
-    const context = {
-      language: this.#model.getLanguageId(),
-      wordUntilPosition: s.lineContext.leadingWord?.word ?? '',
-    };
-    const index = suggestMemory.select(s.filtered, context,
-      this.#suggestScalar('suggestSelection', 'first'));
-    let noFocus = false;
-    if (s.auto) {
-      const mode = options.selectionMode;
-      if (mode === 'never') noFocus = true;
-      else if (mode === 'whenTriggerCharacter') {
-        noFocus = s.triggerOptions?.triggerKind !== 1;
-      } else if (mode === 'whenQuickSuggestion') {
-        noFocus = !(reason === 'refilter' || s.triggerOptions?.quick);
-      }
-    }
-    s.detailsVisible = !!suggestStorage.expandSuggestionDocs;
-    s.ariaDetailsVisible = s.detailsVisible;
-    s.widgetState = 'open';
-    if (noFocus) {
-      s.focusedIndex = -1;
-      s.commitCharacters = new Set();
-      this.#syncSuggestWidget();
-    } else {
-      this.#suggestFocusIndex(index, true);
-    }
-    this.#suggestShowVisibleClass();
-  }
-
   #suggestShowVisibleClass() {
     const s = this.#suggest;
     clearTimeout(s.visibleTimer);
-    if (!s.visibleClass) {
-      s.visibleTimer = setTimeout(() => {
-        s.visibleClass = true;
-        this.#syncSuggestWidget();
-      }, 100);
-    }
+    s.visibleTimer = setTimeout(() => {
+      s.session.showVisibleClass();
+      this.#syncSuggestWidget();
+    }, 100);
   }
 
-  #suggestCancel(retrigger) {
+  /** The shell's part of ending a request: timers, the token, the overtyping lock. */
+  #suggestStop(retrigger) {
     const s = this.#suggest;
-    if (!s) return;
-    if (!retrigger) this.#overtyping.locked = false;
+    if (!retrigger) {
+      this.#overtyping.locked = false;
+      clearTimeout(s.visibleTimer);
+    }
     clearTimeout(s.quickTimer);
     clearTimeout(s.loadingTimer);
     s.requestToken?.cancel();
     s.requestToken = null;
-    s.state = 'idle';
-    s.commitCharacters = new Set();
-    if (!retrigger) {
-      s.widgetState = 'hidden';
-      s.visibleClass = false;
-      clearTimeout(s.visibleTimer);
-      this.#syncSuggestWidget();
-    }
+  }
+
+  #suggestCancel(retrigger) {
+    const s = this.#suggest;
+    if (!s || this.#disposed) return;
+    this.#suggestStop(retrigger);
+    s.session.cancel(retrigger);
+    if (!retrigger) this.#syncSuggestWidget();
   }
 
   #suggestClear() {
@@ -7361,10 +7141,9 @@ export class StandaloneEditor {
     for (const disposable of s.disposables) disposable.dispose?.();
     s.disposables = [];
     s.items = [];
-    s.filtered = [];
     s.providerItems = new Map();
     s.incompleteProviders = new Set();
-    s.focusedIndex = -1;
+    s.session.clear();
     if (s.lineSuffix?.id) this.removeDecorations([s.lineSuffix.id]);
     s.lineSuffix = null;
   }
@@ -7413,91 +7192,39 @@ export class StandaloneEditor {
 
   #suggestNewContext() {
     const s = this.#suggest;
-    if (!this.#model || s.state === 'idle' || !s.triggerContext) return;
+    if (!this.#model || s.state === 'idle') return;
     s.lastContextKey = `${this.#model.getVersionId()}:${this.getPosition().column}`;
-    const position = this.getPosition();
-    if (position.lineNumber !== s.triggerContext.lineNumber) {
+    const found = this.#suggestSession().newContext(this.#suggestCursor(),
+      this.#model.getLanguageId());
+    if (found.kind === 'cancel') {
       this.#suggestCancel(false);
       this.#suggestClear();
-      return;
-    }
-    const current = this.#suggestLineContext();
-    const old = s.lineContext;
-    if (old) {
-      const oldLeading = old.leadingLineContent.substring(0, old.leadingWord?.startColumn - 1 || 0);
-      const newLeading = current.leadingLineContent.substring(0, current.leadingWord?.startColumn - 1 || 0);
-      if (oldLeading !== newLeading) {
-        this.#suggestCancel(false);
-        this.#suggestClear();
-        return;
-      }
-    }
-    if (position.column < s.triggerContext.column) {
-      if (this.#suggestShouldAutoTrigger(current)) {
-        this.#suggestTrigger({ auto: s.auto, retrigger: true });
-      } else {
-        this.#suggestCancel(false);
-        this.#suggestClear();
-      }
-      return;
-    }
-    const newWord = current.leadingWord.startColumn > (s.triggerContext.leadingWord?.startColumn ?? 1);
-    if (newWord && this.#suggestShouldAutoTrigger(current)) {
-      // A new word: retrigger, reusing every provider's items.
-      this.#suggestTrigger({
-        auto: s.auto,
-        retrigger: true,
-        providerItemsToReuse: this.#suggestReuseMap(),
-      });
-      return;
-    }
-    if (s.incompleteProviders.size > 0 && this.#suggestShouldAutoTrigger(current)) {
-      const reuse = new Map();
-      for (const [entry, items] of s.providerItems) {
-        if (!s.incompleteProviders.has(entry)) reuse.set(entry, { items, incomplete: false });
+    } else if (found.kind === 'retrigger') {
+      // A new word with nothing left shows the empty list until the answer.
+      if (s.widgetState === 'empty') {
+        this.#syncSuggestWidget();
+        this.#suggestShowVisibleClass();
       }
       this.#suggestTrigger({
-        auto: s.auto,
+        auto: found.auto,
         retrigger: true,
-        triggerKind: 2,
-        providerItemsToReuse: reuse,
+        triggerKind: found.triggerKind,
+        providerItemsToReuse: this.#suggestReuseMap(found.reuse),
       });
-      return;
-    }
-    // Refilter against the new line context.
-    const previousFiltered = s.filtered;
-    s.lineContext = {
-      leadingLineContent: current.leadingLineContent,
-      leadingWord: current.leadingWord,
-      characterCountDelta: position.column - s.triggerContext.column,
-    };
-    const source = previousFiltered.length ? previousFiltered : s.items;
-    const before = s.filtered;
-    this.#suggestRefilter('refilter', { refilterSource: source });
-    if (s.filtered.length === 0 && s.state !== 'idle') {
-      if (newWord) {
-        this.#suggestTrigger({ auto: s.auto, retrigger: true });
-      } else if (!s.auto) {
-        // Freeze: keep showing the previous items.
-        if (before.length === 0 || !this.#model.getWordAtPosition(position)) {
-          this.#suggestCancel(false);
-          this.#suggestClear();
-        } else {
-          s.filtered = before;
-          s.widgetState = 'frozen';
-          if (s.focusedIndex < 0 || s.focusedIndex >= before.length) {
-            s.focusedIndex = Math.max(0, before.length - 1);
-          }
-          this.#syncSuggestWidget();
-        }
-      }
+    } else if (found.kind === 'changed') {
+      this.#suggestShow(found);
     }
   }
 
-  #suggestReuseMap() {
+  /** The providers' items a retrigger keeps: none, all, or the complete lists. */
+  #suggestReuseMap(kept) {
+    if (kept === 'none') return null;
+    const s = this.#suggest;
     const reuse = new Map();
-    for (const [entry, items] of this.#suggest.providerItems) {
-      reuse.set(entry, { items, incomplete: this.#suggest.incompleteProviders.has(entry) });
+    for (const [entry, items] of s.providerItems) {
+      const incomplete = s.incompleteProviders.has(entry);
+      if (kept === 'complete' && incomplete) continue;
+      reuse.set(entry, { items, incomplete });
     }
     return reuse;
   }
@@ -7518,10 +7245,9 @@ export class StandaloneEditor {
     const quick = validatedQuickSuggestions(this.#options.quickSuggestions);
     if (quick.other === 'off' && quick.comments === 'off' && quick.strings === 'off') return;
     if (this.#suggestOptions().snippetsPreventQuickSuggestions && this.#snippet) return;
-    const lineContext = this.#suggestLineContext();
-    if (!this.#suggestShouldAutoTrigger(lineContext)) return;
+    if (!suggestShouldAutoTrigger(this.#suggestCursor())) return;
     if (!this.hasTextFocus()) return;
-    const position = lineContext.position;
+    const position = this.getPosition();
     const tokenType = this.#suggestTokenType(position);
     const value = tokenType === 1 ? quick.comments : tokenType === 2 ? quick.strings : quick.other;
     if (value === 'off' || value === 'inline') return;
@@ -7567,8 +7293,7 @@ export class StandaloneEditor {
     const s = this.#suggest;
     if (!this.#model || this.#options.readOnly || !text) return;
     if (this.#suggestScalar('suggestOnTriggerCharacters', true) === false) return;
-    const lineContext = this.#suggestLineContext();
-    if (this.#suggestShouldAutoTrigger(lineContext)) return;
+    if (suggestShouldAutoTrigger(this.#suggestCursor())) return;
     const last = text.codePointAt(text.length - (text.codePointAt(text.length - 1) > 0xffff ? 2 : 1));
     const char = String.fromCodePoint(last);
     const entries = this.#suggestProvidersFor(this.#model).flat()
@@ -7612,43 +7337,24 @@ export class StandaloneEditor {
   }
 
   #suggestWillType(text) {
-    const s = this.#suggest;
-    if (!text || s.state === 'idle' || s.widgetState === 'frozen') return;
-    if (this.#suggestScalar('acceptSuggestionOnCommitCharacter', true) === false) return;
-    const char = text[text.length - 1];
-    if (s.commitCharacters.has(char.charCodeAt(0))) {
+    if (!text || this.#suggest.state === 'idle') return;
+    if (this.#suggestSession().commitsOn(text.charCodeAt(text.length - 1))) {
       this.#suggestAccept(false, 4); // NoAfterUndoStop
     }
   }
 
   // -- Focus and navigation --
 
-  #suggestFocusIndex(index, reveal) {
-    const s = this.#suggest;
-    if (s.filtered.length === 0) return;
-    s.focusedIndex = Math.max(0, Math.min(index, s.filtered.length - 1));
-    const item = s.filtered[s.focusedIndex];
-    s.commitCharacters = new Set(
-      (item.commitCharacters ?? []).map((c) => c.charCodeAt(0)));
-    if (reveal) this.#suggestReveal(s.focusedIndex);
-    s.detailsVisible = !!suggestStorage.expandSuggestionDocs;
+  /** An item took the focus. */
+  #suggestFocused(id) {
     this.#syncSuggestWidget();
-    this.#suggestResolveFocused(item);
+    this.#suggestResolveFocused(this.#suggest.items[id]);
     this.#inlineSuggestChanged();
   }
 
-  #suggestReveal(index) {
-    const s = this.#suggest;
-    const itemHeight = this.#suggestItemHeight();
-    const listHeight = this.#suggestListHeight();
-    const top = index * itemHeight;
-    const padding = index === 0 ? 0 : itemHeight * 0.33;
-    if (top - padding < s.scrollTop) s.scrollTop = Math.max(0, top - padding);
-    else if (top + itemHeight + padding > s.scrollTop + listHeight) {
-      s.scrollTop = top + itemHeight + padding - listHeight;
-    }
-    const max = Math.max(0, s.filtered.length * itemHeight - listHeight);
-    s.scrollTop = Math.max(0, Math.min(s.scrollTop, max));
+  #suggestFocusIndex(index, reveal) {
+    const id = this.#suggestSession().focusIndex(Math.max(0, index), reveal);
+    if (id >= 0) this.#suggestFocused(id);
   }
 
   #suggestResolveFocused(item) {
@@ -7656,149 +7362,64 @@ export class StandaloneEditor {
     if (item.resolved || !item.provider?.resolveCompletionItem) return;
     const tokenSource = new CancellationTokenSource();
     const timer = setTimeout(() => {
-      if (this.#suggestFocusedItem() === item && s.detailsVisible) {
-        s.detailsLoading = true;
+      if (this.#suggestFocusedItem() === item && s.session.detailsVisible) {
+        s.session.setDetailsLoading(true);
         this.#syncSuggestWidget();
       }
     }, 250);
     item.resolve(tokenSource.token).then(() => {
       clearTimeout(timer);
-      s.detailsLoading = false;
+      if (this.#disposed) return;
+      s.session.setDetailsLoading(false);
+      const id = s.items.indexOf(item);
+      if (id >= 0 && item.resolved) s.session.updateItem(id, item.completion);
       if (this.#suggestFocusedItem() === item) this.#syncSuggestWidget();
     });
   }
 
   #suggestSelect(delta) {
-    const s = this.#suggest;
-    if (s.filtered.length === 0) return;
-    if (s.widgetState === 'details' && s.detailsFocused) {
-      s.detailsFocused = false;
-      s.widgetState = 'open';
-    }
-    const count = s.filtered.length;
-    const next = s.focusedIndex < 0
-      ? (delta > 0 ? 0 : count - 1)
-      : (s.focusedIndex + delta + count) % count;
-    this.#suggestFocusIndex(next, true);
+    const id = this.#suggestSession().select(delta);
+    if (id >= 0) this.#suggestFocused(id);
   }
 
   #suggestSelectPage(delta) {
-    const s = this.#suggest;
-    if (s.filtered.length === 0) return;
-    if (s.detailsFocused) {
+    if (this.#suggest.session.detailsFocused) {
       this.#rustView?.scrollSuggestDetails(delta * 80);
       return;
     }
-    const itemHeight = this.#suggestItemHeight();
-    const listHeight = this.#suggestListHeight();
-    const count = s.filtered.length;
-    const maxScroll = Math.max(0, count * itemHeight - listHeight);
-    if (delta > 0) {
-      let lastPageIndex = Math.floor((s.scrollTop + listHeight) / itemHeight);
-      lastPageIndex = Math.min(count - 1, lastPageIndex === 0 ? 0 : lastPageIndex - 1);
-      if (s.focusedIndex !== lastPageIndex && lastPageIndex > s.focusedIndex) {
-        this.#suggestFocusIndex(lastPageIndex, false);
-      } else {
-        const previous = s.scrollTop;
-        s.scrollTop = Math.min(maxScroll, s.scrollTop + listHeight);
-        if (s.scrollTop !== previous) {
-          s.focusedIndex = -1;
-          this.#suggestSelectPage(1);
-          return;
-        }
-        this.#suggestFocusIndex(count - 1, false);
-      }
-    } else {
-      let firstPageIndex;
-      if (s.scrollTop === 0) firstPageIndex = 0;
-      else firstPageIndex = Math.min(count - 1, Math.floor((s.scrollTop - 1) / itemHeight) + 1);
-      if (s.focusedIndex !== firstPageIndex && s.focusedIndex >= firstPageIndex) {
-        this.#suggestFocusIndex(firstPageIndex, false);
-      } else {
-        const previous = s.scrollTop;
-        s.scrollTop = Math.max(0, s.scrollTop - listHeight);
-        if (s.scrollTop !== previous) {
-          s.focusedIndex = -1;
-          this.#suggestSelectPage(-1);
-          return;
-        }
-        this.#suggestFocusIndex(0, false);
-      }
-    }
-    this.#syncSuggestWidget();
+    const id = this.#suggestSession().selectPage(delta);
+    if (id >= 0) this.#suggestFocused(id);
   }
 
   #suggestFocus() {
-    const s = this.#suggest;
-    if (s.focusedIndex < 0 && s.filtered.length > 0) {
-      const context = {
-        language: this.#model.getLanguageId(),
-        wordUntilPosition: s.lineContext?.leadingWord?.word ?? '',
-      };
-      this.#suggestFocusIndex(
-        suggestMemory.select(s.filtered, context, this.#suggestScalar('suggestSelection', 'first')), true);
-    }
-  }
-
-  #suggestCanExpand(item) {
-    if (!item) return false;
-    if (this.#suggest.explainMode) return true;
-    const documentation = typeof item.documentation === 'string'
-      ? item.documentation : item.documentation?.value;
-    return !!documentation || (!!item.detail && item.detail !== item.textLabel);
+    if (!this.#model) return;
+    const id = this.#suggestSession().focusRemembered(this.#model.getLanguageId());
+    if (id >= 0) this.#suggestFocused(id);
   }
 
   #suggestToggleDetails() {
-    const s = this.#suggest;
-    const item = this.#suggestFocusedItem();
-    if (suggestStorage.expandSuggestionDocs) {
-      suggestStorage.expandSuggestionDocs = false;
-      s.detailsVisible = false;
-      s.detailsCtxVisible = false;
-      if (s.widgetState === 'details') s.widgetState = 'open';
-      s.detailsFocused = false;
-    } else if (item && this.#suggestCanExpand(item)
-      && ['open', 'details', 'frozen'].includes(s.widgetState)) {
-      suggestStorage.expandSuggestionDocs = true;
-      s.detailsVisible = true;
-      s.detailsCtxVisible = true;
-    }
+    this.#suggestSession().toggleDetails();
     this.#syncSuggestWidget();
   }
 
   #suggestToggleFocus() {
-    const s = this.#suggest;
-    if (s.widgetState === 'details') {
-      s.widgetState = 'open';
-      s.detailsFocused = false;
-      this.#syncSuggestWidget();
-    } else if (s.widgetState === 'open' || s.widgetState === 'frozen') {
-      s.widgetState = 'details';
-      s.detailsFocused = true;
-      if (!suggestStorage.expandSuggestionDocs) this.#suggestToggleDetails();
-      this.#syncSuggestWidget();
-      this.#rustView?.focusSuggestDetails();
-    }
+    const focusDetails = this.#suggestSession().toggleFocus();
+    this.#syncSuggestWidget();
+    if (focusDetails) this.#rustView?.focusSuggestDetails();
   }
 
   #suggestResetSize() {
-    const s = this.#suggest;
-    s.size = null;
-    delete suggestStorage['suggestWidget.size'];
+    this.#suggestSession().resetSize();
     this.#syncSuggestWidget();
   }
 
   // -- Accepting (`suggestController.js`) --
 
-  #suggestMakesTextEdit(item) {
-    if (!item) return false;
-    if (item.additionalTextEdits?.length) return true;
-    if ((item.insertTextRules ?? 0) & 4) return true;
+  /** Whether accepting the focused item would change the text. */
+  #suggestMakesTextEdit() {
     const position = this.getPosition();
-    const overwriteBefore = position.column - item.editStart.column;
-    const line = this.#model.getLineContent(position.lineNumber);
-    const current = line.substring(item.editStart.column - 1, position.column - 1);
-    return current !== item.insertText || overwriteBefore !== item.insertText.length;
+    return this.#suggestSession().makesTextEdit(
+      this.#model.getLineContent(position.lineNumber), position.column);
   }
 
   /**
@@ -7812,25 +7433,20 @@ export class StandaloneEditor {
     return true;
   }
 
-  #suggestInsert(item, alternative, flags) {
+  #suggestInsert(item, alternative, flags, listed) {
     this.#inlineSuggestAccepted(item);
     const s = this.#suggest;
     const model = this.#model;
     const position = this.getPosition();
     const insertMode = this.#suggestOptions().insertMode;
-    const replace = alternative ? insertMode !== 'replace' : insertMode === 'replace';
-    const columnDelta = position.column - item.position.column;
-    const overwriteBefore = position.column - item.editStart.column + columnDelta;
-    const suffixDelta = this.#suggestLineSuffixDelta();
-    const overwriteAfter = (replace ? item.editReplaceEnd.column : item.editInsertEnd.column)
-      - position.column + suffixDelta;
-    const alternativesItems = s.filtered.length ? [...s.filtered] : [item];
+    const [overwriteBefore, overwriteAfter] = suggestAcceptOverwrites(item.editStart.column,
+      item.editInsertEnd.column, item.editReplaceEnd.column, item.position.column,
+      position.column, !!alternative, insertMode === 'replace', this.#suggestLineSuffixDelta());
+    const shown = listed ?? Array.from(s.session.filteredIds(), (id) => s.items[id]);
+    const alternativesItems = shown.length ? shown : [item];
     const alternativesVersion = model.getAlternativeVersionId();
     this.#suggestWillInsert.fire({ item: item.completion });
-    suggestMemory.memorize(item, {
-      language: model.getLanguageId(),
-      wordUntilPosition: s.lineContext?.leadingWord?.word ?? '',
-    });
+    s.session.memorize(model.getLanguageId(), item.textLabel);
     if (!(flags & 2)) this.pushUndoStop();
     const additionalEdits = item.additionalTextEdits;
     if (additionalEdits?.length) {
@@ -7899,7 +7515,7 @@ export class StandaloneEditor {
     const s = this.#suggest;
     const ok = await this.#suggestTrigger({ auto: false, shy: true });
     const item = this.#suggestFocusedItem();
-    if (!ok || !item || !this.#suggestMakesTextEdit(item)) {
+    if (!ok || !item || !this.#suggestMakesTextEdit()) {
       this.#suggestCancel(false);
       this.#suggestClear();
       this.trigger('keyboard', 'tab', null);
@@ -7927,9 +7543,7 @@ export class StandaloneEditor {
     }
     alternatives.index = index;
     const item = alternatives.items[index];
-    s.filtered = alternatives.items;
-    s.focusedIndex = index;
-    this.#suggestInsert(item, false, 1 | 2 | 4);
+    this.#suggestInsert(item, false, 1 | 2 | 4, alternatives.items);
     return true;
   }
 
@@ -8180,246 +7794,35 @@ export class StandaloneEditor {
     return this.#suggestScalar('suggestFontSize', 0) || this.#options.fontSize || 14;
   }
 
-  #suggestListHeight() {
-    const s = this.#suggest;
-    const itemHeight = this.#suggestItemHeight();
-    const statusHeight = this.#suggestOptions().showStatusBar ? itemHeight : 0;
-    const height = s.size?.height ?? (statusHeight + 12 * itemHeight);
-    const full = statusHeight + s.filtered.length * itemHeight + 2;
-    return Math.max(itemHeight, Math.min(height, full) - statusHeight);
-  }
-
+  /** Draws the session's widget: the shell measures, Rust places and builds it. */
   #syncSuggestWidget() {
     const s = this.#suggest;
-    if (!s || !this.#rustView) return;
-    const state = s.widgetState;
-    if (state === 'hidden' || !this.#model) {
-      this.#rustView.updateSuggestWidget(JSON.stringify({ state: 'hidden' }));
-      return;
+    if (!s || !this.#rustView || this.#disposed) return;
+    let geometry = { hidden: true };
+    if (s.session.widgetState !== 'hidden' && this.#model) {
+      const rootRect = this.#root.getBoundingClientRect();
+      const position = this.getPosition();
+      const caret = this.#caretBox(position.lineNumber, position.column);
+      geometry = {
+        rootLeft: rootRect.left,
+        rootTop: rootRect.top,
+        rootWidth: rootRect.width,
+        rootHeight: rootRect.height,
+        caretLeft: caret ? caret.left - rootRect.left : 0,
+        caretTop: caret ? caret.top - rootRect.top : 0,
+        lineHeight: this.#lineHeight(),
+        bodyWidth: window.innerWidth,
+        bodyHeight: window.innerHeight,
+        fontSize: this.#suggestFontSize(),
+        fontFamily: this.#options.fontFamily,
+        fontWeight: String(this.#options.fontWeight ?? 'normal'),
+        letterSpacing: this.#options.letterSpacing ?? 0,
+        mac: IS_MAC,
+      };
     }
-    const options = this.#suggestOptions();
-    const itemHeight = this.#suggestItemHeight();
-    const fontSize = this.#suggestFontSize();
-    const messageState = state === 'loading' || state === 'empty';
-    const statusHeight = options.showStatusBar && !messageState ? itemHeight : 0;
-    const border = 2;
-    let width = s.size?.width ?? 430;
-    let height = s.size?.height ?? (statusHeight + 12 * itemHeight);
-    if (messageState) {
-      height = itemHeight + border;
-      width = Math.min(width, 215);
-    } else {
-      const fullHeight = statusHeight + s.filtered.length * itemHeight + border;
-      height = Math.max(itemHeight + statusHeight + border, Math.min(height, fullHeight));
-    }
-    const rootRect = this.#root.getBoundingClientRect();
-    const position = this.getPosition();
-    const caret = this.#caretBox(position.lineNumber, position.column);
-    const anchorLeft = caret ? caret.left - rootRect.left : 0;
-    const anchorTop = caret ? caret.top - rootRect.top : 0;
-    const lineHeight = this.#lineHeight();
-    const spaceBelow = rootRect.height - (anchorTop + lineHeight);
-    const above = spaceBelow < height && anchorTop > spaceBelow;
-    let top = above ? anchorTop - height : anchorTop + lineHeight;
-    top = Math.max(0, Math.min(top, Math.max(0, rootRect.height - height)));
-    let left = Math.max(0, Math.round(anchorLeft));
-    if (left + width > rootRect.width) left = Math.max(0, rootRect.width - width);
-    const item = this.#suggestFocusedItem();
-    const details = this.#suggestDetailsSync(item, left, top, width, height, rootRect);
-    const sync = {
-      state,
-      visibleClass: s.visibleClass,
-      message: state === 'loading' ? 'Loading...' : 'No suggestions.',
-      items: s.filtered.map((entry) => this.#suggestItemSync(entry)),
-      focusedIndex: s.focusedIndex,
-      showIcons: options.showIcons,
-      showStatusBar: options.showStatusBar,
-      showInlineDetails: options.showInlineDetails,
-      fitWidthToDetails: options.fitWidthToDetails,
-      detailsVisible: s.detailsVisible,
-      left,
-      top,
-      width,
-      height,
-      itemHeight,
-      fontSize,
-      fontFamily: this.#options.fontFamily,
-      fontWeight: String(this.#options.fontWeight ?? 'normal'),
-      letterSpacing: this.#options.letterSpacing ?? 0,
-      scrollTop: s.scrollTop,
-      maxWidth: window.innerWidth,
-      statusLeft: this.#suggestStatusLeft(item),
-      statusRight: this.#suggestStatusRight(item),
-      details,
-      sashes: [above, true, !above, false],
-      detailsSashes: details?.sashes ?? [false, true, false, true],
-    };
-    s.geometry = { left, top, width, height, above };
-    this.#rustView.updateSuggestWidget(JSON.stringify(sync));
-  }
-
-  #suggestItemSync(item) {
-    const label = item.label;
-    const stringLabel = typeof label === 'string';
-    const signature = stringLabel ? '' : (label.detail ?? '');
-    const detailsLabel = stringLabel
-      ? (item.detail ?? '').replace(/\r\n|\r|\n/g, '')
-      : (label.description ?? '');
-    const kindLabel = SUGGEST_KIND_LABELS[item.kind] ?? '';
-    let ariaLabel;
-    if (!stringLabel && (label.detail || label.description)) {
-      const parts = [item.textLabel + (label.detail ? ` ${label.detail}` : '')];
-      if (label.description) parts.push(label.description);
-      parts.push(kindLabel);
-      ariaLabel = parts.join(', ');
-    } else {
-      ariaLabel = `${item.textLabel}, ${kindLabel}`;
-    }
-    if (item.resolved && this.#suggest.ariaDetailsVisible) {
-      const docs = (item.detail ?? '') + (typeof item.documentation === 'string'
-        ? item.documentation : (item.documentation?.value ?? ''));
-      ariaLabel = `${ariaLabel}, docs: ${docs}`;
-    }
-    return {
-      label: item.textLabel,
-      iconClass: SUGGEST_KIND_ICONS[item.kind] ?? 'codicon-symbol-property',
-      deprecated: item.isDeprecated,
-      stringLabel,
-      signature,
-      detailsLabel,
-      canExpand: this.#suggestCanExpand(item),
-      highlights: item.isDeprecated ? [] : item.matches,
-      ariaLabel,
-      color: suggestItemColor(item),
-    };
-  }
-
-  #suggestStatusLeft(item) {
-    const insertMode = this.#suggestOptions().insertMode;
-    if (!item) return [{ title: 'Select (DownArrow)', ariaLabel: 'Select (DownArrow)', action: 'select' }];
-    const differs = item.editInsertEnd.column !== item.editReplaceEnd.column;
-    const primary = insertMode === 'replace' ? 'Replace' : 'Insert';
-    const enterOff = this.#suggestScalar('acceptSuggestionOnEnter', 'on') === 'off';
-    const actions = [{
-      title: enterOff ? `${primary} (Tab)` : `${primary} (⏎)`,
-      ariaLabel: enterOff ? `${primary} (Tab)` : `${primary} (Enter)`,
-      action: 'accept',
-    }];
-    if (differs) {
-      const alternative = insertMode === 'replace' ? 'Insert' : 'Replace';
-      actions.push({
-        title: `${alternative} (Shift+⏎)`,
-        ariaLabel: `${alternative} (Shift+Enter)`,
-        action: 'acceptAlternative',
-      });
-    }
-    return actions;
-  }
-
-  #suggestStatusRight(item) {
-    const canResolve = item && (!!item.provider?.resolveCompletionItem
-      || !!item.documentation || item.detail !== item.label);
-    if (!canResolve) return [];
-    const mod = IS_MAC ? '⌘' : 'Ctrl+';
-    return [this.#suggest.detailsCtxVisible
-      ? { title: `Show Less (${mod}Space)`, ariaLabel: `Show Less (${IS_MAC ? 'Command' : 'Ctrl'}+Space)`, action: 'toggleDetails' }
-      : { title: `Show More (${mod}Space)`, ariaLabel: `Show More (${IS_MAC ? 'Command' : 'Ctrl'}+Space)`, action: 'toggleDetails' }];
-  }
-
-  #suggestDetailsSync(item, left, top, width, height, rootRect) {
-    const s = this.#suggest;
-    if (!item || !s.detailsVisible || !this.#suggestCanExpand(item)) return null;
-    let detail = item.detail ?? '';
-    let documentation = typeof item.documentation === 'string'
-      ? item.documentation : (item.documentation?.value ?? '');
-    if (s.explainMode) {
-      documentation = [
-        `score: ${item.score}`,
-        `word: ${item.word}`,
-        `sortText: ${item.sortText ?? ''}`,
-        `commitCharacters: ${(item.commitCharacters ?? []).join(' ')}`,
-      ].join('\n');
-      detail = 'Provider: completion';
-    }
-    // Content height: type and docs paragraphs at the suggest line height.
-    const lineHeight = this.#suggestItemHeight();
-    const estimateLines = (text, widthPx) => text.split('\n').reduce((sum, part) =>
-      sum + Math.max(1, Math.ceil(part.length / Math.max(10, (widthPx - 10) / 7))), 0);
-    const contentHeight = (widthPx) => {
-      let h = 0;
-      if (detail) h += estimateLines(detail, widthPx) * lineHeight + (documentation ? 16 : 8);
-      if (documentation) h += estimateLines(documentation, widthPx) * lineHeight + 8;
-      return h;
-    };
-    // `_placeAtAnchor` of the details overlay, in body coordinates.
-    const anchor = {
-      left: rootRect.left + left, top: rootRect.top + top,
-      width: width + 2, height: height + 2,
-    };
-    const body = { width: window.innerWidth, height: window.innerHeight };
-    const borderWidth = 1;
-    const borderHeight = 2;
-    const verticalPadding = 22;
-    const horizontalPadding = 14;
-    const size = {
-      width: s.detailsSize?.width ?? 330,
-      height: s.detailsSize?.height ?? contentHeight(330),
-    };
-    const east = {
-      top: anchor.top,
-      left: -borderWidth + anchor.left + anchor.width,
-      fit: body.width - (anchor.left + anchor.width + borderWidth + horizontalPadding) - size.width,
-      maxWidth: body.width - (anchor.left + anchor.width + borderWidth + horizontalPadding),
-      maxHeightTop: body.height - anchor.top - borderHeight - verticalPadding,
-      maxHeightBottom: anchor.top + anchor.height - borderHeight - verticalPadding,
-    };
-    const westWidth = anchor.left - borderWidth - horizontalPadding;
-    const west = {
-      top: anchor.top,
-      left: Math.max(horizontalPadding, anchor.left - size.width - borderWidth),
-      fit: westWidth - size.width,
-      maxWidth: westWidth,
-      maxHeightTop: east.maxHeightTop,
-      maxHeightBottom: east.maxHeightBottom,
-    };
-    const south = {
-      top: -borderWidth + anchor.top + anchor.height,
-      left: anchor.left,
-      fit: (body.height - anchor.top - anchor.height - verticalPadding) - size.height,
-      maxWidth: anchor.width - borderHeight,
-      maxHeightTop: body.height - anchor.top - anchor.height - verticalPadding,
-      maxHeightBottom: body.height - anchor.top - anchor.height - verticalPadding,
-    };
-    const placements = [east, west, south];
-    const placement = placements.find((pl) => pl.fit >= 0)
-      ?? [...placements].sort((a, b) => b.fit - a.fit)[0];
-    const detailsWidth = Math.min(placement.maxWidth, size.width === 330 && placement === south
-      ? placement.maxWidth : size.width);
-    let detailsHeight = s.detailsSize?.height ?? contentHeight(detailsWidth);
-    const maxHeight = Math.max(placement.maxHeightTop, placement.maxHeightBottom);
-    detailsHeight = Math.min(detailsHeight, maxHeight);
-    const alignAtTop = detailsHeight <= placement.maxHeightTop;
-    let detailsTop = placement.top;
-    if (!alignAtTop && detailsHeight > anchor.height && placement !== south) {
-      detailsTop = anchor.top + anchor.height - borderHeight - detailsHeight;
-    }
-    const sashes = placement === east
-      ? [!alignAtTop, true, alignAtTop, false]
-      : [!alignAtTop, false, alignAtTop, true];
-    return {
-      detail,
-      documentation,
-      documentationIsMarkdown: typeof item.documentation === 'object' && !!item.documentation,
-      documentationHtml: !s.explainMode && typeof item.documentation === 'object' && item.documentation
-        ? (renderMarkdownHtml(item.documentation, markdownCodeBlock, this.#options.markdownImages?.allowedOrigins ?? [])?.html ?? '')
-        : '',
-      loading: !!s.detailsLoading,
-      left: placement.left - rootRect.left,
-      top: detailsTop - rootRect.top,
-      width: detailsWidth,
-      height: detailsHeight,
-      sashes,
-    };
+    this.#suggestSession().render(this.#rustView, geometry, (id) => renderMarkdownHtml(
+      s.items[id].documentation, markdownCodeBlock,
+      this.#options.markdownImages?.allowedOrigins ?? [])?.html ?? '');
   }
 
   #onSuggestEvent(event) {
@@ -8427,7 +7830,7 @@ export class StandaloneEditor {
     switch (event.type) {
       case 'suggestSelect':
         if (event.button === 0) {
-          s.focusedIndex = event.index;
+          s.session.setFocusedIndex(event.index);
           this.#suggestAccept(false, 8);
         }
         return true;
@@ -8444,32 +7847,18 @@ export class StandaloneEditor {
         else if (event.action === 'toggleDetails') this.#suggestToggleDetails();
         else if (event.action === 'select') this.#suggestFocus();
         return true;
-      case 'suggestScroll': {
-        const delta = event.deltaMode === 1 ? event.deltaY * this.#suggestItemHeight() : event.deltaY;
-        const max = Math.max(0, s.filtered.length * this.#suggestItemHeight() - this.#suggestListHeight());
-        s.scrollTop = Math.max(0, Math.min(max, s.scrollTop + delta));
+      case 'suggestScroll':
+        this.#suggestSession().wheel(event.deltaY, event.deltaMode === 1);
         this.#syncSuggestWidget();
         return true;
-      }
-      case 'suggestResize': {
-        const size = {
-          width: Math.max(220, event.width),
-          height: Math.max(this.#suggestItemHeight() * 2, event.height),
-        };
-        if (event.which === 'details') s.detailsSize = size;
-        else {
-          s.size = size;
-          if (event.done) suggestStorage['suggestWidget.size'] = { ...size };
-        }
+      case 'suggestResize':
+        this.#suggestSession().resize(event.which === 'details', event.width, event.height,
+          !!event.done);
         this.#syncSuggestWidget();
         return true;
-      }
       case 'suggestDetailsKey': {
         const mod = IS_MAC ? event.meta : event.ctrl;
-        if (mod && event.alt && event.key === ' ') {
-          this.#suggestToggleFocus();
-          return true;
-        }
+        if (mod && event.alt && event.key === ' ') this.#suggestToggleFocus();
         return true;
       }
       default:
@@ -8480,115 +7869,49 @@ export class StandaloneEditor {
   /** Suggest keybindings, with Monaco's preconditions. True when handled. */
   #suggestKey(e, inDetails = false) {
     const s = this.#suggest;
-    const mod = IS_MAC ? e.meta : e.ctrl;
-    const winCtrl = IS_MAC && e.ctrl && !e.meta;
-    const visible = ['open', 'frozen', 'details'].includes(s.widgetState);
-    const focused = s.focusedIndex >= 0;
-    const key = e.key;
-    // Trigger / focus / toggle details: CtrlCmd+Space, CtrlCmd+I
-    // (mac: WinCtrl+Space, Alt+Escape, CtrlCmd+I).
-    const triggerChord = !e.alt && ((mod && (key === ' ' || key.toLowerCase() === 'i'))
-      || (winCtrl && key === ' '))
-      || (IS_MAC && e.alt && key === 'Escape');
-    if (triggerChord && !e.shift) {
-      if (!visible) {
-        if (this.#suggestHasProvider() && !this.#options.readOnly) {
-          this.#suggestTrigger({ auto: false });
-          return true;
-        }
-        return false;
-      }
-      if (!focused) {
-        this.#suggestFocus();
-        return true;
-      }
-      this.#suggestToggleDetails();
-      return true;
+    if (this.#disposed) return false;
+    const position = this.getPosition();
+    let tabCompletes = false;
+    if (e.key === 'Tab' && this.#model && !this.#snippet
+      && this.#suggestScalar('tabCompletion', 'off') === 'on') {
+      const word = this.#model.getWordAtPosition(position);
+      tabCompletes = !!word && position.column === word.endColumn;
     }
-    if (mod && e.alt && key === ' ') {
-      if (visible) {
-        this.#suggestToggleFocus();
-        return true;
-      }
-      return false;
-    }
-    if (mod && key === '/' && visible) {
-      s.explainMode = !s.explainMode;
-      if (s.explainMode && !s.detailsVisible) this.#suggestToggleDetails();
-      else this.#syncSuggestWidget();
-      return true;
-    }
-    if (!visible) {
-      // Tab completion and alternatives, with the widget hidden.
-      if (key === 'Tab' && !e.ctrl && !e.meta && !e.alt) {
-        if (e.shift && s.alternatives) {
-          this.#suggestAlternative(-1);
-          return true;
-        }
-        if (!e.shift && s.alternatives) {
-          this.#suggestAlternative(1);
-          return true;
-        }
-        if (!e.shift && this.#suggestScalar('tabCompletion', 'off') === 'on' && !this.#snippet) {
-          const position = this.getPosition();
-          const word = this.#model?.getWordAtPosition(position);
-          if (word && position.column === word.endColumn) {
-            this.#suggestInsertBest();
-            return true;
-          }
-        }
-      }
-      return false;
-    }
-    switch (key) {
-      case 'Escape':
+    const action = this.#suggestSession().key({
+      key: e.key, ctrl: e.ctrl, meta: e.meta, alt: e.alt, shift: e.shift, mac: IS_MAC,
+      readOnly: !this.#model || !!this.#options.readOnly,
+      hasAlternatives: !!s.alternatives,
+      tabCompletes,
+      line: e.key === 'Enter' && this.#model ? this.#model.getLineContent(position.lineNumber) : '',
+      column: position?.column ?? 1,
+    });
+    switch (action) {
+      case '': return false;
+      case 'trigger': this.#suggestTrigger({ auto: false }); break;
+      case 'focus': this.#suggestFocus(); break;
+      case 'toggleDetails': this.#suggestToggleDetails(); break;
+      case 'toggleFocus': this.#suggestToggleFocus(); break;
+      case 'toggleExplain':
+        s.session.toggleExplain();
+        if (s.session.explain && !s.session.detailsVisible) this.#suggestToggleDetails();
+        else this.#syncSuggestWidget();
+        break;
+      case 'previousAlternative': this.#suggestAlternative(-1); break;
+      case 'nextAlternative': this.#suggestAlternative(1); break;
+      case 'insertBest': this.#suggestInsertBest(); break;
+      case 'escape':
         this.#suggestCancel(false);
         this.#suggestClear();
         if (inDetails) this.focus();
         if (this.#inline?.active) this.#inlineTriggerAutomatic();
-        return true;
-      case 'ArrowDown':
-        if (s.filtered.length > 1 || !focused) this.#suggestSelect(1);
-        return true;
-      case 'ArrowUp':
-        if (s.filtered.length > 1 || !focused) this.#suggestSelect(-1);
-        return true;
-      case 'PageDown':
-        this.#suggestSelectPage(1);
-        return true;
-      case 'PageUp':
-        this.#suggestSelectPage(-1);
-        return true;
-      case 'Enter':
-        if (e.shift) {
-          if (focused) this.#suggestAccept(true, 1);
-          return true;
-        }
-        if (focused && this.#suggestEnterAccepts()) {
-          this.#suggestAccept(false, 1);
-          return true;
-        }
-        return false;
-      case 'Tab':
-        if (e.shift) {
-          if (focused) this.#suggestAccept(true, 1);
-          return true;
-        }
-        if (focused) {
-          this.#suggestAccept(false, 1);
-          return true;
-        }
-        return false;
-      default:
-        return false;
-    }
-  }
-
-  #suggestEnterAccepts() {
-    const mode = this.#suggestScalar('acceptSuggestionOnEnter', 'on');
-    if (mode === 'off') return false;
-    if (mode === 'smart' && this.#suggest.auto) {
-      return this.#suggestMakesTextEdit(this.#suggestFocusedItem());
+        break;
+      case 'selectPrevious': this.#suggestSelect(-1); break;
+      case 'selectNext': this.#suggestSelect(1); break;
+      case 'previousPage': this.#suggestSelectPage(-1); break;
+      case 'nextPage': this.#suggestSelectPage(1); break;
+      case 'accept': this.#suggestAccept(false, 1); break;
+      case 'acceptAlternative': this.#suggestAccept(true, 1); break;
+      default: break; // consumed
     }
     return true;
   }
@@ -8618,7 +7941,7 @@ export class StandaloneEditor {
       case 'selectPrevPageSuggestion': this.#suggestSelectPage(-1); return true;
       case 'selectFirstSuggestion': this.#suggestFocusIndex(0, true); return true;
       case 'selectLastSuggestion':
-        this.#suggestFocusIndex(s.filtered.length - 1, true);
+        this.#suggestFocusIndex(s.session.filteredCount - 1, true);
         return true;
       case 'focusSuggestion': this.#suggestFocus(); return true;
       case 'focusAndAcceptSuggestion':
@@ -8626,7 +7949,7 @@ export class StandaloneEditor {
         return this.#suggestAccept(false, 1);
       case 'toggleSuggestionDetails': this.#suggestToggleDetails(); return true;
       case 'toggleExplainMode':
-        s.explainMode = !s.explainMode;
+        s.session.toggleExplain();
         this.#syncSuggestWidget();
         return true;
       case 'toggleSuggestionFocus': this.#suggestToggleFocus(); return true;

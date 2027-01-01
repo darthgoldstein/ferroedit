@@ -259,7 +259,9 @@ const cases = [
     options: { suggest: { preview: true } },
     provider: { items: BASIC }, selections: [[1, 3, 1, 3]],
     steps: [trigger, { key: 'ArrowDown' }, { key: 'Escape' }] },
-
+  { name: 'suggest after switching models', value: 'al',
+    provider: { items: BASIC }, selections: [[1, 3, 1, 3]],
+    steps: [trigger, { eval: 'window.swapModel(s, { lineNumber: 1, column: 3 })' }, trigger, { key: 'Enter' }] },
 ];
 
 function diff(a, b, pathName, out) {

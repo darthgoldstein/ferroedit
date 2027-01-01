@@ -168,7 +168,7 @@ seed and count (see the head of each file).
 | `search-run.cjs` | find in a model | 1402 of 1402 operations |
 | `find-run.cjs` | find and replace widget: DOM snapshot, decorations, selections, event trace after scripted steps | 36 of 36 cases |
 | `folding-run.cjs` | folding: visible lines and line numbers, gutter controls, decorations, visible ranges, selections, event trace after scripted steps | 25 of 25 cases |
-| `suggest-run.cjs` | suggest: widget DOM snapshot, details pane, status bar, selections/model after accept, provider and event trace after scripted steps | 47 of 47 cases |
+| `suggest-run.cjs` | suggest: widget DOM snapshot, details pane, status bar, selections/model after accept, provider and event trace after scripted steps | 48 of 48 cases |
 | `hover-run.cjs` | hover: widget DOM snapshot, rows and status bar, geometry, highlight decoration, focus, actions, provider/event trace after scripted steps | 35 of 35 cases |
 | `codeaction-run.cjs` | code actions: lightbulb, menu and message DOM snapshot, gutter/highlight decorations, focus, actions, lightbulb option, provider/event trace after scripted steps | 34 of 34 cases |
 | `rename-run.cjs` | rename: input widget, candidate list and message DOM snapshot, word/linked highlight decorations, focus, actions, options, provider/event trace after scripted steps | 43 of 43 cases |
@@ -679,7 +679,7 @@ divergences.
    word-based suggestions in all modes, commit characters, accept on Enter/Tab/alternative,
    insert/replace ranges, `additionalTextEdits`, tab completion with alternatives, selection
    memory, the details toggle/focus and explain mode, and a snippet session with mirrored
-   placeholders, choices and variables). `suggest-run.cjs` compares 47 scripted cases against
+   placeholders, choices and variables). `suggest-run.cjs` compares 48 scripted cases against
    Monaco step by step: widget classes, geometry, rows with highlights, icons, signatures,
    details labels, focus and ARIA labels, the status bar, the details pane, the model value,
    selections, actions and the provider/event trace, covering manual and trigger-character
@@ -1618,7 +1618,7 @@ divergences.
     page. Modules are split in two, not per feature: every type-based service shares the checker,
     and `lib.js` loads whole, as in Monaco.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
-    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). Not started.
+    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest is moved.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
       imported WebAssembly functions), but JavaScript holds the features' state, orders their
@@ -1633,6 +1633,14 @@ divergences.
     - Gates, per feature: its conformance suites against Monaco 0.58.0 still pass, no divergence is added,
       and the benchmarks (`tests/bench`) are run before and after.
     - Its order against milestone 11 is the owner's decision.
+    - Suggest (2027-01-01): its state and rules are in `ferroedit-core` (`suggest_session.rs`, unit
+      tests), and Rust draws the widget (`ferroedit-wasm` `suggest_session.rs`). JavaScript keeps the
+      provider calls, the completion objects, cancellation tokens, timers, applying edits and events.
+      `web/ferroedit.js` went from 24,595 to 23,918 lines. The editor suites and `cargo test` (220)
+      pass, with one case added (suggesting after the editor gets another model). The view benchmark
+      shows no slowdown: typing is a median 54.4ms of main-thread work per keystroke (56.9 before),
+      and the first render 319ms (327 before). Monaco's are 7.5ms and 120ms, a gap the move does
+      not change.
 13. **Recorded gaps.** Make the divergence register true (section 5). Not started.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
       notes) and check each item against the current build and Monaco 0.58.0.

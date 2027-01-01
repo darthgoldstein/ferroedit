@@ -2889,86 +2889,9 @@ pub fn monarch_tokenize(language_id: &str, text: &str) -> Result<JsValue, JsValu
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Suggest (`editor/contrib/suggest`): scoring, filtering, sorting and
-// snippet expansion are the core's (`suggest.rs`); the shell owns the
-// providers, the session state and the widget sync.
+// Snippets (`snippetParser.js`): expansion is the core's (`suggest.rs`). The suggest session and its
+// widget are `suggest_session.rs`, declared in `view.rs`.
 // ---------------------------------------------------------------------------------------------------------------
-
-fn completion_items_from_js(value: &JsValue) -> Vec<ferroedit_core::suggest::CompletionItemInfo> {
-    let array = Array::from(value);
-    let mut items = Vec::new();
-    for entry in array.iter() {
-        let get = |key: &str| Reflect::get(&entry, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED);
-        let text = |key: &str| -> Option<Vec<u16>> {
-            let v = get(key);
-            if v.is_undefined() || v.is_null() {
-                None
-            } else {
-                Some(js_units(&JsString::from(v)))
-            }
-        };
-        items.push(ferroedit_core::suggest::CompletionItemInfo {
-            label: text("label").unwrap_or_default(),
-            filter_text: text("filterText"),
-            sort_text: text("sortText"),
-            kind: get("kind").as_f64().unwrap_or(0.0) as i32,
-            edit_start_column: get("editStartColumn").as_f64().unwrap_or(1.0) as usize,
-            position_column: get("positionColumn").as_f64().unwrap_or(1.0) as usize,
-            invalid: get("invalid").as_bool().unwrap_or(false),
-            distance: get("distance").as_f64().unwrap_or(0.0) as i64,
-        });
-    }
-    items
-}
-
-/// The initial order of completion items (`getSuggestionComparator`).
-#[wasm_bindgen(js_name = suggestInitialSort)]
-pub fn suggest_initial_sort(items: JsValue, snippet_sort_order: i32) -> Vec<usize> {
-    let items = completion_items_from_js(&items);
-    ferroedit_core::suggest::initial_sort(&items, snippet_sort_order)
-}
-
-/// Filters and sorts completion items against the line context
-/// (`CompletionModel`). Returns `[{index, score, word, matches}]`.
-#[wasm_bindgen(js_name = suggestFilter)]
-#[allow(clippy::too_many_arguments)]
-pub fn suggest_filter(
-    items: JsValue,
-    leading_line_content: JsString,
-    character_count_delta: i32,
-    column: usize,
-    filter_graceful: bool,
-    match_on_word_start_only: bool,
-    snippet_suggestions: &str,
-) -> JsValue {
-    let items = completion_items_from_js(&items);
-    let filtered = ferroedit_core::suggest::filter_items(
-        &items,
-        &js_units(&leading_line_content),
-        character_count_delta as i64,
-        column,
-        filter_graceful,
-        match_on_word_start_only,
-        snippet_suggestions,
-    );
-    let out = Array::new();
-    for item in filtered {
-        let object = Object::new();
-        let _ = Reflect::set(&object, &"index".into(), &JsValue::from_f64(item.index as f64));
-        let _ = Reflect::set(&object, &"score".into(), &JsValue::from_f64(item.score.score as f64));
-        let _ = Reflect::set(&object, &"word".into(), &to_js_string(&item.word).into());
-        let matches = Array::new();
-        for (start, end) in item.score.matches() {
-            let pair = Array::new();
-            pair.push(&JsValue::from_f64(start as f64));
-            pair.push(&JsValue::from_f64(end as f64));
-            matches.push(&pair);
-        }
-        let _ = Reflect::set(&object, &"matches".into(), &matches.into());
-        out.push(&object);
-    }
-    out.into()
-}
 
 /// Expands a snippet template (`snippetParser.js`) with the given
 /// variables. Returns `{text, placeholders: [{index, ranges, choice}]}`.

@@ -80,6 +80,15 @@
     disposables[`${side}Other`] = null;
   };
   window.editor = (side) => editors[side];
+  // The editor gets another model with the same text, as when an application switches files.
+  window.swapModel = async (side, position) => {
+    const [, monaco] = await window.ready;
+    const api = side === 'monaco' ? monaco : ferroedit;
+    const editor = editors[side];
+    editor.setModel(api.editor.createModel(editor.getValue(), editor.getModel().getLanguageId()));
+    editor.setPosition(position);
+    editor.focus();
+  };
   window.clearTrace = () => { trace = []; };
   window.rowPoint = (side, index) => {
     const rows = document.getElementById(side).querySelectorAll('.suggest-widget .monaco-list-row');

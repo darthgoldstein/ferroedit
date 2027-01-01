@@ -8,6 +8,7 @@
 
 mod code_action_session;
 mod goto_session;
+mod hints_session;
 mod hover_session;
 mod inline_session;
 mod languages;
@@ -4657,12 +4658,6 @@ pub fn inlay_hints_validate_options(value: JsValue) -> JsValue {
     json_to_js(&hn::InlayHintsOptions::validate(input.as_ref()).to_json())
 }
 
-/// `mergeTriggerContexts`: whether the current context wins.
-#[wasm_bindgen(js_name = parameterHintsMergeTrigger)]
-pub fn parameter_hints_merge_trigger(previous: i32, current: i32) -> bool {
-    hn::merge_trigger_context(i64::from(previous), i64::from(current))
-}
-
 /// The next/previous active signature, or -1 to cancel.
 #[wasm_bindgen(js_name = parameterHintsNextSignature)]
 pub fn parameter_hints_next_signature(
@@ -4755,19 +4750,6 @@ pub fn inlay_layout_info(
         &editor_font_family.as_string().unwrap_or_default(),
     );
     json_to_js(&serde_json::json!([font_size, font_family, padding, is_uniform]))
-}
-
-/// The fixed lengths kept while typing, matched to the eligible items.
-#[wasm_bindgen(js_name = inlayFixedLengths)]
-pub fn inlay_fixed_lengths(old_lengths: JsValue, eligible: i32) -> JsValue {
-    let old: Vec<i64> = hn_list(&old_lengths)
-        .iter()
-        .map(|value| value.as_i64().unwrap_or(0))
-        .collect();
-    json_to_js(&serde_json::json!(hn::inlay_fixed_lengths(
-        &old,
-        eligible.max(0) as usize
-    )))
 }
 
 /// The inlay decoration plan (`_updateHintsDecorators`).

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, ParameterHintsSession, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -32,9 +32,9 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   gotoLinkEnabled, gotoOutlineModel, gotoSymbolKindInfo, gotoSymbolPicks,
   gotoOutlineLabel,
   parameterHintsValidateOptions, inlayHintsValidateOptions,
-  parameterHintsMergeTrigger, parameterHintsNextSignature,
+  parameterHintsNextSignature,
   parameterHintsRender, inlayAnchor, inlayHintsRanges, inlayLayoutInfo,
-  inlayFixedLengths, inlayDecorationsPlan, inlayHoverParts,
+  inlayDecorationsPlan, inlayHoverParts,
   codeLensSort, codeLensGroups, codeLensLayout, codeLensChildren,
   linksUnion, linkHoverMessage, linkGestureOptions, linkOpenKind, linkRelativePath,
   colorFromRgba, colorFromHsva, computeDefaultColors, defaultColorPresentations,
@@ -16657,22 +16657,15 @@ export class StandaloneEditor {
 
   #registerHints() {
     this.#parameterHints = {
-      state: 'default', // default | pending | active
+      session: new ParameterHintsSession(),
+      get visible() { return this.session.visible; },
       hints: null,
       previouslyActive: null,
-      pendingTriggers: [],
-      triggerId: 0,
+      queued: [], // the trigger contexts the session's queue names
       timer: 0,
-      delayerTriggered: false,
-      triggerChars: new Set(),
-      retriggerChars: new Set(),
-      triggerOnType: true,
       lastResult: null,
       requestToken: null,
-      visible: false,
-      showClass: false,
       showTimer: 0,
-      announcedLabel: null,
       placement: null,
       widgetCreated: false,
     };
@@ -16802,7 +16795,7 @@ export class StandaloneEditor {
         this.#parameterHintsTrigger({ triggerKind: 1 }, 0);
         return true;
       case 'closeParameterHints':
-        if (this.#parameterHints.visible || this.#parameterHintsIsTriggered()) {
+        if (this.#parameterHints.visible || this.#parameterHints.session.isTriggered) {
           this.#parameterHintsCancel();
         }
         return true;
@@ -16835,33 +16828,26 @@ export class StandaloneEditor {
   #parameterHintsConfigChanged() {
     const state = this.#parameterHints;
     if (!state) return;
-    state.triggerOnType = this.#parameterHintsOptions().enabled;
-    if (!state.triggerOnType) this.#parameterHintsCancel();
+    const { enabled } = this.#parameterHintsOptions();
+    state.session.triggerOnType = enabled;
+    if (!enabled) this.#parameterHintsCancel();
   }
 
   #parameterHintsModelChanged() {
     const state = this.#parameterHints;
     this.#parameterHintsCancel();
-    state.triggerChars.clear();
-    state.retriggerChars.clear();
-    if (!this.#model) return;
-    for (const provider of signatureHelpProviders.ordered(this.#model)) {
-      for (const ch of provider.signatureHelpTriggerCharacters ?? []) {
-        if (ch.length) {
-          state.triggerChars.add(ch.charCodeAt(0));
-          state.retriggerChars.add(ch.charCodeAt(0));
-        }
-      }
-      for (const ch of provider.signatureHelpRetriggerCharacters ?? []) {
-        if (ch.length) state.retriggerChars.add(ch.charCodeAt(0));
+    const trigger = [];
+    const retrigger = [];
+    const add = (to, characters) => {
+      for (const ch of characters ?? []) if (ch.length) to.push(ch.charCodeAt(0));
+    };
+    if (this.#model) {
+      for (const provider of signatureHelpProviders.ordered(this.#model)) {
+        add(trigger, provider.signatureHelpTriggerCharacters);
+        add(retrigger, provider.signatureHelpRetriggerCharacters);
       }
     }
-  }
-
-  #parameterHintsIsTriggered() {
-    const state = this.#parameterHints;
-    return state.state === 'active' || state.state === 'pending'
-      || state.delayerTriggered;
+    state.session.setCharacters(trigger, retrigger);
   }
 
   #parameterHintsCancel(silent = false) {
@@ -16869,50 +16855,47 @@ export class StandaloneEditor {
     if (!state) return;
     state.requestToken?.cancel();
     state.requestToken = null;
-    state.state = 'default';
+    state.session.cancel();
     state.hints = null;
     state.previouslyActive = null;
     clearTimeout(state.timer);
     state.timer = 0;
-    state.delayerTriggered = false;
     if (!silent) this.#parameterHintsChanged(null);
   }
 
   #parameterHintsTrigger(context, delay = 120) {
     const state = this.#parameterHints;
     if (!this.#model || !signatureHelpProviders.has(this.#model)) return;
-    const triggerId = ++state.triggerId;
-    state.pendingTriggers.push(context);
+    const request = state.session.trigger(context.triggerKind);
+    state.queued.push(context);
     // The `Delayer`: each trigger resets the timeout, the latest
     // task runs.
     clearTimeout(state.timer);
-    state.delayerTriggered = true;
     state.timer = setTimeout(() => {
       state.timer = 0;
-      state.delayerTriggered = false;
-      void this.#parameterHintsDoTrigger(triggerId);
+      void this.#parameterHintsDoTrigger(request);
     }, delay);
   }
 
-  async #parameterHintsDoTrigger(triggerId) {
+  async #parameterHintsDoTrigger(request) {
     const state = this.#parameterHints;
-    const isRetrigger = state.state === 'active' || state.state === 'pending';
-    const activeSignatureHelp = state.state === 'active'
-      ? state.hints
-      : state.state === 'pending' ? state.previouslyActive : undefined;
-    this.#parameterHintsCancel(true);
-    if (state.pendingTriggers.length === 0) return false;
-    let context = state.pendingTriggers[0];
-    for (const current of state.pendingTriggers.slice(1)) {
-      if (parameterHintsMergeTrigger(context.triggerKind, current.triggerKind)) {
-        context = current;
-      }
-    }
-    state.pendingTriggers = [];
+    const { hints, previouslyActive, queued } = state;
+    const asked = state.session.request();
+    state.queued = [];
+    state.requestToken?.cancel();
+    state.requestToken = null;
+    state.hints = null;
+    state.previouslyActive = null;
+    clearTimeout(state.timer);
+    state.timer = 0;
+    if (!asked) return false;
+    const activeSignatureHelp = asked.earlier === 'active' ? hints
+      : asked.earlier === 'previous' ? previouslyActive : undefined;
+    const context = queued[asked.context];
     const triggerContext = {
       triggerKind: context.triggerKind,
       triggerCharacter: context.triggerCharacter,
-      isRetrigger,
+      isRetrigger: asked.retrigger,
       activeSignatureHelp,
     };
     if (!this.#model) return false;
@@ -16920,17 +16903,16 @@ export class StandaloneEditor {
     const position = this.getPosition();
     const tokenSource = new CancellationTokenSource();
     state.requestToken = tokenSource;
-    state.state = 'pending';
     state.previouslyActive = activeSignatureHelp ?? null;
     let result;
     try {
       result = await this.#provideSignatureHelp(
         model, position, triggerContext, tokenSource.token);
     } catch {
-      if (triggerId === state.triggerId) state.state = 'default';
+      state.session.failed(request);
       return false;
     }
-    if (triggerId !== state.triggerId) {
+    if (!state.session.isCurrent(request)) {
       result?.dispose();
       return false;
     }
@@ -16941,7 +16923,7 @@ export class StandaloneEditor {
       this.#parameterHintsCancel();
       return false;
     }
-    state.state = 'active';
+    state.session.activate();
     state.hints = result.value;
     state.lastResult?.dispose();
     state.lastResult = result;
@@ -16965,7 +16947,7 @@ export class StandaloneEditor {
   #parameterHintsNavigate(forward) {
     const state = this.#parameterHints;
     this.focus();
-    if (state.state !== 'active') return;
+    if (!state.session.active) return;
     const length = state.hints.signatures.length;
     const next = parameterHintsNextSignature(
       state.hints.activeSignature, length,
@@ -16981,21 +16963,17 @@ export class StandaloneEditor {
   /** `onChangedHints`: show and render, or hide. */
   #parameterHintsChanged(hints) {
     const state = this.#parameterHints;
-    if (hints) {
-      if (!state.visible) {
-        state.visible = true;
-        state.showClass = false;
-        clearTimeout(state.showTimer);
-        state.showTimer = setTimeout(() => {
-          state.showClass = true;
-          this.#parameterHintsSyncWidget();
-        }, 100);
-      }
+    const change = state.session.changed(!!hints);
+    if (change === 'show') {
+      clearTimeout(state.showTimer);
+      state.showTimer = setTimeout(() => {
+        state.session.fadeIn();
+        this.#parameterHintsSyncWidget();
+      }, 100);
+    }
+    if (change === 'show' || change === 'redraw') {
       this.#parameterHintsSyncWidget();
-    } else if (state.visible) {
-      state.visible = false;
-      state.showClass = false;
-      state.announcedLabel = null;
+    } else if (change === 'hide') {
       clearTimeout(state.showTimer);
       this.#rustView?.updateParameterHintsWidget(JSON.stringify({ visible: false }));
       state.placement = null;
@@ -17006,10 +16984,7 @@ export class StandaloneEditor {
     const state = this.#parameterHints;
     if (!state.visible || !state.hints || !this.#rustView) return;
     const plan = parameterHintsRender(state.hints);
-    if (plan.announce && state.announcedLabel !== plan.announce) {
-      ariaAlert(plan.announce);
-      state.announcedLabel = plan.announce;
-    }
+    if (plan.announce && state.session.announces(plan.announce)) ariaAlert(plan.announce);
     const position = this.getPosition();
     const root = this.#root.getBoundingClientRect();
     const caret = position
@@ -17023,7 +16998,7 @@ export class StandaloneEditor {
     state.widgetCreated = true;
     const placement = JSON.parse(this.#rustView.updateParameterHintsWidget(JSON.stringify({
       visible: true,
-      showClass: state.showClass,
+      showClass: state.session.showClass,
       multiple: plan.multiple,
       overloads: plan.overloads,
       before: plan.signature?.before ?? '',
@@ -17046,59 +17021,37 @@ export class StandaloneEditor {
   /** `onDidType`. */
   #parameterHintsTyped(text) {
     const state = this.#parameterHints;
-    if (!state?.triggerOnType || !text) return;
-    const lastCharIndex = text.length - 1;
-    const code = text.charCodeAt(lastCharIndex);
-    if (state.triggerChars.has(code)
-      || (this.#parameterHintsIsTriggered() && state.retriggerChars.has(code))) {
-      this.#parameterHintsTrigger({
-        triggerKind: 2,
-        triggerCharacter: text.charAt(lastCharIndex),
-      });
+    if (!state || !text) return;
+    const last = text.length - 1;
+    if (state.session.typed(text.charCodeAt(last))) {
+      this.#parameterHintsTrigger({ triggerKind: 2, triggerCharacter: text.charAt(last) });
     }
   }
 
   #parameterHintsCursorChanged(e) {
     if (e.source === 'mouse') {
       this.#parameterHintsCancel();
-    } else if (this.#parameterHintsIsTriggered()) {
+    } else if (this.#parameterHints.session.isTriggered) {
       this.#parameterHintsTrigger({ triggerKind: 3 });
       if (this.#parameterHints.visible) this.#parameterHintsSyncWidget();
     }
   }
 
   #parameterHintsContentChanged() {
-    if (this.#parameterHintsIsTriggered()) {
+    if (this.#parameterHints.session.isTriggered) {
       this.#parameterHintsTrigger({ triggerKind: 3 });
     }
   }
 
-  /** The parameter hints keybindings: CtrlCmd+Shift+Space invokes;
-   * while visible, Escape closes and Up/Down (Alt+Up/Down) cycle
-   * the signatures when there are several. */
+  /** The parameter hints keybindings. */
   #parameterHintsKey(e) {
     const state = this.#parameterHints;
-    const ctrlCmd = IS_MAC ? e.meta && !e.ctrl : e.ctrl && !e.meta;
-    if (ctrlCmd && e.shift && !e.alt && e.code === 'Space') {
-      if (this.#model && signatureHelpProviders.has(this.#model)) {
-        this.trigger('keyboard', 'editor.action.triggerParameterHints');
-        return true;
-      }
-      return false;
-    }
-    if (!state.visible) return false;
-    if (e.key === 'Escape' && !e.ctrl && !e.meta && !e.alt) {
-      this.trigger('keyboard', 'closeParameterHints');
-      return true;
-    }
-    const multiple = state.hints?.signatures.length > 1;
-    if (multiple && !e.ctrl && !e.meta && !e.shift
-      && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-      this.trigger('keyboard',
-        e.key === 'ArrowUp' ? 'showPrevParameterHint' : 'showNextParameterHint');
-      return true;
-    }
-    return false;
+    const command = state.session.key(e.code ?? '', e.key ?? '', !!e.ctrl, !!e.meta, !!e.alt,
+      !!e.shift, IS_MAC, !!this.#model && signatureHelpProviders.has(this.#model),
+      state.hints?.signatures.length ?? 0);
+    if (command === undefined) return false;
+    this.trigger('keyboard', command);
+    return true;
   }
 
   async #executeSignatureHelpProvider(payload) {
@@ -17137,13 +17090,12 @@ export class StandaloneEditor {
     if (options.enabled === 'on') {
       state.renderMode = 'normal';
     } else {
-      const defaultMode = options.enabled === 'onUnlessPressed' ? 'normal' : 'invisible';
-      const altMode = options.enabled === 'onUnlessPressed' ? 'invisible' : 'normal';
-      state.renderMode = defaultMode;
+      const modeFor = (e) => (inlayHintsVisible(options.enabled,
+        !!e.altKey, !!e.ctrlKey, !!e.shiftKey, !!e.metaKey) ? 'normal' : 'invisible');
+      state.renderMode = modeFor({});
       const onModifier = (e) => {
         if (!this.#model) return;
-        const mode = e.altKey && e.ctrlKey && !(e.shiftKey || e.metaKey)
-          ? altMode : defaultMode;
+        const mode = modeFor(e);
         if (mode !== state.renderMode) {
           state.renderMode = mode;
           const copies = this.#inlayHintsCopies(model);
@@ -17370,19 +17322,25 @@ export class StandaloneEditor {
       && ranges.some((range) => range.containsPosition(state.cursorInfo.position))) {
       const { position } = state.cursorInfo;
       state.cursorInfo = null;
-      const lengths = new Map();
+      const numbers = new Map();
+      const shown = [];
       for (const decoration of this.getLineDecorations(position.lineNumber) ?? []) {
         const data = state.metadata.get(decoration.id);
-        if (!data || decoration.range.startColumn > position.column) continue;
-        if (!data.whitespace) {
-          lengths.set(data.item, (lengths.get(data.item) ?? 0) + data.content.length);
-        }
+        if (!data) continue;
+        if (!numbers.has(data.item)) numbers.set(data.item, numbers.size);
+        shown.push({
+          item: numbers.get(data.item),
+          startColumn: decoration.range.startColumn,
+          whitespace: !!data.whitespace,
+          length: data.content.length,
+        });
       }
-      const eligible = items.filter((item) => (
-        item.anchor.range.startLineNumber === position.lineNumber
-        && item.anchor.range.endColumn <= position.column));
-      const matched = inlayFixedLengths([...lengths.values()], eligible.length);
-      eligible.forEach((item, index) => fixedLengths.set(item, matched[index]));
+      for (const [index, length] of inlayKeptLengths(position.lineNumber, position.column,
+        shown, items.map(({ anchor: { range } }) => ({
+          line: range.startLineNumber, endColumn: range.endColumn,
+        })))) {
+        fixedLengths.set(items[index], length);
+      }
     }
     const active = state.activePart
       ? {
@@ -17570,36 +17528,33 @@ export class StandaloneEditor {
   #inlayHintsMouseUp(e) {
     const down = this.#inlayHints.linkMouseDown;
     this.#inlayHints.linkMouseDown = null;
-    if (e.detail !== 2 && down?.hasTriggerModifier) {
-      const rendered = this.#inlayPartFromEvent(e) ?? down.rendered;
-      if (rendered.item.anchor.range.startLineNumber === down.line) {
-        const part = this.#inlayPartOf(rendered);
-        if (part.location) {
-          void this.#inlayGoToLocation(e, part.location, rendered.item.anchor.range);
-          return true;
-        }
-        if (part.command) {
-          void this.#inlayInvokeCommand(part.command, rendered.item);
-          return true;
-        }
-      }
-    }
-    if (e.detail !== 2) return false;
-    const rendered = this.#inlayPartFromEvent(e);
+    const over = this.#inlayPartFromEvent(e);
+    // A link gesture ends on the line it started on, wherever on it.
+    const linked = e.detail !== 2 && down?.hasTriggerModifier
+      && (over ?? down.rendered).item.anchor.range.startLineNumber === down.line;
+    const rendered = linked ? over ?? down.rendered : over;
     if (!rendered) return false;
-    void (async () => {
-      await this.#inlayResolve(rendered.item, undefined);
-      const edits = rendered.item.hint.textEdits;
-      if (Array.isArray(edits) && edits.length) {
-        this.executeEdits('inlayHint.default', edits.map((edit) => ({
-          range: Range.lift(edit.range),
-          text: edit.text,
-          forceMoveMarkers: false,
-        })));
-        this.#inlayHintsSchedule(0);
-      }
-    })();
-    return true;
+    const part = this.#inlayPartOf(rendered);
+    const gesture = inlayHintsGesture(e.detail ?? 0, !!linked, !!part.location, !!part.command);
+    if (gesture === 'location') {
+      void this.#inlayGoToLocation(e, part.location, rendered.item.anchor.range);
+    } else if (gesture === 'command') {
+      void this.#inlayInvokeCommand(part.command, rendered.item);
+    } else if (gesture === 'edits') {
+      void (async () => {
+        await this.#inlayResolve(rendered.item, undefined);
+        const edits = rendered.item.hint.textEdits;
+        if (Array.isArray(edits) && edits.length) {
+          this.executeEdits('inlayHint.default', edits.map((edit) => ({
+            range: Range.lift(edit.range),
+            text: edit.text,
+            forceMoveMarkers: false,
+          })));
+          this.#inlayHintsSchedule(0);
+        }
+      })();
+    }
+    return gesture !== undefined;
   }
 
   async #inlayGoToLocation(e, location, originRange) {
@@ -17640,24 +17595,9 @@ export class StandaloneEditor {
     await this.#inlayResolve(rendered.item, undefined);
     const part = this.#inlayPartOf(rendered);
     if (!part.location) return false;
-    const items = [];
-    const navigation = [
-      ['Go to Definition', 'editor.action.revealDefinition'],
-      ['Go to Declaration', 'editor.action.revealDeclaration'],
-      ['Go to Type Definition', 'editor.action.goToTypeDefinition'],
-      ['Go to Implementations', 'editor.action.goToImplementation'],
-      ['Go to References', 'editor.action.goToReferences'],
-      ['Peek Definition', 'editor.action.peekDefinition'],
-      ['Peek Declaration', 'editor.action.peekDeclaration'],
-      ['Peek Type Definition', 'editor.action.peekTypeDefinition'],
-      ['Peek Implementations', 'editor.action.peekImplementation'],
-      ['Peek References', 'editor.action.referenceSearch.trigger'],
-    ];
-    for (const [label, id] of navigation) {
-      items.push([label, () => {
-        void this.#inlayNavigate(id, part.location, rendered.item.anchor.range);
-      }]);
-    }
+    const items = inlayHintsMenu().map(([label, , kind, peek]) => [label, () => {
+      void this.#inlayNavigate(kind, peek, part.location);
+    }]);
     if (part.command) {
       items.push([part.command.title, () => {
         void this.#inlayInvokeCommand(part.command, rendered.item);
@@ -17667,27 +17607,13 @@ export class StandaloneEditor {
     return true;
   }
 
-  async #inlayNavigate(id, location, originRange) {
+  async #inlayNavigate(kind, peek, location) {
     const model = modelService.getModel(location.uri);
     if (!model) return;
     const range = Range.lift(location.range);
-    const kinds = {
-      'editor.action.revealDefinition': 'definition',
-      'editor.action.peekDefinition': 'definition',
-      'editor.action.revealDeclaration': 'declaration',
-      'editor.action.peekDeclaration': 'declaration',
-      'editor.action.goToTypeDefinition': 'typeDefinition',
-      'editor.action.peekTypeDefinition': 'typeDefinition',
-      'editor.action.goToImplementation': 'implementation',
-      'editor.action.peekImplementation': 'implementation',
-      'editor.action.goToReferences': 'references',
-      'editor.action.referenceSearch.trigger': 'references',
-    };
-    if (model === this.#model && kinds[id]) {
-      await this.#navigate(kinds[id], {
-        position: range.getStartPosition(),
-        peek: id.includes('peek') || id.includes('referenceSearch'),
-        muteMessage: true,
+    if (model === this.#model) {
+      await this.#navigate(kind, {
+        position: range.getStartPosition(), peek, muteMessage: true,
       });
       return;
     }

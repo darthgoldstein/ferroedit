@@ -2204,10 +2204,11 @@ impl FerroeditEditor {
     }
 
     /// The hidden ranges as flat `[start, end]` pairs.
-    #[wasm_bindgen(js_name = foldingHiddenRanges)]
-    pub fn folding_hidden_ranges(&self) -> Vec<u32> {
+    /// The folded and hidden lines, as `[start, end, ...]`.
+    #[wasm_bindgen(js_name = viewHiddenRanges)]
+    pub fn view_hidden_ranges(&self) -> Vec<u32> {
         self.ed()
-            .folding_hidden_ranges()
+            .view_hidden_ranges()
             .into_iter()
             .flat_map(|(s, e)| [s as u32, e as u32])
             .collect()
@@ -2250,6 +2251,48 @@ impl FerroeditEditor {
     }
 
     /// A click on a folding control or the end of a collapsed line.
+    /// Lines the host hides, as `[start, end, ...]`; true when changed.
+    #[wasm_bindgen(js_name = setHiddenAreas)]
+    pub fn set_hidden_areas(&mut self, flat: Vec<u32>) -> bool {
+        let areas = flat.chunks_exact(2).map(|p| (p[0] as usize, p[1] as usize)).collect();
+        self.ed().set_hidden_areas(areas)
+    }
+
+    #[wasm_bindgen(js_name = foldingForgetView)]
+    pub fn folding_forget_view(&mut self) {
+        self.ed().folding_forget_view();
+    }
+
+    #[wasm_bindgen(js_name = foldingMouseDown)]
+    pub fn folding_mouse_down(
+        &mut self,
+        target: &str,
+        button: i32,
+        offset_x: f64,
+        line: u32,
+        column: u32,
+    ) {
+        self.ed().folding_mouse_down(target, button, offset_x, line as usize, column as usize);
+    }
+
+    #[wasm_bindgen(getter, js_name = foldingMousePressed)]
+    pub fn folding_mouse_pressed(&self) -> bool {
+        self.ed().folding_mouse_pressed()
+    }
+
+    /// `[line, onControl]` to toggle, or nothing.
+    #[wasm_bindgen(js_name = foldingMouseUp)]
+    pub fn folding_mouse_up(
+        &mut self,
+        target: Option<String>,
+        line: u32,
+        column: u32,
+    ) -> Option<Vec<u32>> {
+        self.ed()
+            .folding_mouse_up(target.as_deref(), line as usize, column as usize)
+            .map(|(line, icon)| vec![line as u32, u32::from(icon)])
+    }
+
     #[wasm_bindgen(js_name = foldingMouse)]
     pub fn folding_mouse(&mut self, line: u32, icon: bool, alt: bool, recursive: bool) -> bool {
         self.ed()
@@ -5102,4 +5145,25 @@ pub fn debounce_update(
             .for_feature(feature, min, max, None)
             .update(&key, elapsed)
     })
+}
+
+/// Whether a folding command's arguments are of the declared types
+/// (`foldingArgumentsConstraint`).
+#[wasm_bindgen(js_name = foldingArgsValid)]
+pub fn folding_args_valid(args: JsValue) -> bool {
+    if args.is_undefined() {
+        return true;
+    }
+    if !args.is_object() {
+        return false;
+    }
+    let get = |name: &str| {
+        Reflect::get(&args, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED)
+    };
+    let number = |value: &JsValue| value.as_f64().is_some();
+    let (levels, direction, lines) = (get("levels"), get("direction"), get("selectionLines"));
+    (levels.is_undefined() || number(&levels))
+        && (direction.is_undefined() || direction.is_string())
+        && (lines.is_undefined()
+            || (Array::is_array(&lines) && Array::from(&lines).iter().all(|n| number(&n))))
 }

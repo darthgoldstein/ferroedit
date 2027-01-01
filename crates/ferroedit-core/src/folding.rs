@@ -305,6 +305,10 @@ pub(crate) struct FoldingState {
     has_folded_imports: bool,
     provider_id: Option<String>,
     restoring: bool,
+    /// Lines the host hides (`setHiddenAreas`).
+    hidden_areas: Vec<(usize, usize)>,
+    /// Where a folding click began: the line, and whether on a control.
+    pressed: Option<(usize, bool)>,
 }
 
 impl FoldingState {
@@ -774,6 +778,104 @@ impl Editor {
             last_end = end;
         }
         hidden
+    }
+
+    /// `setHiddenAreas`: lines the host hides on top of folding's.
+    /// True when they changed.
+    pub fn set_hidden_areas(&mut self, mut areas: Vec<(usize, usize)>) -> bool {
+        areas.retain(|&(start, end)| start >= 1 && end >= start);
+        areas.sort_unstable();
+        let changed = areas != self.contrib.folding.hidden_areas;
+        self.contrib.folding.hidden_areas = areas;
+        changed
+    }
+
+    /// The lines that are not drawn: folded and hidden ones, merged.
+    pub fn view_hidden_ranges(&self) -> Vec<(usize, usize)> {
+        let mut ranges = self.folding_hidden_ranges();
+        ranges.extend_from_slice(&self.contrib.folding.hidden_areas);
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 + 1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        merged
+    }
+
+    /// The view lets go of its model.
+    pub fn folding_forget_view(&mut self) {
+        self.contrib.folding.hidden_areas.clear();
+        self.contrib.folding.pressed = None;
+    }
+
+    /// The mouse down of a folding click (`onEditorMouseDown`): on the
+    /// control in the gutter, or at or past the end of a line that hides
+    /// lines.
+    pub fn folding_mouse_down(
+        &mut self,
+        target: &str,
+        button: i32,
+        offset_x: f64,
+        line: usize,
+        column: usize,
+    ) {
+        self.contrib.folding.pressed = None;
+        let options = self.contrib.options.folding;
+        if !options.enabled || (button != 0 && button != 1) {
+            return;
+        }
+        if target == "gutterLineDecorations" {
+            if offset_x >= 4.0 {
+                self.contrib.folding.pressed = Some((line, true));
+            }
+            return;
+        }
+        let hidden = self.view_hidden_ranges();
+        if hidden.is_empty() {
+            return;
+        }
+        let at_end = match target {
+            "contentEmpty" => {
+                options.unfold_on_click_after_end_of_line
+                    || hidden.iter().any(|&(start, _)| start == line + 1)
+            }
+            "contentText" => column >= self.model.line_max_column(line).unwrap_or(1),
+            _ => false,
+        };
+        if at_end {
+            self.contrib.folding.pressed = Some((line, false));
+        }
+    }
+
+    pub fn folding_mouse_pressed(&self) -> bool {
+        self.contrib.folding.pressed.is_some()
+    }
+
+    /// The mouse up of a folding click: the line to toggle, and whether
+    /// its control was clicked.
+    pub fn folding_mouse_up(
+        &mut self,
+        target: Option<&str>,
+        line: usize,
+        column: usize,
+    ) -> Option<(usize, bool)> {
+        let (pressed, icon) = self.contrib.folding.pressed.take()?;
+        if !self.contrib.options.folding.enabled || pressed != line {
+            return None;
+        }
+        if icon && target != Some("gutterLineDecorations") {
+            return None;
+        }
+        if !icon
+            && target == Some("contentText")
+            && column < self.model.line_max_column(line).unwrap_or(1)
+        {
+            return None;
+        }
+        Some((pressed, icon))
     }
 
     pub fn folding_is_hidden(&self, line: usize) -> bool {
@@ -1789,6 +1891,26 @@ mod tests {
             .into_iter()
             .map(|(s, e, c, _, _)| (s, e, c))
             .collect()
+    }
+
+    #[test]
+    fn a_click_toggles_and_hidden_areas_merge() {
+        let mut editor = editor("fn main() {\n    a();\n    b();\n}\nc();\nd();\n", "rust");
+        editor.folding_mouse_down("gutterLineDecorations", 0, 2.0, 1, 1);
+        assert!(!editor.folding_mouse_pressed());
+        editor.folding_mouse_down("gutterLineDecorations", 0, 8.0, 1, 1);
+        assert_eq!(editor.folding_mouse_up(Some("contentText"), 1, 1), None);
+        editor.folding_mouse_down("gutterLineDecorations", 0, 8.0, 1, 1);
+        assert_eq!(editor.folding_mouse_up(Some("gutterLineDecorations"), 1, 1), Some((1, true)));
+        assert!(editor.folding_mouse(1, true, false, false));
+        assert_eq!(editor.view_hidden_ranges(), vec![(2, 3)]);
+        assert!(editor.set_hidden_areas(vec![(6, 6), (4, 4), (9, 8)]));
+        assert!(!editor.set_hidden_areas(vec![(4, 4), (6, 6)]));
+        assert_eq!(editor.view_hidden_ranges(), vec![(2, 4), (6, 6)]);
+        editor.folding_mouse_down("contentEmpty", 0, 0.0, 1, 12);
+        assert_eq!(editor.folding_mouse_up(None, 1, 12), Some((1, false)));
+        editor.folding_forget_view();
+        assert_eq!(editor.view_hidden_ranges(), vec![(2, 3)]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -2663,13 +2663,11 @@ export class StandaloneEditor {
   // Hidden areas set from outside folding (the diff editor's
   // unchanged-region hiding, Monaco's `setHiddenAreas`), as
   // inclusive [start, end] pairs merged into `#hiddenRanges`.
-  #externalHiddenRanges = [];
   #contextKeys = new Map();
   #foldingTimer = 0;
   #foldingPending = null;
   #foldingResolve = null;
   #foldingGeneration = 0;
-  #foldingMouse = null;
   #foldingRevealTimer = 0;
   #chordPending = false;
   #suggest = null;
@@ -3053,8 +3051,7 @@ export class StandaloneEditor {
     this.#foldingPending = null;
     this.#foldingGeneration++;
     this.#hiddenRanges = [];
-    this.#externalHiddenRanges = [];
-    this.#foldingMouse = null;
+    this.#core.foldingForgetView();
     for (const listener of this.#modelListeners.splice(0)) listener.dispose();
     this.#model = null;
     this.#core.leaveSharedModel();
@@ -5774,19 +5771,11 @@ export class StandaloneEditor {
   /** Reads the hidden ranges from the core (they track edits). */
   #refreshHiddenRanges() {
     if (!this.#model) { this.#hiddenRanges = []; return this.#hiddenRanges; }
-    const flat = this.#core.foldingHiddenRanges();
+    const flat = this.#core.viewHiddenRanges();
     const ranges = [];
     for (let i = 0; i + 1 < flat.length; i += 2) ranges.push([flat[i], flat[i + 1]]);
-    for (const range of this.#externalHiddenRanges) ranges.push(range);
-    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    const merged = [];
-    for (const [start, end] of ranges) {
-      const last = merged[merged.length - 1];
-      if (last && start <= last[1] + 1) last[1] = Math.max(last[1], end);
-      else merged.push([start, end]);
-    }
-    this.#hiddenRanges = merged;
-    return merged;
+    this.#hiddenRanges = ranges;
+    return ranges;
   }
 
   /**
@@ -5795,12 +5784,10 @@ export class StandaloneEditor {
    * of folding's. `onDidChangeHiddenAreas` fires when they change.
    */
   setHiddenAreas(ranges) {
-    const next = (ranges || [])
-      .map((r) => [r.startLineNumber, r.endLineNumber])
-      .filter(([start, end]) => end >= start && start >= 1)
-      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    if (JSON.stringify(next) === JSON.stringify(this.#externalHiddenRanges)) return;
-    this.#externalHiddenRanges = next;
+    // Negative lines would wrap round as unsigned numbers.
+    const areas = (ranges || []).filter((r) => r.startLineNumber >= 1 && r.endLineNumber >= 1);
+    const flat = areas.flatMap((r) => [r.startLineNumber, r.endLineNumber]);
+    if (!this.#core.setHiddenAreas(flat)) return;
     this.#refreshHiddenRanges();
     this.#zoneLayoutCache = null;
     this.#emitters.hiddenAreas?.fire();
@@ -5957,14 +5944,7 @@ export class StandaloneEditor {
   /** Runs a folding action after the pending recomputation settles. */
   async #runFoldingAction(id, args) {
     if (!this.#model) return;
-    if (args !== undefined && (args === null || typeof args !== 'object'
-      || (args.levels !== undefined && typeof args.levels !== 'number')
-      || (args.direction !== undefined && typeof args.direction !== 'string')
-      || (args.selectionLines !== undefined
-        && (!Array.isArray(args.selectionLines)
-          || args.selectionLines.some((n) => typeof n !== 'number'))))) {
-      return;
-    }
+    if (!foldingArgsValid(args)) return;
     await this.#foldingReady();
     if (!this.#model || this.#disposed || this.#options.folding === false) return;
     const outcome = this.#act('api', CursorChangeReason.NotSet, () => this.#core.foldingAction(id, args ?? {}));
@@ -5990,49 +5970,30 @@ export class StandaloneEditor {
     return true;
   }
 
-  /**
-   * The mouse-down half of a folding click (`onEditorMouseDown`): a click on
-   * the gutter control, or at the end of a line with hidden ranges (or past
-   * it, with `unfoldOnClickAfterEndOfLine`).
-   */
+  /** The mouse-down half of a folding click (`onEditorMouseDown`). */
   #foldingMouseDown(e, pos) {
-    this.#foldingMouse = null;
-    if (!this.#foldingEnabled() || (e.button !== 0 && e.button !== 1)) return;
-    if (pos.target === 'gutterLineDecorations') {
-      if ((pos.offsetX ?? 0) < 4) return;
-      this.#foldingMouse = { line: pos.lineNumber, iconClicked: true };
-      return;
-    }
-    const hidden = this.#refreshHiddenRanges();
-    if (!hidden.length) return;
-    if (pos.target === 'contentEmpty' && (this.#options.unfoldOnClickAfterEndOfLine
-      || hidden.some(([s]) => s === pos.lineNumber + 1))) {
-      this.#foldingMouse = { line: pos.lineNumber, iconClicked: false };
-    } else if (pos.target === 'contentText'
-      && pos.column >= this.#core.getLineMaxColumn(pos.lineNumber)) {
-      this.#foldingMouse = { line: pos.lineNumber, iconClicked: false };
-    }
+    if (!this.#foldingEnabled()) return;
+    this.#core.foldingMouseDown(pos.target ?? '', e.button, pos.offsetX ?? 0,
+      pos.lineNumber, pos.column ?? 1);
   }
 
   /** The mouse-up half (`onEditorMouseUp`). */
   #foldingMouseUp(e) {
-    const down = this.#foldingMouse;
-    this.#foldingMouse = null;
-    if (!down || !this.#foldingEnabled()) return;
+    if (!this.#core.foldingMousePressed || !this.#foldingEnabled()) return;
     const pos = this.#positionFromPoint(e.x, e.y);
-    if (!pos || pos.lineNumber !== down.line) return;
-    if (down.iconClicked && pos.target !== 'gutterLineDecorations') return;
-    if (!down.iconClicked && pos.target === 'contentText'
-      && pos.column < this.#core.getLineMaxColumn(pos.lineNumber)) return;
+    const clicked = this.#core.foldingMouseUp(
+      pos?.target, pos?.lineNumber ?? 0, pos?.column ?? 1);
+    if (!clicked) return;
+    const [line, onControl] = clicked;
     const recursive = !!e.shift || e.button === 1;
     const toggled = this.#act('mouse', CursorChangeReason.NotSet, () => this.#core.foldingMouse(
-      down.line, down.iconClicked, !!e.alt, recursive));
+      line, !!onControl, !!e.alt, recursive));
     if (!toggled) return;
     this.#refreshHiddenRanges();
     this.#model.flushEvents();
     this.#render();
     this.#renderSelections();
-    this.#revealRange(new Range(down.line, 1, down.line, 1),
+    this.#revealRange(new Range(line, 1, line, 1),
       RevealType.CenterIfOutsideViewport, false);
   }
 

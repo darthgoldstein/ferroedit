@@ -75,6 +75,13 @@
     record('overview ruler painted', countPixels(ruler));
     record('minimap decoration painted', countPixels(decorations));
 
+    // A surrogate pair across the minimap's last column.
+    editor.setValue(`const a = 1;\n// ${'a'.repeat(116)}\u{1F600} tail`);
+    await sleep(400);
+    record('text drawn with a pair across the minimap column',
+      document.querySelector('.view-lines').textContent.includes('tail'));
+    record('minimap painted with a pair across its column', countPixels(canvas));
+
     // Disabling the minimap hides it.
     editor.updateOptions({ minimap: { enabled: false } });
     await sleep(300);

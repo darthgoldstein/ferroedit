@@ -12,13 +12,20 @@
 //! and its view parts; CSS is Monaco's, copied verbatim (see `css/`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
+
+use ferroedit_core::token_theme::TokenTheme;
+use ferroedit_core::TextModel;
 
 use js_sys::{Array, Function, JsString, Object, Reflect};
 use serde::Deserialize;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+
+use crate::model::{FerroeditModel, SharedModel};
+use crate::MONARCH;
 use web_sys::{
     ClipboardEvent, CompositionEvent, Document, Element, Event, HtmlElement, HtmlTextAreaElement,
     KeyboardEvent, MouseEvent, Node, Range, WheelEvent,
@@ -248,16 +255,9 @@ struct StickyData {
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 struct MinimapSection {
+    line: u32,
     text: String,
     style: u32,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(rename_all = "camelCase", default)]
-struct MinimapLine {
-    /// [text, colour] token runs.
-    segments: Vec<(String, String)>,
-    section: Option<MinimapSection>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -286,7 +286,10 @@ struct OverviewDecoration {
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 struct MinimapData {
-    lines: Vec<MinimapLine>,
+    /// Section headers, by ascending line.
+    sections: Vec<MinimapSection>,
+    /// The theme's token colours, by the foreground id in the metadata.
+    color_map: Vec<Option<String>>,
     decorations: Vec<MinimapDecoration>,
     overview: Vec<OverviewDecoration>,
     background: String,
@@ -390,6 +393,8 @@ struct RenderData {
 }
 
 struct Inner {
+    /// The model, for the minimap's text.
+    model: Option<SharedModel>,
     root: HtmlElement,
     overflow_guard: HtmlElement,
     margin: HtmlElement,
@@ -665,6 +670,7 @@ impl FerroeditView {
             root,
             overflow_guard,
             margin,
+            model: None,
             glyph_margin,
             margin_zones,
             margin_overlays,
@@ -1089,6 +1095,21 @@ impl FerroeditView {
             let mut b = inner.borrow_mut();
             b.resize_observer = Some(observer);
             b.resize_closure = Some(closure);
+        }
+    }
+
+    /// The model whose text the minimap paints.
+    #[wasm_bindgen(js_name = setModel)]
+    pub fn set_model(&self, model: &FerroeditModel) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.model = Some(model.model.clone());
+        }
+    }
+
+    #[wasm_bindgen(js_name = dropModel)]
+    pub fn drop_model(&self) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.model = None;
         }
     }
 
@@ -3303,6 +3324,41 @@ fn canvas_ctx(canvas: &web_sys::HtmlCanvasElement, width: f64, height: f64)
     Some(ctx)
 }
 
+/// A line's [text, colour] token runs, up to `max_column` UTF-16 units.
+/// Read from the model while painting, so only drawn lines are built.
+fn minimap_runs<'a>(
+    model: &TextModel,
+    line: usize,
+    max_column: usize,
+    color_map: &'a [Option<String>],
+    foreground: &'a str,
+    theme: &TokenTheme,
+) -> Vec<(String, &'a str)> {
+    let mut text = model.line_content_units(line).unwrap_or_default();
+    text.truncate(max_column);
+    let tokens = MONARCH.with(|reg| {
+        model.current_encoded_line_tokens(reg, line, theme).raw().to_vec()
+    });
+    let mut runs = Vec::new();
+    let mut start = 0;
+    for pair in tokens.chunks_exact(2) {
+        let end = (pair[0] as usize).min(text.len());
+        if end > start {
+            let color = color_map
+                .get((pair[1] >> 15) as usize & 0x1ff)
+                .and_then(|c| c.as_deref())
+                .filter(|c| !c.is_empty())
+                .unwrap_or(foreground);
+            runs.push((String::from_utf16_lossy(&text[start..end]), color));
+        }
+        start = pair[0] as usize;
+    }
+    if start < text.len() {
+        runs.push((String::from_utf16_lossy(&text[start..]), foreground));
+    }
+    runs
+}
+
 fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, content_w: f64) {
     let Some(mm) = &data.minimap_data else { return };
     // Overview ruler (always, minimap or not).
@@ -3345,7 +3401,13 @@ fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, 
         // span (Monaco merges them; painting each would stack the
         // alpha of e.g. 200 word highlights to opaque).
         let mut spans: Vec<(f64, f64, String, f64, f64)> = Vec::new();
+        let mut painted = HashSet::new();
         for d in &mm.overview {
+            let key = (d.start_line, d.end_line, d.top.to_bits(), d.bottom.to_bits(),
+                d.color.as_str(), d.position);
+            if !painted.insert(key) {
+                continue;
+            }
             if d.color.is_empty() { continue; }
             let half = (ruler_w / 2.0).floor();
             let (x, w) = match d.position {
@@ -3406,8 +3468,9 @@ fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, 
     let line_h = 2.0 * scale;
     let char_w = scale;
     let max_column = if data.minimap_max_column > 0 { data.minimap_max_column } else { 120 } as f64;
-    let lines = &mm.lines;
-    let total_h = lines.len() as f64 * line_h;
+    let model = inner.model.as_ref().and_then(|m| m.try_borrow().ok());
+    let line_count = model.as_ref().map_or(0, |m| m.line_count());
+    let total_h = line_count as f64 * line_h;
     // Sampling: when the document is taller than the minimap, Monaco
     // samples lines so the whole document fits (proportional size).
     let step = if total_h > height && height > 0.0 {
@@ -3416,7 +3479,7 @@ fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, 
     let drawn_h = if step > 1 { height } else { total_h.min(height) };
     let y_for = |line: usize| -> f64 {
         if step > 1 {
-            line as f64 / lines.len().max(1) as f64 * height
+            line as f64 / line_count.max(1) as f64 * height
         } else {
             line as f64 * line_h
         }
@@ -3428,13 +3491,15 @@ fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, 
         }
         ctx.set_font(&format!("{}px monospace", (2.0 * scale).max(1.0)));
         ctx.set_text_baseline("top");
+        let theme = ferroedit_core::token_theme::current_token_theme();
         let mut line_index = 0usize;
-        while line_index < lines.len() {
-            let line = &lines[line_index];
+        while let Some(model) = model.as_ref().filter(|_| line_index < line_count) {
             let y = y_for(line_index);
             if y > height { break; }
             let mut x = 0.0;
-            for (text, color) in &line.segments {
+            let runs = minimap_runs(model, line_index + 1, max_column as usize,
+                &mm.color_map, &data.foreground, &theme);
+            for (text, color) in &runs {
                 if x >= minimap_w || x / char_w >= max_column { break; }
                 if !color.is_empty() {
                     ctx.set_fill_style_str(color);
@@ -3474,8 +3539,11 @@ fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, 
                 ctx.fill_rect(0.0, y, minimap_w, h);
             }
         }
+        let mut painted = HashSet::new();
         for d in &mm.decorations {
-            if d.color.is_empty() { continue; }
+            let key = (d.start_line, d.end_line, d.start_column, d.end_column,
+                d.color.as_str(), d.position);
+            if d.color.is_empty() || !painted.insert(key) { continue; }
             ctx.set_fill_style_str(&d.color);
             let y = y_for(d.start_line.saturating_sub(1) as usize);
             let h = (((d.end_line - d.start_line + 1) as f64) * line_h / step as f64).max(line_h);
@@ -3490,9 +3558,8 @@ fn paint_minimap(inner: &Inner, data: &RenderData, minimap_w: f64, height: f64, 
         // Section headers: text (and a separator line for style 2).
         ctx.set_font(&format!("{}px sans-serif", 8.0 * scale));
         ctx.set_text_baseline("top");
-        for (index, line) in lines.iter().enumerate() {
-            let Some(section) = &line.section else { continue };
-            let y = y_for(index);
+        for section in &mm.sections {
+            let y = y_for(section.line.saturating_sub(1) as usize);
             if y > height { break; }
             if !mm.section_header.is_empty() {
                 ctx.set_fill_style_str(&mm.section_header);

@@ -1620,7 +1620,7 @@ divergences.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
     matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions, hover, code actions, go to and peek, hints, rename, find,
     folding, formatting, code lens, links, colors, quick input, the popup menus and sticky scroll's
-    decisions, snippets, the editor's keybindings, the mouse's decisions and line wrapping are moved.
+    decisions, snippets, the editor's keybindings, the mouse's decisions, line wrapping and the minimap's text are moved.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
       imported WebAssembly functions), but JavaScript holds the features' state, orders their
@@ -1731,6 +1731,16 @@ divergences.
       are now Rust (`wrapping.rs`), still the approximation section 7 records. `web/ferroedit.js` is
       21,156 lines. The view, api, diff, folding, minimap and neighbouring suites pass
       (`cargo test`: 265).
+    - The minimap's text (2027-01-01): JavaScript built the token runs of every line on each edit and
+      sent them to the view as JSON on each frame. The view now reads the lines it draws from the
+      model. With the minimap on, the default, on the benchmark's 50,000-line document, typing went
+      from 514 ms to 70 ms per keystroke (Monaco 10 ms), the synchronous part of a scroll step from
+      103 ms to 6.5 ms, and the first render from 1,055 ms to 359 ms (one run each, medians).
+      `tests/bench` runs with the minimap off, which hid this. A surrogate pair across the minimap's
+      last column also made the view drop the frame; a minimap case covers it. `web/ferroedit.js` is
+      21,133 lines. Minimap 12/12, view, gaps, contrib2, diff, api and neighbouring suites pass.
+    - Still open: with or without the minimap, typing in that document is about 7 times slower than
+      Monaco (`tests/bench/RESULTS.md` records 67 ms against 9 ms).
     - Still to move for the features listed as moved: their timers, cancellation tokens and
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'

@@ -19016,15 +19016,15 @@ export class StandaloneEditor {
   }
 
 
-  /** Minimap + overview ruler paint data (milestone 8), cached by
-   * model/theme/decorations version so a render does not rescan the
-   * document. Segments are [text, colour] token runs. */
+  /** Minimap + overview ruler paint data: the decorations and colours,
+   * cached by model/theme/decorations version. The minimap's text the
+   * view reads from the model as it paints. */
   #minimapRenderData(info, colors) {
     const o = this.#options;
     if (!this.#model) return null;
     const key = [
       this.#model.uri.toString(), this.#model.getVersionId(),
-      this.#model.core.tokenEpoch(), info.base, this.#themeVersion,
+      info.base, this.#themeVersion,
       this.#decorationsVersion, JSON.stringify(o.minimap ?? {}),
     ].join('|');
     if (this.#minimapCache.key === key) return this.#minimapCache.data;
@@ -19084,38 +19084,13 @@ export class StandaloneEditor {
         });
       }
     }
-    const colorMap = info.colorMap || [];
     const foreground = colors.get('editor.foreground') || '';
-    const lines = [];
-    // The overview ruler needs only decorations; scanning every
-    // line's tokens when the minimap is off would tax large files
-    // for nothing (the bench caught exactly that).
-    const count = o.minimap?.enabled === false ? 0 : this.#core.getLineCount();
-    const maxColumn = o.minimap?.maxColumn || 120;
-    for (let n = 1; n <= count; n++) {
-      const text = this.#core.getLineContent(n).slice(0, maxColumn);
-      const raw = this.#model.core.currentEncodedLineTokens(n);
-      const segments = [];
-      let start = 0;
-      if (raw?.length) {
-        for (let i = 0; i + 1 < raw.length; i += 2) {
-          const end = Math.min(raw[i], text.length);
-          if (end > start) {
-            segments.push([text.slice(start, end),
-              colorMap[(raw[i + 1] >> 15) & 0x1ff] || foreground]);
-          }
-          start = end;
-        }
-      }
-      if (start < text.length) segments.push([text.slice(start), foreground]);
-      lines.push({ segments, section: sectionByLine.get(n) || null });
-    }
-    const dedupe = (list) => list.filter((item, index, all) => all.findIndex(
-      (other) => JSON.stringify(other) === JSON.stringify(item)) === index);
     const data = {
-      lines,
-      decorations: dedupe(minimapDecorations),
-      overview: dedupe(overview),
+      sections: [...sectionByLine].sort((a, b) => a[0] - b[0])
+        .map(([line, section]) => ({ line, ...section })),
+      colorMap: info.colorMap || [],
+      decorations: minimapDecorations,
+      overview,
       background: colors.get('minimap.background') || colors.get('editor.background') || '',
       selection: colors.get('minimap.selectionHighlight') || '',
       sliderBackground: colors.get('minimapSlider.background') || '',
@@ -19444,6 +19419,8 @@ export class StandaloneEditor {
     const sticky = this.#model ? this.#stickyRenderData(texts) : null;
     const zoneMinWidth = Math.max(0,
       ...[...this.#viewZones.values()].map((r) => r.zone.minWidthInPx ?? 0));
+    if (this.#model) this.#rustView.setModel(this.#model.core);
+    else this.#rustView.dropModel();
     this.#rustView.render(JSON.stringify({
       lines,
       firstLine: first,

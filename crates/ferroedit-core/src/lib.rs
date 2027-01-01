@@ -24,6 +24,7 @@ pub mod format;
 mod grapheme;
 mod grapheme_table;
 pub mod hover;
+pub mod hover_session;
 pub mod hints;
 pub mod inline_completions;
 pub mod inline_session;

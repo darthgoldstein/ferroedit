@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, hoverDistanceToRect, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionCommandArgs, codeActionSupportedContains,
   codeActionValidateLightbulb, codeActionOracleShouldTrigger, codeActionIndentLevel,
   codeActionLightbulbPlacement, codeActionLightbulbInfo, codeActionMenuItems,
@@ -43,6 +43,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   colorFromRgba, colorFromHsva, computeDefaultColors, defaultColorPresentations,
   guessColorPresentation, applySemanticTokenEdits,
   inlineSuggestValidateOptions, inlineEditKind, inlineEndOfEdit, InlineSession,
+  HoverSession, hoverHitIsText, hoverLongLineWarnings, hoverUnicodeReason,
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
   miscMarkerMove, miscUnicodeHighlights,
   stickyState, middleScrollFrame,
@@ -10704,22 +10705,21 @@ export class StandaloneEditor {
   // core's computation and the Rust widget DOM.
 
   #registerHover() {
+    const session = new HoverSession();
     this.#hover = {
+      // The controller's state and rules are Rust (`hover_session.rs`).
+      session,
       currentResult: null, // {parts, rendered, status, isComplete, options}
       operation: null,
       mouseEvent: null,
-      isMouseDown: false,
       reactTimer: 0,
-      focusedIndex: -1,
-      hoverFocused: false,
       highlightIds: [],
-      placement: null,
-      resizedWidth: 0,
-      resizedHeight: 0,
-      recentMarker: null,
       statusTimer: 0,
-      chordPending: false,
-      closestDistance: undefined,
+      partNumbers: 0,
+      inlayNumbers: new WeakMap(),
+      get focusedIndex() { return session.focusedPart; },
+      get hoverFocused() { return session.focused; },
+      set hoverFocused(value) { session.focused = value; },
     };
     this.#glyphHover = {
       visible: false,
@@ -10902,8 +10902,7 @@ export class StandaloneEditor {
 
   /** The mouse state both hover controllers track. */
   #hoverMouseDown(e) {
-    const hover = this.#hover;
-    hover.isMouseDown = true;
+    this.#hover.session.mouseDown = true;
     this.#glyphHover.isMouseDown = true;
     if (!e.inHoverWidget) {
       // Monaco keeps the hover (and its scheduler) on a color
@@ -10914,49 +10913,36 @@ export class StandaloneEditor {
   }
 
   #hoverMouseUp() {
-    this.#hover.isMouseDown = false;
+    this.#hover.session.mouseDown = false;
     this.#glyphHover.isMouseDown = false;
   }
 
   /** Whether the point is on the content hover widget (3px padding). */
   #isMouseOnHoverWidget(x, y) {
-    const placement = this.#hover.placement;
-    if (!placement || !this.#hover.currentResult) return false;
     const rect = this.#root.getBoundingClientRect();
-    const left = rect.left + placement.left;
-    const top = rect.top + placement.top;
-    return x >= left + 3 && x <= left + placement.width + 2 - 3
-      && y >= top + 3 && y <= top + placement.height + 2 - 3;
+    return this.#hover.session.onWidget(x, y, rect.left, rect.top);
   }
 
-  #shouldKeepCurrentHover(e) {
-    const hover = this.#hover;
-    if (!hover.currentResult) return false;
-    const settings = this.#hoverOptions();
-    return hover.hoverFocused
-      || (settings.sticky && hover.currentResult.options.source === 2)
-      || (settings.sticky && this.#isMouseOnHoverWidget(e.x, e.y));
-  }
 
   /** `ContentHoverController._onEditorMouseMove` and the glyph one. */
   #hoverMouseMove(e) {
     const hover = this.#hover;
     const glyph = this.#glyphHover;
     const rect = this.#root.getBoundingClientRect();
-    const inside = e.x >= rect.left && e.x <= rect.right
-      && e.y >= rect.top && e.y <= rect.bottom;
-    if (!inside && !e.inHoverWidget) {
-      // Mouse leave: cancel the schedulers and hide, unless the
-      // pointer is on the (sticky) widget itself.
+    const settings = this.#hoverOptions();
+    const move = hover.session.mouseMove(e.x, e.y, rect.left, rect.top, rect.width,
+      rect.height, !!e.inHoverWidget, !!settings.sticky, settings.hidingDelay);
+    if (move === 'leave' || move === 'leaveToWidget') {
+      // The schedulers stop; on the (sticky) widget itself the hover stays.
       this.#hoverCancelScheduler();
       glyph.mouseEvent = null;
-      if (!this.#isMouseOnHoverWidget(e.x, e.y)) {
+      if (move === 'leave') {
         this.#hideContentHover();
         this.#hideGlyphHover();
       }
       return;
     }
-    if (hover.isMouseDown && !e.inHoverWidget) {
+    if (move === 'drag') {
       this.#hoverCancelScheduler();
       this.#hideContentHover();
       this.#hideGlyphHover();
@@ -10966,13 +10952,12 @@ export class StandaloneEditor {
     glyph.mouseEvent = e;
     // Glyph hover first: it owns the margin.
     this.#glyphReactToMouseMove(e);
-    if (this.#shouldKeepCurrentHover(e)) {
+    if (move === 'keep') {
       clearTimeout(hover.reactTimer);
       hover.reactTimer = 0;
       return;
     }
-    const settings = this.#hoverOptions();
-    if (hover.currentResult && settings.sticky && settings.hidingDelay > 0) {
+    if (move === 'delay') {
       if (!hover.reactTimer) {
         hover.reactTimer = setTimeout(() => {
           hover.reactTimer = 0;
@@ -11014,40 +10999,19 @@ export class StandaloneEditor {
       };
     }
     const pos = this.#positionFromPoint(e.x, e.y);
-    if (!pos) return null;
-    if (pos.target === 'contentText') {
-      // The hit test snaps to the nearest text; Monaco's target is
-      // only content text on the line itself, near the text.
-      const caret = this.#caretBox(pos.lineNumber, pos.column);
-      if (!caret || e.y < caret.top || e.y >= caret.top + this.#lineHeight()) {
-        return null;
-      }
-      const charWidth = (this.#options.fontSize || 14) * 0.6;
-      if (pos.column >= this.#model.getLineMaxColumn(pos.lineNumber)
-        && e.x - caret.left > charWidth) {
-        return null;
-      }
-      return {
-        type: 'range',
-        range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
-        initialMousePosX: e.x, initialMousePosY: e.y,
-      };
-    }
-    if (pos.target === 'contentEmpty') {
-      // Hover kicks in just past the end of a line, within half a
-      // character of the text (`horizontalDistanceToText`).
-      const caret = this.#caretBox(pos.lineNumber, pos.column);
-      const charWidth = (this.#options.fontSize || 14) * 0.6;
-      if (caret && e.x - caret.left < charWidth / 2
-        && pos.lineNumber <= this.#core.getLineCount()) {
-        return {
-          type: 'range',
-          range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
-          initialMousePosX: e.x, initialMousePosY: e.y,
-        };
-      }
-    }
-    return null;
+    if (!pos || (pos.target !== 'contentText' && pos.target !== 'contentEmpty')) return null;
+    const caret = this.#caretBox(pos.lineNumber, pos.column);
+    if (!caret) return null;
+    const empty = pos.target === 'contentEmpty';
+    if (!hoverHitIsText(empty, e.x - caret.left, e.y - caret.top, this.#lineHeight(),
+      (this.#options.fontSize || 14) * 0.6,
+      !empty && pos.column >= this.#model.getLineMaxColumn(pos.lineNumber),
+      pos.lineNumber <= this.#core.getLineCount())) return null;
+    return {
+      type: 'range',
+      range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+      initialMousePosX: e.x, initialMousePosY: e.y,
+    };
   }
 
   #hoverShowsOrWillShow(e) {
@@ -11055,113 +11019,69 @@ export class StandaloneEditor {
     return this.#hoverStartShowingOrUpdate(anchor, 0, 0, false, e);
   }
 
+  /** What the session compares of an anchor. */
+  #hoverAnchorData(anchor) {
+    if (!anchor) return null;
+    const { inlayPart } = anchor;
+    let inlay;
+    if (inlayPart) {
+      const numbers = this.#hover.inlayNumbers;
+      if (!numbers.has(inlayPart.item)) numbers.set(inlayPart.item, ++this.#hover.partNumbers);
+      inlay = numbers.get(inlayPart.item);
+    }
+    return {
+      range: anchor.range,
+      inlay,
+      inlayIndex: inlayPart?.index,
+      mouseX: anchor.initialMousePosX,
+      mouseY: anchor.initialMousePosY,
+    };
+  }
+
   /** `ContentHoverWidgetWrapper._startShowingOrUpdateHover`. */
   #hoverStartShowingOrUpdate(anchor, mode, source, focus, mouseEvent) {
     const hover = this.#hover;
-    const visible = !!hover.currentResult;
-    if (!visible) {
-      if (anchor) {
-        this.#hoverStartOperationIfNecessary(anchor, mode, source, focus, false);
-        return true;
-      }
-      return false;
-    }
-    const settings = this.#hoverOptions();
-    const gettingCloser = mouseEvent
-      && this.#isMouseGettingCloser(mouseEvent.x, mouseEvent.y);
-    if (settings.sticky && gettingCloser) {
-      if (anchor) {
-        this.#hoverStartOperationIfNecessary(anchor, mode, source, focus, true);
-      }
-      return true;
-    }
-    if (!anchor) {
+    const rect = this.#root.getBoundingClientRect();
+    const showing = hover.session.show(this.#hoverAnchorData(anchor),
+      mouseEvent?.x, mouseEvent?.y, rect.left, rect.top, !!this.#hoverOptions().sticky);
+    if (showing.clear) {
       this.#hoverSetCurrentResult(null);
-      return false;
-    }
-    const currentAnchor = hover.currentResult.options.anchor;
-    if (currentAnchor.type === 'range' && anchor.range.equalsRange(currentAnchor.range)) {
-      return true;
-    }
-    const showAtLine = hover.currentResult.showAtPosition?.lineNumber;
-    const canAdopt = currentAnchor.type === 'range'
-      && showAtLine === anchor.range.startLineNumber;
-    if (!canAdopt) {
-      this.#hoverSetCurrentResult(null);
-      this.#hoverStartOperationIfNecessary(anchor, mode, source, focus, false);
-      return true;
-    }
-    // Filter the visible parts to those still valid for the new anchor.
-    const filtered = hover.currentResult.parts.filter((part) => (
-      part.range.startColumn <= anchor.range.startColumn
-      && part.range.endColumn >= anchor.range.endColumn
-      && part.range.startLineNumber === anchor.range.startLineNumber));
-    if (filtered.length !== hover.currentResult.parts.length) {
+    } else if (showing.keep) {
+      // Only the parts that are still valid for the new anchor stay.
       this.#hoverSetCurrentResult({
         ...hover.currentResult,
-        parts: filtered,
+        parts: hover.currentResult.parts.filter((part) => showing.keep.includes(part.number)),
         originalParts: hover.currentResult.originalParts ?? hover.currentResult.parts,
       });
     }
-    this.#hoverStartOperationIfNecessary(anchor, mode, source, focus, false);
-    return true;
+    if (showing.start !== null) {
+      this.#hoverStartOperationIfNecessary(anchor, mode, source, focus, showing.start);
+    }
+    return showing.shows;
   }
 
-  #isMouseGettingCloser(x, y) {
-    const hover = this.#hover;
-    const result = hover.currentResult;
-    if (!result || !hover.placement) return false;
-    const anchor = result.options.anchor;
-    if (anchor.initialMousePosX === undefined) {
-      anchor.initialMousePosX = x;
-      anchor.initialMousePosY = y;
-      return false;
-    }
-    const rect = this.#root.getBoundingClientRect();
-    const left = rect.left + hover.placement.left;
-    const top = rect.top + hover.placement.top;
-    if (hover.closestDistance === undefined) {
-      hover.closestDistance = hoverDistanceToRect(
-        anchor.initialMousePosX, anchor.initialMousePosY,
-        left, top, hover.placement.width, hover.placement.height);
-    }
-    const distance = hoverDistanceToRect(
-      x, y, left, top, hover.placement.width, hover.placement.height);
-    if (distance > hover.closestDistance + 4) return false;
-    hover.closestDistance = Math.min(hover.closestDistance, distance);
-    return true;
-  }
 
   #hoverStartOperationIfNecessary(anchor, mode, source, shouldFocus, insist) {
     const hover = this.#hover;
-    const current = hover.operation?.options;
-    if (current && current.source === source
-      && current.anchor.range.equalsRange(anchor.range)
-      && current.anchor.inlayPart?.item === anchor.inlayPart?.item
-      && current.anchor.inlayPart?.index === anchor.inlayPart?.index) {
-      return;
-    }
-    this.#hoverOperationCancel();
-    const options = { anchor, source, shouldFocus, insistOnKeepingHoverVisible: insist };
+    const start = hover.session.start(
+      this.#hoverAnchorData(anchor), mode, source, this.#hoverOptions().delay);
+    if (!start) return;
+    this.#hoverDropOperation();
     const operation = {
-      options,
-      state: 'idle',
+      seq: start.seq,
+      options: { anchor, source, shouldFocus, insistOnKeepingHoverVisible: insist },
       asyncParts: [],
       syncParts: [],
-      asyncDone: false,
       tokenSource: new CancellationTokenSource(),
       timers: [],
     };
     hover.operation = operation;
     hover.widgetCreated = true;
-    const delay = this.#hoverOptions().delay;
-    const firstWait = Math.floor(delay / 2);
-    if (mode === 0) {
-      operation.state = 'firstWait';
+    if (start.firstWait !== null) {
       operation.timers.push(setTimeout(
-        () => this.#hoverTriggerAsync(operation), firstWait));
+        () => this.#hoverTriggerAsync(operation), start.firstWait));
       operation.timers.push(setTimeout(
-        () => this.#hoverTriggerLoading(operation), 3 * delay));
+        () => this.#hoverTriggerLoading(operation), start.loadingAfter));
     } else {
       this.#hoverTriggerAsync(operation);
       this.#hoverTriggerSync(operation);
@@ -11169,6 +11089,12 @@ export class StandaloneEditor {
   }
 
   #hoverOperationCancel() {
+    this.#hover.session.cancel();
+    this.#hoverDropOperation();
+  }
+
+  /** Stops the timers and the calls of the running computation. */
+  #hoverDropOperation() {
     const hover = this.#hover;
     const operation = hover.operation;
     if (!operation) return;
@@ -11180,39 +11106,20 @@ export class StandaloneEditor {
 
   #hoverTriggerAsync(operation) {
     if (this.#hover.operation !== operation) return;
-    operation.state = 'secondWait';
-    const delay = this.#hoverOptions().delay;
-    const secondWait = delay - Math.floor(delay / 2);
-    if (operation.options.source === 0 || operation.state === 'secondWait') {
-      // The sync computation is scheduled unless it already ran
-      // (the immediate path calls it right after).
-      if (!operation.syncDone) {
-        operation.timers.push(setTimeout(
-          () => this.#hoverTriggerSync(operation), secondWait));
-      }
+    const { session } = this.#hover;
+    const wait = session.triggerAsync(operation.seq, this.#hoverOptions().delay);
+    if (wait !== undefined) {
+      operation.timers.push(setTimeout(() => this.#hoverTriggerSync(operation), wait));
     }
     const anchor = operation.options.anchor;
     if (anchor.inlayPart) {
-      operation.asyncDone = false;
       void this.#inlayHoverAsync(operation);
       return;
     }
     const providers = this.#model ? this.#hoverProvidersFor(this.#model) : [];
-    if (anchor.type !== 'range') {
-      operation.asyncDone = true;
-      return;
-    }
-    let remaining = providers.length + 1;
+    session.expect(operation.seq, providers.length + 1);
     const done = () => {
-      remaining--;
-      if (remaining === 0) {
-        operation.asyncDone = true;
-        if (operation.state === 'waitingForAsync'
-          || operation.state === 'waitingForAsyncShowingLoading') {
-          operation.state = 'idle';
-          this.#hoverFireResult(operation);
-        }
-      }
+      if (session.participantDone(operation.seq)) this.#hoverFireResult(operation);
     };
     void this.#colorHoverAsync(operation).then(done, done);
     providers.forEach((entry, ordinal) => {
@@ -11279,11 +11186,7 @@ export class StandaloneEditor {
         }
       }
     }
-    operation.asyncDone = true;
-    if (operation.state === 'waitingForAsync'
-      || operation.state === 'waitingForAsyncShowingLoading') {
-      operation.state = 'idle';
-    }
+    this.#hover.session.allDone(operation.seq);
     this.#hoverFireResult(operation);
   }
 
@@ -11321,25 +11224,22 @@ export class StandaloneEditor {
   }
 
   #hoverTriggerSync(operation) {
-    if (this.#hover.operation !== operation || operation.syncDone) return;
-    operation.syncDone = true;
+    if (this.#hover.operation !== operation
+      || !this.#hover.session.triggerSync(operation.seq)) return;
     operation.syncParts = this.#hoverComputeSync(operation.options.anchor);
-    operation.state = operation.asyncDone ? 'idle' : 'waitingForAsync';
     this.#hoverFireResult(operation);
   }
 
   #hoverTriggerLoading(operation) {
     if (this.#hover.operation !== operation) return;
-    if (operation.state === 'waitingForAsync') {
-      operation.state = 'waitingForAsyncShowingLoading';
-      this.#hoverFireResult(operation);
-    }
+    if (this.#hover.session.loading(operation.seq)) this.#hoverFireResult(operation);
   }
 
   #hoverFireResult(operation) {
-    if (operation.state === 'firstWait' || operation.state === 'secondWait') return;
+    const fired = this.#hover.session.fire(operation.seq);
+    if (!fired) return;
     const parts = [...operation.asyncParts, ...operation.syncParts];
-    if (operation.state === 'waitingForAsyncShowingLoading') {
+    if (fired.loading) {
       parts.push({
         kind: 'markdown', owner: 'markdown', ordinal: 2000,
         range: operation.options.anchor.range,
@@ -11349,9 +11249,15 @@ export class StandaloneEditor {
     }
     this.#hoverWithResult({
       parts,
-      isComplete: operation.state === 'idle',
+      isComplete: fired.complete,
       options: operation.options,
     });
+  }
+
+  /** The numbers and ranges of parts, as the session takes them. */
+  #hoverPartData(parts) {
+    for (const part of parts) part.number ??= ++this.#hover.partNumbers;
+    return [Uint32Array.from(parts, (part) => part.number), parts.map((part) => part.range)];
   }
 
   /** `ContentHoverWidgetWrapper._withResult`. */
@@ -11361,20 +11267,10 @@ export class StandaloneEditor {
     // shown (e.g. the color participant finding nothing) does not
     // re-render in Monaco, so the marker status bar's quick-fix
     // lookup is not run again.
-    if (result.isComplete && hover.currentResult
-      && result.parts.length === hover.currentResult.parts.length
-      && result.parts.every((part, i) => part === hover.currentResult.parts[i])) {
-      hover.currentResult.isComplete = true;
-      return;
-    }
-    const previousComplete = !!hover.currentResult?.isComplete;
-    if (!previousComplete) {
-      this.#hoverSetCurrentResult(result);
-      return;
-    }
-    if (!result.isComplete) return;
-    if (result.parts.length === 0
-      && result.options.insistOnKeepingHoverVisible) {
+    const [numbers] = this.#hoverPartData(result.parts);
+    if (!hover.session.replaces(result.isComplete, numbers,
+      !!result.options.insistOnKeepingHoverVisible)) {
+      if (result.isComplete && hover.currentResult) hover.currentResult.isComplete = true;
       return;
     }
     this.#hoverSetCurrentResult(result);
@@ -11382,26 +11278,30 @@ export class StandaloneEditor {
 
   #hoverSetCurrentResult(result) {
     const hover = this.#hover;
+    const { session } = hover;
     if (hover.currentResult === result) return;
     if (result && result.parts.length === 0) result = null;
     const wasVisible = !!hover.currentResult;
     hover.currentResult = result;
-    hover.closestDistance = undefined;
     if (result) {
       this.#hoverRender(result, result.options.shouldFocus);
+      // Drawing may have run a command that hid or replaced it.
+      if (hover.currentResult !== result) return;
+      const [numbers, ranges] = this.#hoverPartData(result.parts);
+      const { anchor, source, insistOnKeepingHoverVisible } = result.options;
+      session.setShown(this.#hoverAnchorData(anchor), source, !!insistOnKeepingHoverVisible,
+        !!result.isComplete, result.showAtPosition.lineNumber, numbers, ranges);
     } else {
       clearTimeout(hover.statusTimer);
       hover.statusTimer = 0;
-      hover.focusedIndex = -1;
       const stoleFocus = hover.hoverFocused;
-      hover.hoverFocused = false;
+      session.clearShown();
       if (hover.highlightIds.length) {
         const ids = hover.highlightIds;
         hover.highlightIds = [];
         this.deltaDecorations(ids, []);
       }
       this.#rustView?.updateHoverWidget(JSON.stringify({ visible: false }));
-      hover.placement = null;
       if (wasVisible && stoleFocus && !this.#disposed) this.focus();
     }
   }
@@ -11522,13 +11422,14 @@ export class StandaloneEditor {
       fontFamily: this.#options.fontFamily,
       focus,
       focusPart: focusPart ?? null,
-      resizedWidth: hover.resizedWidth,
-      resizedHeight: hover.resizedHeight,
+      resizedWidth: hover.session.resizedWidth,
+      resizedHeight: hover.session.resizedHeight,
       minWidth: result.rendered.some((part) => part.kind === 'color') ? 302 : 0,
       minHeight: result.rendered.some((part) => part.kind === 'color')
         ? this.#lineHeight() + 8 : 0,
     })));
-    hover.placement = placement.width ? placement : null;
+    hover.session.place(placement.left ?? 0, placement.top ?? 0,
+      placement.width ?? 0, placement.height ?? 0);
   }
 
   /** The marker status bar (`_renderMarkerStatusbar`). */
@@ -11569,7 +11470,7 @@ export class StandaloneEditor {
       marker.owner, marker.resource?.toString(), marker.severity, marker.message,
       marker.startLineNumber, marker.startColumn, marker.endLineNumber, marker.endColumn,
     ]);
-    if (hover.recentMarker?.key === key && !hover.recentMarker.hasCodeActions) {
+    if (!hover.session.lookupNeeded(key)) {
       syncStatus('No quick fixes available');
       return status;
     }
@@ -11596,7 +11497,7 @@ export class StandaloneEditor {
     void this.#getCodeActions(model, range, {
       type: 1, triggerAction: 'quick fix hover window', filter: { include: 'quickfix' },
     }, tokenSource.token).then((codeActions) => {
-      hover.recentMarker = { key, hasCodeActions: codeActions.validActions.length > 0 };
+      hover.session.lookedUp(key, codeActions.validActions.length > 0);
       if (this.#hover.currentResult?.status !== status) {
         codeActions.dispose();
         return;
@@ -11690,38 +11591,15 @@ export class StandaloneEditor {
     // Markdown participant sync (ordinal 3; parts from 1000).
     let index = 1000;
     const lineLength = model.getLineLength(lineNumber);
-    const stopRenderingLineAfter = this.#options.stopRenderingLineAfter ?? 10000;
-    const showLongLineWarning = this.#hoverOptions().showLongLineWarning;
-    let stopRenderingMessage = false;
-    if (stopRenderingLineAfter >= 0 && lineLength > stopRenderingLineAfter
-      && anchor.range.startColumn >= stopRenderingLineAfter) {
-      stopRenderingMessage = true;
-      if (showLongLineWarning) {
-        parts.push({
-          kind: 'markdown', owner: 'markdown', ordinal: index++,
-          range: anchor.range,
-          contents: [{
-            value: 'Rendering paused for long line for performance reasons. '
-              + 'This can be configured via `editor.stopRenderingLineAfter`. '
-              + "[Don't Show Again](command:editor.action.hideLongLineWarningHover)",
-            isTrusted: true,
-          }],
-          isBeforeContent: false, source: null,
-        });
-      }
-    }
     const maxTokenizationLineLength = this.#options.maxTokenizationLineLength ?? 20000;
-    if (!stopRenderingMessage && typeof maxTokenizationLineLength === 'number'
-      && lineLength >= maxTokenizationLineLength && showLongLineWarning) {
+    for (const value of hoverLongLineWarnings(lineLength, anchor.range.startColumn,
+      this.#options.stopRenderingLineAfter ?? 10000,
+      typeof maxTokenizationLineLength === 'number' ? maxTokenizationLineLength : undefined,
+      !!this.#hoverOptions().showLongLineWarning)) {
       parts.push({
         kind: 'markdown', owner: 'markdown', ordinal: index++,
         range: anchor.range,
-        contents: [{
-          value: 'Tokenization is skipped for long lines for performance reasons. '
-            + 'This can be configured via `editor.maxTokenizationLineLength`. '
-            + "[Don't Show Again](command:editor.action.hideLongLineWarningHover)",
-          isTrusted: true,
-        }],
+        contents: [{ value, isTrusted: true }],
         isBeforeContent: false, source: null,
       });
     }
@@ -11745,35 +11623,12 @@ export class StandaloneEditor {
     {
       const seen = new Set();
       let unicodeIndex = 300;
-      const formatCodePoint = (codePoint, invisible) => {
-        const hex = `U+${codePoint.toString(16).padStart(4, '0')}`;
-        return invisible ? `\`${hex}\``
-          : `\`${hex}\` "\`${String.fromCodePoint(codePoint)}\`"`;
-      };
       for (const d of decorations) {
         const info = this.#misc.unicodeInfo.get(d.id);
         if (!info) continue;
-        const char = model.getValueInRange(d.range);
-        const codePoint = char.codePointAt(0);
-        const codePointStr = formatCodePoint(codePoint, info.kind === 'invisible');
-        let reason;
-        let reasonKind;
-        if (info.kind === 'ambiguous') {
-          reasonKind = 0;
-          const confusable = info.confusableWith ?? '';
-          const confusableStr = formatCodePoint(confusable.codePointAt(0), false);
-          const basic = confusable.length === 1
-            && confusable.charCodeAt(0) >= 0x20 && confusable.charCodeAt(0) <= 0x7e;
-          reason = basic
-            ? `The character ${codePointStr} could be confused with the ASCII character ${confusableStr}, which is more common in source code.`
-            : `The character ${codePointStr} could be confused with the character ${confusableStr}, which is more common in source code.`;
-        } else if (info.kind === 'invisible') {
-          reasonKind = 1;
-          reason = `The character ${codePointStr} is invisible.`;
-        } else {
-          reasonKind = 2;
-          reason = `The character ${codePointStr} is not a basic ASCII character.`;
-        }
+        const codePoint = model.getValueInRange(d.range).codePointAt(0);
+        const { reason, kind: reasonKind } = hoverUnicodeReason(
+          codePoint, info.kind, info.confusableWith ?? '');
         if (seen.has(reason)) continue;
         seen.add(reason);
         const tokenType = this.#suggestTokenType({
@@ -11865,6 +11720,7 @@ export class StandaloneEditor {
       changed = true;
     }
     if (changed && this.#hover.currentResult === result) {
+      this.#hover.session.setParts(...this.#hoverPartData(result.parts));
       this.#hoverRender(result, false,
         focus ? (index >= 0 ? index : undefined) : undefined);
       if (focus && index < 0) this.#focusHover();
@@ -11897,7 +11753,7 @@ export class StandaloneEditor {
     const hover = this.#hover;
     switch (event.type) {
       case 'hoverFocus':
-        hover.focusedIndex = event.index;
+        hover.session.focusedPart = event.index;
         hover.hoverFocused = true;
         return undefined;
       case 'hoverCopy': {
@@ -11961,10 +11817,7 @@ export class StandaloneEditor {
         return undefined;
       }
       case 'hoverResize':
-        if (event.width) {
-          hover.resizedWidth = event.width;
-          hover.resizedHeight = event.height;
-        }
+        if (event.width) hover.session.setResized(event.width, event.height);
         return undefined;
       case 'hoverKey':
         return this.#hoverWidgetKey(event);
@@ -11975,66 +11828,32 @@ export class StandaloneEditor {
 
   /** Keydown while the hover widget holds focus. */
   #hoverWidgetKey(event) {
-    const hover = this.#hover;
-    const mod = event.ctrl || event.meta;
-    if (hover.chordPending) {
-      if (['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) return false;
-      hover.chordPending = false;
-      if (mod && event.code === 'KeyI') {
-        this.#showOrFocusHover();
-        return true;
-      }
-      return false;
-    }
-    if (mod && !event.shift && !event.alt && event.code === 'KeyK') {
-      hover.chordPending = true;
-      return true;
-    }
-    switch (event.key) {
-      case 'Escape':
+    const [action, used] = this.#hover.session.widgetKey(event.key, event.code,
+      !!(event.ctrl || event.meta), !!event.alt, !!event.shift);
+    const view = this.#rustView;
+    switch (action) {
+      case 'showOrFocus': this.#showOrFocusHover(); break;
+      case 'close':
         if (event.which === 'glyph') this.#hideGlyphHover();
         else this.#hideContentHover();
         this.focus();
-        return true;
-      case 'ArrowUp':
-        if (event.alt) this.#rustView?.scrollHoverPage(-1);
-        else if (mod) this.#rustView?.scrollHoverTo(false);
-        else this.#rustView?.scrollHover(0, -this.#lineHeight());
-        return true;
-      case 'ArrowDown':
-        if (event.alt) this.#rustView?.scrollHoverPage(1);
-        else if (mod) this.#rustView?.scrollHoverTo(true);
-        else this.#rustView?.scrollHover(0, this.#lineHeight());
-        return true;
-      case 'ArrowLeft':
-        this.#rustView?.scrollHover(-30, 0);
-        return true;
-      case 'ArrowRight':
-        this.#rustView?.scrollHover(30, 0);
-        return true;
-      case 'PageUp':
-        this.#rustView?.scrollHoverPage(-1);
-        return true;
-      case 'PageDown':
-        this.#rustView?.scrollHoverPage(1);
-        return true;
-      case 'Home':
-        this.#rustView?.scrollHoverTo(false);
-        return true;
-      case 'End':
-        this.#rustView?.scrollHoverTo(true);
-        return true;
-      case 'Tab':
-        return false; // focus moves through the parts
-      default:
-        if (mod && ['c', 'a'].includes(event.key.toLowerCase())) return false;
-        if (['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) return false;
-        // Other keys hide the hover, as the editor keydown does.
+        break;
+      case 'dismiss':
         this.#hideContentHover();
         this.#hideGlyphHover();
         this.focus();
-        return false;
+        break;
+      case 'up': view?.scrollHover(0, -this.#lineHeight()); break;
+      case 'down': view?.scrollHover(0, this.#lineHeight()); break;
+      case 'left': view?.scrollHover(-30, 0); break;
+      case 'right': view?.scrollHover(30, 0); break;
+      case 'pageUp': view?.scrollHoverPage(-1); break;
+      case 'pageDown': view?.scrollHoverPage(1); break;
+      case 'top': view?.scrollHoverTo(false); break;
+      case 'bottom': view?.scrollHoverTo(true); break;
+      default: break;
     }
+    return used;
   }
 
   // -- Glyph margin hover ---------------------------------------------------

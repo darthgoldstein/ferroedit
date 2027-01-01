@@ -6,6 +6,7 @@
 //! shape. Content changes match `IModelContentChange`. The JavaScript layer
 //! (see `web/ferroedit.js`) is the shell; the DOM view is Rust (`view.rs`).
 
+mod hover_session;
 mod inline_session;
 mod languages;
 mod model;
@@ -3441,19 +3442,6 @@ pub fn hover_compute_positions(
         i64::from(start_column_boundary),
     );
     vec![show.0 as i32, show.1 as i32, secondary.0 as i32, secondary.1 as i32]
-}
-
-/// `computeDistanceFromPointToRectangle`.
-#[wasm_bindgen(js_name = hoverDistanceToRect)]
-pub fn hover_distance_to_rect(
-    px: f64,
-    py: f64,
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
-) -> f64 {
-    ferroedit_core::hover::distance_to_rectangle(px, py, left, top, width, height)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -159,6 +159,89 @@ pub fn filter_line_decorations(
     out
 }
 
+/// Whether the mouse is over text. The hit test snaps to the nearest column:
+/// `dx` and `dy` are from that column's caret, and `empty` says that it
+/// found no text there.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_is_text(
+    empty: bool,
+    dx: f64,
+    dy: f64,
+    line_height: f64,
+    char_width: f64,
+    at_line_end: bool,
+    line_exists: bool,
+) -> bool {
+    if empty {
+        // Just past the end of a line, within half a character of the text.
+        dx < char_width / 2.0 && line_exists
+    } else {
+        dy >= 0.0 && dy < line_height && !(at_line_end && dx > char_width)
+    }
+}
+
+/// The warnings the markdown participant adds on a long line.
+pub fn long_line_warnings(
+    line_length: i64,
+    anchor_column: i64,
+    stop_rendering_after: i64,
+    max_tokenization_length: Option<i64>,
+    show: bool,
+) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let paused = stop_rendering_after >= 0
+        && line_length > stop_rendering_after
+        && anchor_column >= stop_rendering_after;
+    if !show {
+        return out;
+    }
+    if paused {
+        out.push(
+            "Rendering paused for long line for performance reasons. This can be configured via \
+             `editor.stopRenderingLineAfter`. [Don't Show Again](command:editor.action.hideLongLineWarningHover)",
+        );
+    } else if max_tokenization_length.is_some_and(|max| line_length >= max) {
+        out.push(
+            "Tokenization is skipped for long lines for performance reasons. This can be configured via \
+             `editor.maxTokenizationLineLength`. [Don't Show Again](command:editor.action.hideLongLineWarningHover)",
+        );
+    }
+    out
+}
+
+/// `U+002d`, with the character itself unless it is invisible.
+fn named_code_point(code_point: u32, invisible: bool) -> String {
+    let hex = format!("U+{code_point:04x}");
+    if invisible {
+        format!("`{hex}`")
+    } else {
+        let character = char::from_u32(code_point).unwrap_or('\u{fffd}');
+        format!("`{hex}` \"`{character}`\"")
+    }
+}
+
+/// Why the unicode highlighter marked a character, and Monaco's number for
+/// the reason: `kind` is `ambiguous`, `invisible` or anything else.
+pub fn unicode_reason(code_point: u32, kind: &str, confusable_with: &str) -> (String, i64) {
+    let named = named_code_point(code_point, kind == "invisible");
+    match kind {
+        "ambiguous" => {
+            let first = confusable_with.chars().next().map_or(0, u32::from);
+            let basic = confusable_with.encode_utf16().count() == 1 && (0x20..=0x7e).contains(&first);
+            let which = if basic { "the ASCII character" } else { "the character" };
+            let other = named_code_point(first, false);
+            (
+                format!(
+                    "The character {named} could be confused with {which} {other}, which is more common in source code."
+                ),
+                0,
+            )
+        }
+        "invisible" => (format!("The character {named} is invisible."), 1),
+        _ => (format!("The character {named} is not a basic ASCII character."), 2),
+    }
+}
+
 /// `isEmptyMarkdownString` over the values of one-or-many markdown
 /// strings: empty when there are none or every value is empty.
 pub fn is_empty_markdown(values: &[&str]) -> bool {

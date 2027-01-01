@@ -38,6 +38,7 @@ pub mod js_regex;
 mod json_tokens;
 pub mod line_tokens;
 pub mod color_picker;
+pub mod color_session;
 pub mod contrib2;
 pub mod debounce;
 pub mod links;

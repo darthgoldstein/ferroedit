@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -36,8 +36,8 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   inlayDecorationsPlan, inlayHoverParts,
   codeLensSort, codeLensGroups, codeLensLayout, codeLensChildren,
   linksUnion, linkHoverMessage, linkGestureOptions, linkOpenKind, linkRelativePath,
-  colorFromRgba, colorFromHsva, computeDefaultColors, defaultColorPresentations,
-  guessColorPresentation, applySemanticTokenEdits,
+  computeDefaultColors, defaultColorPresentations,
+  applySemanticTokenEdits,
   inlineSuggestValidateOptions, inlineEditKind, inlineEndOfEdit, InlineSession,
   HoverSession, hoverHitIsText, hoverLongLineWarnings, hoverUnicodeReason,
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
@@ -17835,8 +17835,7 @@ export class StandaloneEditor {
       activeId: null,
       listDispose: null,
       lastMouseEvent: null,
-      hasTriggerOnMouseDown: false,
-      lineOnMouseDown: 0,
+      gesture: new LinkGesture(),
     };
     this.#actions.set('editor.action.openLink', {
       id: 'editor.action.openLink', label: 'Open Link', alias: 'Open Link',
@@ -18067,26 +18066,20 @@ export class StandaloneEditor {
   }
 
   #linksMouseDown(e) {
-    const state = this.#links;
     const { triggerModifier } = this.#linkGesture();
-    let hasTrigger = this.#linkHasModifier(e, triggerModifier);
-    if (e.button === 1 && this.#options.mouseMiddleClickAction === 'ctrlLeftClick') {
-      hasTrigger = true;
-    }
-    state.hasTriggerOnMouseDown = hasTrigger;
     const pos = this.#positionFromPoint(e.x, e.y);
-    state.lineOnMouseDown = pos ? pos.lineNumber : 0;
+    this.#links.gesture.mouseDown(
+      this.#linkHasModifier(e, triggerModifier),
+      e.button === 1 && this.#options.mouseMiddleClickAction === 'ctrlLeftClick',
+      pos ? pos.lineNumber : 0);
   }
 
   #linksMouseUp(e) {
-    const state = this.#links;
     const pos = this.#positionFromPoint(e.x, e.y);
-    const lineCorrect = !!state.lineOnMouseDown && pos
-      && state.lineOnMouseDown === pos.lineNumber;
-    const middle = e.button === 1
-      && this.#options.mouseMiddleClickAction === 'openLink';
-    if (!lineCorrect || !(state.hasTriggerOnMouseDown || middle)) return false;
-    if (!this.#linksIsEnabled(e, state.hasTriggerOnMouseDown)) return false;
+    const withKey = this.#links.gesture.mouseUp(
+      pos?.lineNumber,
+      e.button === 1 && this.#options.mouseMiddleClickAction === 'openLink');
+    if (withKey === undefined || !this.#linksIsEnabled(e, withKey)) return false;
     const occurrence = this.#linkOccurrenceAt(pos);
     if (!occurrence) return false;
     const { sideBySideModifier } = this.#linkGesture();
@@ -18098,7 +18091,7 @@ export class StandaloneEditor {
   #linksGestureReset() {
     if (!this.#links) return;
     this.#links.lastMouseEvent = null;
-    this.#links.hasTriggerOnMouseDown = false;
+    this.#links.gesture.reset();
     this.#linksCleanUpActive();
   }
 
@@ -18106,22 +18099,12 @@ export class StandaloneEditor {
    * mouse rests on a link activates it; releasing cancels. */
   #linksKey(e, down) {
     const state = this.#links;
-    if (!state) return;
+    if (!state || (down && !state.lastMouseEvent)) return;
     const { triggerModifier, sideBySideModifier } = this.#linkGesture();
-    const keyFor = (modifier) => modifier === 'metaKey' ? 'Meta'
-      : modifier === 'altKey' ? 'Alt' : 'Control';
-    if (down) {
-      if (!state.lastMouseEvent) return;
-      if (e.key === keyFor(triggerModifier)
-        || (e.key === keyFor(sideBySideModifier)
-          && this.#linkHasModifier(e, triggerModifier))) {
-        this.#linksMouseMove(state.lastMouseEvent);
-      } else if (this.#linkHasModifier(e, triggerModifier)) {
-        this.#linksCleanUpActive();
-      }
-    } else if (e.key === keyFor(triggerModifier)) {
-      this.#linksCleanUpActive();
-    }
+    const act = linkKey(triggerModifier, sideBySideModifier, e.key ?? '', down,
+      this.#linkHasModifier(e, triggerModifier));
+    if (act === 'move') this.#linksMouseMove(state.lastMouseEvent);
+    else if (act === 'cleanUp') this.#linksCleanUpActive();
   }
 
   /** `Link.resolve`: the url, resolving through the provider. */
@@ -18211,19 +18194,8 @@ export class StandaloneEditor {
       return true;
     }
     // Editor opener: extract a `#L<line>,<column>` selection.
-    let selection = undefined;
-    let resource = targetUri;
-    const match = /^L?(\d+)(?:,(\d+))?(-L?(\d+)(?:,(\d+))?)?/.exec(targetUri.fragment);
-    if (match) {
-      selection = {
-        startLineNumber: parseInt(match[1], 10),
-        startColumn: match[2] ? parseInt(match[2], 10) : 1,
-        endLineNumber: match[4] ? parseInt(match[4], 10) : parseInt(match[1], 10),
-        endColumn: match[4] ? (match[5] ? parseInt(match[5], 10) : 1)
-          : (match[2] ? parseInt(match[2], 10) : 1),
-      };
-      resource = targetUri.with({ fragment: '' });
-    }
+    const selection = linkFragmentSelection(targetUri.fragment);
+    const resource = selection ? targetUri.with({ fragment: '' }) : targetUri;
     return !!this.#openCodeEditor(resource, selection, !!options.openToSide);
   }
 
@@ -18677,64 +18649,37 @@ export class StandaloneEditor {
     const model = this.#model;
     const originalText = model.getValueInRange(colorInfo.range);
     const { red, green, blue, alpha } = colorInfo.color;
-    const color = colorFromRgba([
-      Math.round(red * 255), Math.round(green * 255), Math.round(blue * 255), alpha,
-    ]);
+    const picker = new ColorSession(red, green, blue, alpha);
     const presentations = await provider.provideColorPresentations(
       model, colorInfo, new CancellationTokenSource().token) ?? [];
-    const session = {
+    picker.setPresentations(presentations.map((p) => p.label));
+    picker.guess(originalText);
+    return {
       id: `color-${++this.#color.sessionCounter}`,
       standalone,
       range: Range.lift(colorInfo.range),
       provider,
-      originalColor: color,
-      color,
+      picker,
       presentations,
-      presentationIndex: 0,
       editorUpdatedByPicker: false,
-      flushedColor: color,
     };
-    const guessed = Number(guessColorPresentation(
-      presentations.map((p) => p.label), originalText));
-    if (guessed !== -1) session.presentationIndex = guessed;
-    return session;
   }
 
   #colorSessionSync(session) {
-    const presentation = session.presentations[session.presentationIndex];
     const background = currentThemeInfo().colors
       .find(([id]) => id === 'editorHoverWidget.background')?.[1];
-    let backgroundLighter = false;
-    if (background && /^#[0-9a-fA-F]{6}/.test(background)) {
-      backgroundLighter = colorFromRgba([
-        parseInt(background.slice(1, 3), 16),
-        parseInt(background.slice(3, 5), 16),
-        parseInt(background.slice(5, 7), 16), 1,
-      ]).isLighter;
-    }
     return {
       session: session.id,
       standalone: session.standalone,
-      label: presentation ? presentation.label : '',
-      pickedCss: session.color.css,
-      originalCss: session.originalColor.css,
-      light: session.color.rgba[3] < 0.5 ? backgroundLighter : session.color.isLighter,
-      hsva: session.color.hsva,
-      rgba: session.color.rgba,
+      ...session.picker.view(background),
       insertLabel: session.insertLabel ?? '',
     };
   }
 
-  #colorEquals(a, b) {
-    return JSON.stringify([a.rgba, a.hsla, a.hsva])
-      === JSON.stringify([b.rgba, b.hsla, b.hsva]);
-  }
-
-  /** Setting the model color: update presentations (and, for the
+  /** A change from the picker: update presentations (and, for the
    * standalone picker, nothing else until insert). */
-  #colorSetColor(session, color) {
-    if (this.#colorEquals(session.color, color)) return;
-    session.color = color;
+  #colorPick(session, action, x = 0, y = 0) {
+    if (!session.picker.pick(action, x, y)) return;
     void this.#colorUpdatePresentations(session);
     this.#colorSyncSession(session);
   }
@@ -18742,15 +18687,12 @@ export class StandaloneEditor {
   async #colorUpdatePresentations(session) {
     const model = this.#model;
     if (!model) return;
-    const [r, g, b, a] = session.color.rgba;
     const presentations = await session.provider.provideColorPresentations(model, {
       range: session.range,
-      color: { red: r / 255, green: g / 255, blue: b / 255, alpha: a },
+      color: session.picker.providerColor(),
     }, new CancellationTokenSource().token) ?? [];
     session.presentations = presentations;
-    if (session.presentationIndex > presentations.length - 1) {
-      session.presentationIndex = 0;
-    }
+    session.picker.setPresentations(presentations.map((p) => p.label));
     this.#colorSyncSession(session);
   }
 
@@ -18768,7 +18710,7 @@ export class StandaloneEditor {
   /** `flushColor` in the hover: presentations, then the edit. In
    * the standalone picker it only records the color. */
   async #colorFlush(session) {
-    session.flushedColor = session.color;
+    session.picker.flush();
     if (session.standalone) return;
     await this.#colorUpdatePresentations(session);
     session.editorUpdatedByPicker = true;
@@ -18779,7 +18721,7 @@ export class StandaloneEditor {
   /** `updateEditorModel`: presentation edit plus additional edits,
    * tracked range, undo stop. */
   #colorUpdateEditorModel(session, range, insertionRanges) {
-    const presentation = session.presentations[session.presentationIndex];
+    const presentation = session.presentations[session.picker.index];
     if (!presentation) return range;
     const textEdits = [];
     const edit = presentation.textEdit
@@ -18815,31 +18757,23 @@ export class StandaloneEditor {
       ? this.#color.standalone.session
       : this.#colorHoverSession();
     if (!session || session.id !== event.session) return true;
-    const hsva = session.color.hsva;
     switch (event.action) {
       case 'presentation':
-        session.presentationIndex = session.presentations.length
-          ? (session.presentationIndex + 1) % session.presentations.length : 0;
+        session.picker.nextPresentation();
         void this.#colorFlush(session);
         this.#colorSyncSession(session);
         break;
       case 'original':
-        this.#colorSetColor(session, session.originalColor);
+        this.#colorPick(session, 'original');
         void this.#colorFlush(session);
         break;
       case 'saturation':
-        this.#colorSetColor(session, colorFromHsva([hsva[0], event.s, event.v, hsva[3]]));
+        this.#colorPick(session, 'saturation', event.s, event.v);
         break;
       case 'opacity':
-        this.#colorSetColor(session, colorFromHsva([hsva[0], hsva[1], hsva[2], event.value]));
+      case 'hue':
+        this.#colorPick(session, event.action, event.value);
         break;
-      case 'hue': {
-        const h = (1 - event.value) * 360;
-        this.#colorSetColor(session, colorFromHsva([
-          h === 360 ? 0 : h, hsva[1], hsva[2], hsva[3],
-        ]));
-        break;
-      }
       case 'flush':
         void this.#colorFlush(session);
         break;
@@ -18859,7 +18793,7 @@ export class StandaloneEditor {
   #colorMouseDown(event) {
     if (!event.colorDecorator) return;
     const activatedOn = this.getOption('colorDecoratorsActivatedOn');
-    if (activatedOn !== 'click' && activatedOn !== 'clickAndHover') return;
+    if (!colorHoverWanted(activatedOn ?? '', 1)) return;
     if (this.#colorHoverSession()) return;
     const range = this.#model?.getDecorationRange(event.colorDecorator);
     if (!range) return;
@@ -18876,12 +18810,7 @@ export class StandaloneEditor {
     if (!this.#model || anchor.type !== 'range' || anchor.inlayPart) return;
     const activatedOn = this.getOption('colorDecoratorsActivatedOn');
     const source = operation.options.source;
-    const valid = source === 0
-      ? activatedOn === 'hover' || activatedOn === 'clickAndHover'
-      : source === 1
-        ? activatedOn === 'click' || activatedOn === 'clickAndHover'
-        : true;
-    if (!valid) return;
+    if (!colorHoverWanted(activatedOn ?? '', source)) return;
     const lineNumber = anchor.range.startLineNumber;
     const lineDecorations = this.getLineDecorations(lineNumber) ?? [];
     for (const decoration of lineDecorations) {
@@ -18889,13 +18818,9 @@ export class StandaloneEditor {
       const colorData = this.#colorDataAt(decoration.range.getStartPosition());
       if (!colorData) continue;
       const range = Range.lift(colorData.colorInfo.range);
-      const contained = range.startLineNumber === lineNumber
-        && range.startColumn <= anchor.range.startColumn
-        && range.endColumn >= anchor.range.endColumn;
-      // The click anchor is shifted one column past the range end.
-      const clickContained = source === 1
-        && range.startColumn + 1 === anchor.range.startColumn;
-      if (!contained && !clickContained) continue;
+      if (!colorAnchorHits(
+        [range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn],
+        lineNumber, anchor.range.startColumn, anchor.range.endColumn, source)) continue;
       const session = await this.#createColorSession(
         colorData.colorInfo, colorData.provider);
       if (this.#hover.operation !== operation) return;
@@ -19005,7 +18930,7 @@ export class StandaloneEditor {
     const session = standalone.session;
     standalone.applyingEdit = true;
     void (async () => {
-      session.color = session.flushedColor;
+      session.picker.revertToFlushed();
       await this.#colorUpdatePresentations(session);
       this.#colorUpdateEditorModel(session, session.range, standalone.selections);
       this.#standaloneColorHide();

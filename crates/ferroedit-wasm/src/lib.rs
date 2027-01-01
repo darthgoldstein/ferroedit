@@ -7,6 +7,7 @@
 //! (see `web/ferroedit.js`) is the shell; the DOM view is Rust (`view.rs`).
 
 mod code_action_session;
+mod color_session;
 mod goto_session;
 mod find_session;
 mod hints_session;
@@ -4874,6 +4875,59 @@ pub fn link_gesture_options(multi_cursor_modifier: &str, is_mac: bool) -> JsValu
     json_to_js(&lk::link_gesture_options(multi_cursor_modifier, is_mac))
 }
 
+/// The click-link gesture.
+#[wasm_bindgen(js_name = LinkGesture)]
+#[derive(Default)]
+pub struct LinkGesture(lk::LinkGesture);
+
+#[wasm_bindgen(js_class = LinkGesture)]
+impl LinkGesture {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> LinkGesture {
+        LinkGesture::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    #[wasm_bindgen(js_name = mouseDown)]
+    pub fn mouse_down(&mut self, has_trigger: bool, ctrl_click: bool, line: u32) {
+        self.0.mouse_down(has_trigger, ctrl_click, i64::from(line));
+    }
+
+    /// Whether the trigger key was down, or `undefined` when no link
+    /// can open.
+    #[wasm_bindgen(js_name = mouseUp)]
+    pub fn mouse_up(&self, line: Option<u32>, middle_opens: bool) -> Option<bool> {
+        self.0.mouse_up(line.map(i64::from), middle_opens)
+    }
+}
+
+/// What a key does to the link under the mouse: `move`, `cleanUp` or ''.
+#[wasm_bindgen(js_name = linkKey)]
+pub fn link_key(trigger: &str, side_by_side: &str, key: &str, down: bool, has_trigger: bool) -> String {
+    match lk::link_key(trigger, side_by_side, key, down, has_trigger) {
+        lk::LinkKeyAct::Nothing => "",
+        lk::LinkKeyAct::Move => "move",
+        lk::LinkKeyAct::CleanUp => "cleanUp",
+    }
+    .to_string()
+}
+
+#[wasm_bindgen(js_name = linkFragmentSelection)]
+pub fn link_fragment_selection(fragment: &str) -> JsValue {
+    match lk::link_fragment_selection(fragment) {
+        Some([start_line, start_column, end_line, end_column]) => json_to_js(&serde_json::json!({
+            "startLineNumber": start_line,
+            "startColumn": start_column,
+            "endLineNumber": end_line,
+            "endColumn": end_column,
+        })),
+        None => JsValue::UNDEFINED,
+    }
+}
+
 /// The opener decision for a target scheme.
 #[wasm_bindgen(js_name = linkOpenKind)]
 pub fn link_open_kind(scheme: &str) -> String {
@@ -4917,20 +4971,6 @@ fn color_components(value: &JsValue) -> [f64; 4] {
     ]
 }
 
-/// A picker color state from RGBA components (0-255, alpha 0-1).
-#[wasm_bindgen(js_name = colorFromRgba)]
-pub fn color_from_rgba(components: JsValue) -> JsValue {
-    let [r, g, b, a] = color_components(&components);
-    json_to_js(&cp::Color::from_rgba(cp::Rgba::new(r, g, b, a)).to_json())
-}
-
-/// A picker color state from HSVA components.
-#[wasm_bindgen(js_name = colorFromHsva)]
-pub fn color_from_hsva(components: JsValue) -> JsValue {
-    let [h, s, v, a] = color_components(&components);
-    json_to_js(&cp::Color::from_hsva(cp::Hsva::new(h, s, v, a)).to_json())
-}
-
 /// `computeDefaultDocumentColors` over the model's text.
 #[wasm_bindgen(js_name = computeDefaultColors)]
 pub fn compute_default_colors(text: &str) -> JsValue {
@@ -4944,13 +4984,6 @@ pub fn default_color_presentations(range: JsValue, color: JsValue) -> JsValue {
         serde_wasm_bindgen::from_value(range).unwrap_or(serde_json::Value::Null);
     let [red, green, blue, alpha] = color_components(&color);
     json_to_js(&cp::default_presentations(&range, red, green, blue, alpha))
-}
-
-/// `ColorPickerModel.guessColorPresentation`.
-#[wasm_bindgen(js_name = guessColorPresentation)]
-pub fn guess_color_presentation(labels: JsValue, original_text: &str) -> i64 {
-    let labels: Vec<String> = serde_wasm_bindgen::from_value(labels).unwrap_or_default();
-    cp::guess_presentation(&labels, original_text)
 }
 
 // -- Inline completions (`editor/contrib/inlineCompletions`) -----------------

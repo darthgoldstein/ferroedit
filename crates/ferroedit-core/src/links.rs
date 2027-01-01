@@ -465,6 +465,111 @@ pub fn compute_links(lines: &[String]) -> Value {
     Value::Array(result)
 }
 
+/// What a key does to the link under the resting mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKeyAct {
+    Nothing,
+    /// Treat the last mouse move again.
+    Move,
+    /// Take the active style off.
+    CleanUp,
+}
+
+/// `ClickLinkGesture`: what the mouse button went down with.
+#[derive(Debug, Default)]
+pub struct LinkGesture {
+    has_trigger: bool,
+    line: i64,
+}
+
+impl LinkGesture {
+    pub fn reset(&mut self) {
+        self.has_trigger = false;
+    }
+
+    /// `ctrl_click` is a middle click that acts as Ctrl and left.
+    pub fn mouse_down(&mut self, has_trigger: bool, ctrl_click: bool, line: i64) {
+        self.has_trigger = has_trigger || ctrl_click;
+        self.line = line;
+    }
+
+    /// Whether the button came up where it can open a link: `Some` is
+    /// whether the trigger key was down with it.
+    pub fn mouse_up(&self, line: Option<i64>, middle_opens: bool) -> Option<bool> {
+        let same_line = self.line != 0 && line == Some(self.line);
+        (same_line && (self.has_trigger || middle_opens)).then_some(self.has_trigger)
+    }
+}
+
+/// The key a modifier field stands for.
+fn modifier_key(modifier: &str) -> &'static str {
+    match modifier {
+        "metaKey" => "Meta",
+        "altKey" => "Alt",
+        _ => "Control",
+    }
+}
+
+/// A key going down or up while the mouse rests on the editor;
+/// `has_trigger` is whether the event carries the trigger modifier.
+pub fn link_key(
+    trigger: &str,
+    side_by_side: &str,
+    key: &str,
+    down: bool,
+    has_trigger: bool,
+) -> LinkKeyAct {
+    if !down {
+        return if key == modifier_key(trigger) { LinkKeyAct::CleanUp } else { LinkKeyAct::Nothing };
+    }
+    if key == modifier_key(trigger) || (key == modifier_key(side_by_side) && has_trigger) {
+        LinkKeyAct::Move
+    } else if has_trigger {
+        LinkKeyAct::CleanUp
+    } else {
+        LinkKeyAct::Nothing
+    }
+}
+
+/// The selection an editor target's fragment names: `L3`, `3,4` or
+/// `L3,4-L5,6`, as `[start line, start column, end line, end column]`.
+pub fn link_fragment_selection(fragment: &str) -> Option<LinkRange> {
+    fn number(text: &mut &str) -> Option<i64> {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits == 0 {
+            return None;
+        }
+        let value = text[..digits].parse().unwrap_or(i64::MAX);
+        *text = &text[digits..];
+        Some(value)
+    }
+    /// `,?(\d+)?` taken only when both are there.
+    fn column(text: &mut &str) -> Option<i64> {
+        let mut rest = text.strip_prefix(',')?;
+        let value = number(&mut rest)?;
+        *text = rest;
+        Some(value)
+    }
+    fn line(text: &mut &str) -> Option<i64> {
+        let mut rest = text.strip_prefix('L').unwrap_or(text);
+        let value = number(&mut rest)?;
+        *text = rest;
+        Some(value)
+    }
+    let mut rest = fragment;
+    let start_line = line(&mut rest)?;
+    let start_column = column(&mut rest);
+    let end = rest.strip_prefix('-').and_then(|mut rest| {
+        let end_line = line(&mut rest)?;
+        Some((end_line, column(&mut rest)))
+    });
+    let (end_line, end_column) = match end {
+        Some((line, column)) => (line, column.unwrap_or(1)),
+        None => (start_line, start_column.unwrap_or(1)),
+    };
+    Some([start_line, start_column.unwrap_or(1), end_line, end_column])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +639,30 @@ mod tests {
             link_relative_path("untitled", "file://./other.txt", "/./other.txt"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::*;
+
+    #[test]
+    fn gesture_and_fragments() {
+        let mut gesture = LinkGesture::default();
+        gesture.mouse_down(true, false, 3);
+        assert_eq!(gesture.mouse_up(Some(3), false), Some(true));
+        assert_eq!(gesture.mouse_up(Some(4), false), None);
+        gesture.reset();
+        assert_eq!(gesture.mouse_up(Some(3), false), None);
+        assert_eq!(gesture.mouse_up(Some(3), true), Some(false));
+        assert_eq!(link_key("metaKey", "altKey", "Meta", true, true), LinkKeyAct::Move);
+        assert_eq!(link_key("metaKey", "altKey", "Alt", true, true), LinkKeyAct::Move);
+        assert_eq!(link_key("metaKey", "altKey", "a", true, true), LinkKeyAct::CleanUp);
+        assert_eq!(link_key("metaKey", "altKey", "Alt", false, false), LinkKeyAct::Nothing);
+        assert_eq!(link_fragment_selection("L3"), Some([3, 1, 3, 1]));
+        assert_eq!(link_fragment_selection("3,4"), Some([3, 4, 3, 4]));
+        assert_eq!(link_fragment_selection("L3,4-L5"), Some([3, 4, 5, 1]));
+        assert_eq!(link_fragment_selection("L3-5,6x"), Some([3, 1, 5, 6]));
+        assert_eq!(link_fragment_selection("top"), None);
     }
 }

@@ -1,5 +1,5 @@
 //! A port of the scanner and parser of TypeScript 5.9.3, the compiler of the TypeScript worker that
-//! Monaco 0.58.0 ships (`web/pinned/vs/languages/features/typescript/lib/typescriptServices.js`).
+//! Monaco 0.58.0 ships (`monaco-editor/esm/vs/languages/features/typescript/lib/typescriptServices.js`).
 //!
 //! Positions count UTF-16 code units, node kinds and flags have TypeScript's numbers, and the child
 //! properties of a node are in the order of its `forEachChildTable`. `tests/conformance/ts-parse-run.cjs`

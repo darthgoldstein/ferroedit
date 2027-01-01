@@ -1,6 +1,7 @@
 // Web workers (milestone 8): Monaco's `editor.createWebWorker` and the
 // bundled language workers, over the pinned worker code in
-// web/pinned/vs/ (vendored unchanged by scripts/vendor-pinned.cjs).
+// web/pinned/vs/ (vendored unchanged by scripts/vendor-pinned.cjs). The
+// TypeScript worker is the Rust one (milestone 11), rust-ts.worker.js.
 //
 // The main-thread side mirrors Monaco's WebWorkerClient protocol
 // (base/common/worker/webWorker.js), EditorWorkerClient model syncing
@@ -25,11 +26,11 @@ const PINNED = {
   handlebars: './pinned/vs/languages/features/html/html.worker.js',
   razor: './pinned/vs/languages/features/html/html.worker.js',
   json: './pinned/vs/languages/features/json/json.worker.js',
-  typescript: './pinned/vs/languages/features/typescript/ts.worker.js',
-  javascript: './pinned/vs/languages/features/typescript/ts.worker.js',
+  typescript: './rust-ts.worker.js',
+  javascript: './rust-ts.worker.js',
 };
 
-/** The pinned worker module URL for a bundled label, if any. */
+/** The bundled worker module URL for a label, if any. */
 export function pinnedWorkerUrl(label) {
   const rel = PINNED[label];
   return rel ? new URL(rel, import.meta.url).href : null;
@@ -38,7 +39,7 @@ export function pinnedWorkerUrl(label) {
 /**
  * Create the raw Worker for a label, honouring
  * `MonacoEnvironment.getWorker` / `getWorkerUrl` as Monaco does, and
- * falling back to the pinned bundled worker.
+ * falling back to the bundled worker.
  */
 function createRawWorker(label) {
   const env = globalThis.MonacoEnvironment;

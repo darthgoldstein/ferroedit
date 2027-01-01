@@ -4,7 +4,7 @@
 <script>
   // `side=rust` asks for the Rust TypeScript worker, `side=pinned` for Monaco's own.
   const side = new URLSearchParams(location.search).get('side');
-  const url = side === 'rust' ? '../../web/rust-ts.worker.js' : '../../web/pinned/vs/languages/features/typescript/ts.worker.js';
+  const url = side === 'rust' ? '../../web/rust-ts.worker.js' : '../../node_modules/monaco-editor/esm/vs/languages/features/typescript/ts.worker.js';
   window.MonacoEnvironment = {
     getWorkerUrl: (workerId, label) => (label === 'typescript' || label === 'javascript' ? new URL(url, location.href).href : null),
   };

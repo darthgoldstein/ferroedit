@@ -1,8 +1,6 @@
 // The TypeScript worker with the Rust language service in place of typescriptServices.js. It
-// answers the methods of Monaco's tsWorker.js over the same protocol and lib files.
-//
-// Select it with `MonacoEnvironment.getWorkerUrl` for the `typescript` and `javascript` labels.
-// Not yet ported: quick fixes and emit, so those answer empty.
+// answers the methods of Monaco's tsWorker.js over the same protocol and lib files, and is what
+// the `typescript` and `javascript` workers are unless the page names its own (workers.js).
 
 import { initialize } from './pinned/vs/internal/common/initialize.js';
 import { libFileMap } from './pinned/vs/languages/features/typescript/lib/lib.js';
@@ -68,10 +66,6 @@ class RustTypeScriptWorker {
     this._service = null;
     this._configured = false;
     this._versions = new Map();
-    // Where Monaco is asked to load a custom worker class, TypeScript's own is needed for it.
-    if (createData.customWorkerPath) {
-      console.warn('The Rust TypeScript service does not run customWorkerPath classes.');
-    }
   }
 
   _getModel(fileName) {
@@ -287,6 +281,19 @@ class RustTypeScriptWorker {
   }
 }
 
+/** `create` of Monaco's tsWorker.js, as far as a module worker gets with it. */
+function create(ctx, createData) {
+  if (createData.customWorkerPath) {
+    if (typeof importScripts === 'undefined') {
+      console.warn('Monaco is not using webworkers for background tasks, and that is needed to support the customWorkerPath flag');
+    } else {
+      // A module worker refuses this, as it does under Monaco's own worker.
+      self.importScripts(createData.customWorkerPath);
+    }
+  }
+  return new RustTypeScriptWorker(ctx, createData);
+}
+
 self.onmessage = () => {
-  initialize((ctx, createData) => new RustTypeScriptWorker(ctx, createData));
+  initialize(create);
 };

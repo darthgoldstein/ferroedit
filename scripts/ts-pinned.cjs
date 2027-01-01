@@ -1,20 +1,19 @@
-// Loads the pinned TypeScript of Monaco 0.58.0 (web/pinned, stored in parts) in Node: the oracle
-// of the Rust port and the source of its generated tables.
+// Loads the TypeScript of Monaco 0.58.0, as the installed monaco-editor package ships it, in
+// Node: the oracle of the Rust port and the source of its generated tables. Ferroedit itself
+// does not ship it.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
-const PINNED = path.resolve(__dirname, '../web/pinned');
-const LIB = 'vs/languages/features/typescript/lib/typescriptServices.js';
+const LIB = path.resolve(__dirname, '../node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/typescriptServices.js');
+const SHA256 = '499b700ac3277887c5597dfe365cc04d16d852f9cc3f4a6cbef6c74c3d41017b';
 
 function source() {
-  const manifest = JSON.parse(fs.readFileSync(path.join(PINNED, 'MANIFEST.json'), 'utf8'));
-  const split = manifest.split[LIB];
-  const bytes = Buffer.concat(split.parts.map((part) => fs.readFileSync(path.join(PINNED, part.path))));
+  const bytes = fs.readFileSync(LIB);
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-  if (sha256 !== split.sha256) throw new Error(`pinned typescriptServices.js has sha256 ${sha256}, not ${split.sha256}`);
+  if (sha256 !== SHA256) throw new Error(`typescriptServices.js of monaco-editor has sha256 ${sha256}, not ${SHA256}`);
   return bytes.toString('utf8');
 }
 

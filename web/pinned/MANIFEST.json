@@ -1,31 +1,8 @@
 {
   "version": "0.58.0",
   "source": "node_modules/monaco-editor/esm/vs (pinned monaco-editor package)",
-  "fileCount": 257,
-  "totalBytes": 19114503,
-  "split": {
-    "vs/languages/features/typescript/lib/typescriptServices.js": {
-      "bytes": 9075748,
-      "sha256": "499b700ac3277887c5597dfe365cc04d16d852f9cc3f4a6cbef6c74c3d41017b",
-      "parts": [
-        {
-          "path": "vs/languages/features/typescript/lib/typescriptServices.part1.js",
-          "bytes": 3025250,
-          "sha256": "a6b995bb71db79f7b78729b18b30295a91df609f8849d8e07acd19469034877e"
-        },
-        {
-          "path": "vs/languages/features/typescript/lib/typescriptServices.part2.js",
-          "bytes": 3025250,
-          "sha256": "7467079cf98a94a453887b9251ebe0942db6b83484850dad75dc9ae486ecd187"
-        },
-        {
-          "path": "vs/languages/features/typescript/lib/typescriptServices.part3.js",
-          "bytes": 3025248,
-          "sha256": "60a902292fc6fbc4f0a084eb9817a002b8baec3f3edd136b7a63d8360d19a230"
-        }
-      ]
-    }
-  },
+  "fileCount": 251,
+  "totalBytes": 10025761,
   "files": {
     "vs/base/browser/browser.js": {
       "bytes": 2978,
@@ -586,30 +563,6 @@
     "vs/languages/features/typescript/lib/lib.js": {
       "bytes": 3213598,
       "sha256": "aae27f4db5cf66482ec2eab72d8e62aea200ae6524690d73242809687572033e"
-    },
-    "vs/languages/features/typescript/lib/typescriptServices.js": {
-      "bytes": 1546,
-      "sha256": "d4eb8e3b219506c57ce8027f5b1b48c478092c6c9f7590d99aac65c111a9cf10"
-    },
-    "vs/languages/features/typescript/lib/typescriptServices.part1.js": {
-      "bytes": 3025250,
-      "sha256": "a6b995bb71db79f7b78729b18b30295a91df609f8849d8e07acd19469034877e"
-    },
-    "vs/languages/features/typescript/lib/typescriptServices.part2.js": {
-      "bytes": 3025250,
-      "sha256": "7467079cf98a94a453887b9251ebe0942db6b83484850dad75dc9ae486ecd187"
-    },
-    "vs/languages/features/typescript/lib/typescriptServices.part3.js": {
-      "bytes": 3025248,
-      "sha256": "60a902292fc6fbc4f0a084eb9817a002b8baec3f3edd136b7a63d8360d19a230"
-    },
-    "vs/languages/features/typescript/ts.worker.js": {
-      "bytes": 445,
-      "sha256": "18bdd5fd4a362f071a27f56ffe6d3ece52786cbc61b676d49b7d128d4258cfe4"
-    },
-    "vs/languages/features/typescript/tsWorker.js": {
-      "bytes": 11003,
-      "sha256": "a119d7fdbeecb9b3033741ac48ef370a9ca4b82f3645c6b030d693e587c26c63"
     },
     "vs/nls/lang/cs.js": {
       "bytes": 173789,

@@ -8099,8 +8099,7 @@ export class StandaloneEditor {
     // refresh when the folding recomputation settles (or the
     // model/options change), not on every keystroke.
     this.#sticky.scroll ??= new StickyScroll();
-    const state = this.#sticky.scroll.state(this.#core, base, options.defaultModel,
-      this.#goto.stickySymbolGroups ?? [], [
+    const state = this.#sticky.scroll.state(this.#core, base, options.defaultModel, [
         this.#sticky.indentVersion,
         this.#model.getLanguageId(),
         this.#options.foldingMaximumRegions ?? 5000,
@@ -14483,7 +14482,7 @@ export class StandaloneEditor {
     const model = this.#model;
     if (!model || this.#disposed) return;
     if (!documentSymbolProviders.has(model)) {
-      this.#goto.stickySymbolGroups = null;
+      this.#sticky.scroll?.setSymbols(null);
       this.#sticky.treeVersion++;
       this.#render();
       return;
@@ -14507,10 +14506,11 @@ export class StandaloneEditor {
     // Sticky scroll reads only the compact rows below; building
     // the full outline model here (as quick outline does) would
     // round-trip every symbol through the core on each edit.
-    this.#goto.stickySymbolGroups = groups.map((group) => [
+    this.#sticky.scroll ??= new StickyScroll();
+    this.#sticky.scroll.setSymbols(groups.map((group) => [
       group.displayName ?? '',
       this.#stickySymbolRows(group.symbols),
-    ]);
+    ]));
     this.#sticky.treeVersion++;
     this.#render();
   }

@@ -519,7 +519,7 @@ fn collect_mark_headers(
 
 /// One `StickyElement`: a range (absent at the root) and its children.
 #[derive(Clone, Debug)]
-struct StickyElement {
+pub(crate) struct StickyElement {
     range: Option<(i64, i64)>,
     children: Vec<StickyElement>,
 }
@@ -740,7 +740,7 @@ fn candidates_from(
 /// the largest sum of symbol ranges. Input `symbols` (one group's
 /// symbols) or `symbolGroups` (`[providerId, symbols]` rows) with
 /// `previousProviderId`.
-fn sticky_outline_root(input: &Value) -> Option<StickyElement> {
+pub(crate) fn sticky_outline_root(input: &Value) -> Option<StickyElement> {
     if let Some(symbols) = input.get("symbols").and_then(Value::as_array) {
         if !symbols.is_empty() {
             return Some(sticky_from_outline(symbols));
@@ -792,9 +792,6 @@ fn sticky_outline_root(input: &Value) -> Option<StickyElement> {
 /// `{ startLineNumbers, endLineNumbers, lastLineRelativePosition }`,
 /// the `StickyScrollWidgetState` (without `showEndForLine`).
 pub fn sticky_state(input: &Value) -> Value {
-    let empty = json!({
-        "startLineNumbers": [], "endLineNumbers": [], "lastLineRelativePosition": 0,
-    });
     let model = input
         .get("model")
         .and_then(Value::as_str)
@@ -802,7 +799,7 @@ pub fn sticky_state(input: &Value) -> Value {
     let root = if model == "outlineModel" {
         match sticky_outline_root(input) {
             Some(root) => root,
-            None => return empty,
+            None => return sticky_empty(),
         }
     } else {
         let regions: Vec<(i64, i64)> = input
@@ -817,19 +814,29 @@ pub fn sticky_state(input: &Value) -> Value {
             })
             .unwrap_or_default();
         if regions.is_empty() {
-            return empty;
+            return sticky_empty();
         }
         sticky_from_folding(&regions)
     };
+    sticky_state_from(input, &root)
+}
+
+fn sticky_empty() -> Value {
+    json!({ "startLineNumbers": [], "endLineNumbers": [], "lastLineRelativePosition": 0 })
+}
+
+/// `sticky_state` over an outline already built; `input` needs no model
+/// fields.
+pub(crate) fn sticky_state_from(input: &Value, root: &StickyElement) -> Value {
     let line_height = fnum(input, "lineHeight");
     let line_count = num(input, "lineCount");
     let visible = (num(input, "visibleStart"), num(input, "visibleEnd"));
     if visible.0 > visible.1 || line_height <= 0.0 {
-        return empty;
+        return sticky_empty();
     }
     let mut candidates = Vec::new();
     candidates_from(
-        &root,
+        root,
         visible,
         line_height,
         line_count,

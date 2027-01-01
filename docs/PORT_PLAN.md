@@ -1739,8 +1739,13 @@ divergences.
       `tests/bench` runs with the minimap off, which hid this. A surrogate pair across the minimap's
       last column also made the view drop the frame; a minimap case covers it. `web/ferroedit.js` is
       21,133 lines. Minimap 12/12, view, gaps, contrib2, diff, api and neighbouring suites pass.
-    - Still open: with or without the minimap, typing in that document is about 7 times slower than
-      Monaco (`tests/bench/RESULTS.md` records 67 ms against 9 ms).
+    - Sticky scroll's outline (2027-01-01): it was sent from JavaScript and rebuilt for every sticky
+      state, on each keystroke. Rust now keeps it until the next outline arrives. Typing in the
+      50,000-line document with the minimap off went from about 62 ms to 34 ms per keystroke
+      (Monaco 9 ms). The contrib2, folding, view, hover and neighbouring suites pass.
+    - Still open: typing in that document is about 4 times slower than Monaco. A profile of the
+      rest shows bracket matching reading the document after each edit, the caret's position
+      measured from the DOM, and occurrence highlighting and inlay hint ranges.
     - Still to move for the features listed as moved: their timers, cancellation tokens and
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'

@@ -4,7 +4,7 @@
 
 use serde_json::{json, Value};
 
-use crate::contrib2::sticky_state;
+use crate::contrib2::{sticky_outline_root, sticky_state, sticky_state_from, StickyElement};
 
 /// The indentation regions, kept until their key changes: they depend
 /// only on the text, language, tab size and region limit, not on the
@@ -25,13 +25,27 @@ impl IndentRegions {
     }
 }
 
-fn with(base: &Value, model: &str, extra: (&str, Value)) -> Value {
+fn with(base: &Value, model: &str, regions: &[(i64, i64)]) -> Value {
     let mut input = base.clone();
     if let Some(map) = input.as_object_mut() {
         map.insert("model".into(), json!(model));
-        map.insert(extra.0.into(), extra.1);
+        map.insert("regions".into(), json!(regions));
     }
     sticky_state(&input)
+}
+
+/// A provider's outline as the sticky lines read it, built when the
+/// symbols arrive and kept, so a scroll or a keystroke does not build it
+/// again.
+#[derive(Debug)]
+pub struct StickyOutline(StickyElement);
+
+impl StickyOutline {
+    /// From `[providerId, symbols]` rows; `None` when no provider gave
+    /// symbols.
+    pub fn new(symbol_groups: Value) -> Option<Self> {
+        sticky_outline_root(&json!({ "symbolGroups": symbol_groups })).map(Self)
+    }
 }
 
 /// The sticky state from the first model that applies, starting at
@@ -41,21 +55,20 @@ fn with(base: &Value, model: &str, extra: (&str, Value)) -> Value {
 pub fn model_state(
     base: &Value,
     default_model: &str,
-    symbol_groups: Option<&Value>,
-    folding: &[(i64, i64)],
+    outline: Option<&StickyOutline>,
+    folding: impl FnOnce() -> Vec<(i64, i64)>,
     indentation: impl FnOnce() -> Vec<(i64, i64)>,
 ) -> Value {
-    let has_symbols = symbol_groups.and_then(Value::as_array).is_some_and(|groups| {
-        groups.iter().any(|group| {
-            group.get(1).and_then(Value::as_array).is_some_and(|symbols| !symbols.is_empty())
-        })
-    });
-    if default_model == "outlineModel" && has_symbols {
-        let groups = symbol_groups.cloned().unwrap_or_default();
-        return with(base, "outlineModel", ("symbolGroups", groups));
+    if default_model == "outlineModel" {
+        if let Some(outline) = outline {
+            return sticky_state_from(base, &outline.0);
+        }
     }
-    if default_model != "indentationModel" && !folding.is_empty() {
-        return with(base, "foldingProviderModel", ("regions", json!(folding)));
+    if default_model != "indentationModel" {
+        let regions = folding();
+        if !regions.is_empty() {
+            return with(base, "foldingProviderModel", &regions);
+        }
     }
     let regions = indentation();
     if regions.is_empty() {
@@ -63,7 +76,7 @@ pub fn model_state(
             "startLineNumbers": [], "endLineNumbers": [], "lastLineRelativePosition": 0,
         });
     }
-    with(base, "indentationModel", ("regions", json!(regions)))
+    with(base, "indentationModel", &regions)
 }
 
 /// A sticky line's margin.

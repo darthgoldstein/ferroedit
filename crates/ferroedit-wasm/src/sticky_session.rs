@@ -11,6 +11,7 @@ use crate::{hn_json, json_to_js, FerroeditEditor};
 #[derive(Default)]
 pub struct StickyScroll {
     indentation: ss::IndentRegions,
+    outline: Option<ss::StickyOutline>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +35,13 @@ impl StickyScroll {
         StickyScroll::default()
     }
 
+    /// Keeps the providers' outline (`[providerId, symbols]` rows, or
+    /// null) until the next one arrives.
+    #[wasm_bindgen(js_name = setSymbols)]
+    pub fn set_symbols(&mut self, symbol_groups: JsValue) {
+        self.outline = ss::StickyOutline::new(hn_json(&symbol_groups));
+    }
+
     /// The sticky state from the first model that applies. `base` is
     /// `stickyState`'s input without the model; `indent_key` names
     /// what the indentation regions were computed from.
@@ -42,28 +50,33 @@ impl StickyScroll {
         editor: &FerroeditEditor,
         base: JsValue,
         default_model: &str,
-        symbol_groups: JsValue,
         indent_key: &str,
     ) -> Result<JsValue, JsValue> {
         let base = hn_json(&base);
-        let groups = hn_json(&symbol_groups);
         let editor = editor.ed();
-        let folding: Vec<(i64, i64)> = editor
-            .folding_regions()
-            .into_iter()
-            .map(|(start, end, ..)| (start as i64, end as i64))
-            .collect();
-        let state = ss::model_state(&base, default_model, Some(&groups), &folding, || {
-            self.indentation
-                .get(indent_key, || {
-                    editor
-                        .indent_folding_regions()
-                        .into_iter()
-                        .map(|(start, end)| (start as i64, end as i64))
-                        .collect()
-                })
-                .to_vec()
-        });
+        let state = ss::model_state(
+            &base,
+            default_model,
+            self.outline.as_ref(),
+            || {
+                editor
+                    .folding_regions()
+                    .into_iter()
+                    .map(|(start, end, ..)| (start as i64, end as i64))
+                    .collect()
+            },
+            || {
+                self.indentation
+                    .get(indent_key, || {
+                        editor
+                            .indent_folding_regions()
+                            .into_iter()
+                            .map(|(start, end)| (start as i64, end as i64))
+                            .collect()
+                    })
+                    .to_vec()
+            },
+        );
         Ok(json_to_js(&state))
     }
 

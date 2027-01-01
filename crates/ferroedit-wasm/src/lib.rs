@@ -15,6 +15,7 @@ mod menu_widget;
 mod quick_input_session;
 mod hover_session;
 mod rename_session;
+mod snippet_session;
 mod sticky_session;
 mod inline_session;
 mod languages;

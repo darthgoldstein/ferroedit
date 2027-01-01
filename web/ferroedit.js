@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -2334,73 +2334,6 @@ function escapeSnippetText(text) {
 }
 
 /** The range of a snippet placeholder offset in the inserted text. */
-function offsetRange(start, text, startOffset, endOffset) {
-  const at = (offset) => {
-    const before = text.substring(0, offset);
-    const lines = before.split('\n');
-    if (lines.length === 1) {
-      return { lineNumber: start.lineNumber, column: start.column + offset };
-    }
-    return {
-      lineNumber: start.lineNumber + lines.length - 1,
-      column: lines[lines.length - 1].length + 1,
-    };
-  };
-  const from = at(startOffset);
-  const to = at(endOffset);
-  return new Range(from.lineNumber, from.column, to.lineNumber, to.column);
-}
-
-
-/** The selections of the first snippet placeholder group, for the edit's end cursor state. */
-function primaryPlaceholderSelections(sessions) {
-  const primary = sessions[0];
-  if (!primary || primary.placeholders.length === 0) return null;
-  const ordered = [...primary.placeholders].sort((a, b) =>
-    (a.index === 0 ? Infinity : a.index) - (b.index === 0 ? Infinity : b.index));
-  const first = ordered[0];
-  return ordered.filter((placeholder) => placeholder.index === first.index)
-    .flatMap((placeholder) => placeholder.ranges).map(([start, end]) => {
-    const range = offsetRange(primary.start, primary.text, start, end);
-    return new Selection(range.startLineNumber, range.startColumn,
-      range.endLineNumber, range.endColumn);
-  });
-}
-
-/** Adds the line's leading whitespace to continuation lines (adjustWhitespace). */
-function mapSnippetIndentation(original, outLines, placeholders) {
-  const originalLines = original.split('\n');
-  const text = outLines.join('\n');
-  const mapOffset = (offset) => {
-    let remaining = offset;
-    let out = 0;
-    for (let i = 0; i < originalLines.length; i++) {
-      const lineLength = originalLines[i].length;
-      if (remaining <= lineLength) {
-        const origWs = originalLines[i].match(/^\s*/)[0].length;
-        const outWs = (outLines[i] ?? '').match(/^\s*/)[0].length;
-        let column;
-        if (remaining <= origWs) {
-          column = origWs === 0 ? remaining : Math.round(remaining * outWs / origWs);
-        } else {
-          column = outWs + (remaining - origWs);
-        }
-        return out + Math.min(column, outLines[i]?.length ?? column);
-      }
-      remaining -= lineLength + 1;
-      out += outLines[i].length + 1;
-    }
-    return text.length;
-  };
-  return {
-    text,
-    placeholders: placeholders.map((placeholder) => ({
-      ...placeholder,
-      ranges: placeholder.ranges.map(([a, b]) => [mapOffset(a), mapOffset(b)]),
-    })),
-  };
-}
-
 // Workspace storage for the find toggles, shared by editors.
 const findStorage = {};
 
@@ -7329,191 +7262,110 @@ export class StandaloneEditor {
   #snippetInsert(template, options = {}) {
     const model = this.#model;
     if (!model) return;
-    const selections = this.getSelections();
-    const overwriteBefore = options.overwriteBefore ?? 0;
+    const now = new Date();
     const overwriteAfter = options.overwriteAfter ?? 0;
-    const adjustWhitespace = options.adjustWhitespace ?? true;
-    const edits = [];
-    const sessions = [];
-    for (const [cursorIndex, selection] of selections.entries()) {
-      const position = selection.getPosition();
-      const start = overwriteBefore || overwriteAfter
-        ? { lineNumber: position.lineNumber, column: Math.max(1, position.column - overwriteBefore) }
-        : { lineNumber: selection.startLineNumber, column: selection.startColumn };
-      const end = overwriteBefore || overwriteAfter
-        ? { lineNumber: position.lineNumber, column: position.column + overwriteAfter }
-        : { lineNumber: selection.endLineNumber, column: selection.endColumn };
-      const variables = this.#snippetVariables(selection, cursorIndex, options);
-      const expanded = expandSnippet(template, variables);
-      let text = expanded.text;
-      let placeholders = expanded.placeholders;
-      if (adjustWhitespace) {
-        const line = model.getLineContent(start.lineNumber);
-        const leading = line.substring(0, start.column - 1).match(/^\s*/)[0];
-        const lines = text.split('\n').map((part, i) => (i === 0
-          ? model.normalizeIndentation(part)
-          : model.normalizeIndentation(leading + part)));
-        const mapped = mapSnippetIndentation(text, lines, placeholders);
-        text = mapped.text;
-        placeholders = mapped.placeholders;
-      }
-      edits.push({
-        range: new Range(start.lineNumber, start.column, end.lineNumber, end.column),
-        text,
-        forceMoveMarkers: true,
-      });
-      sessions.push({ start, text, placeholders });
-    }
-    const firstPlaceholder = primaryPlaceholderSelections(sessions);
-    const onlyFinalAtEnd = sessions.every((session) =>
-      session.placeholders.every((placeholder) => placeholder.index === 0
-        && placeholder.ranges.every(([, end]) => end === session.text.length)));
-    const trivial = (!firstPlaceholder || onlyFinalAtEnd)
-      && overwriteAfter === 0;
-    this.executeEdits(trivial && options.source === 'suggest' ? 'modelChange' : (options.source ?? 'snippet'), edits,
-      () => firstPlaceholder ?? sessions.map((session) => {
-        const end = offsetRange(session.start, session.text, session.text.length, session.text.length);
-        return new Selection(end.startLineNumber, end.startColumn, end.endLineNumber, end.endColumn);
-      }));
+    const session = new SnippetSession(model.core, template, {
+      path: model.uri.path || '',
+      clipboard: options.clipboard ?? '',
+      now: {
+        year: now.getFullYear(),
+        month: now.getMonth() + 1,
+        date: now.getDate(),
+        weekday: now.getDay(),
+        hour: now.getHours(),
+        minute: now.getMinutes(),
+        second: now.getSeconds(),
+        millisecond: now.getMilliseconds(),
+        unixMillis: now.getTime(),
+      },
+      overwriteBefore: options.overwriteBefore ?? 0,
+      overwriteAfter,
+      adjustWhitespace: options.adjustWhitespace ?? true,
+      cursors: this.getSelections().map((selection, cursorIndex) => {
+        const position = selection.getPosition();
+        return {
+          selection: [selection.startLineNumber, selection.startColumn,
+            selection.endLineNumber, selection.endColumn],
+          position: [position.lineNumber, position.column],
+          word: model.getWordAtPosition(position)?.word ?? '',
+          selected: model.getValueInRange(selection)
+            || this.#overtyping.last[cursorIndex]?.value || '',
+          random: String(Math.floor(Math.random() * 1000000)).padStart(6, '0'),
+          randomHex: Array.from(
+            { length: 6 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join(''),
+          uuid: crypto.randomUUID?.() ?? '',
+        };
+      }),
+    });
+    const plan = session.plan();
+    const selections = plan.selections.map((range) => new Selection(...range));
+    this.executeEdits(plan.trivial && options.source === 'suggest' ? 'modelChange' : (options.source ?? 'snippet'),
+      plan.edits.map((edit) => ({
+        range: new Range(...edit.range), text: edit.text, forceMoveMarkers: true,
+      })), () => selections);
     // Placeholder decorations, from the inserted text positions. With
     // several cursors the primary session's placeholders are tracked;
-    // mirrored selections apply to its ranges.
-    const primary = sessions[0];
-    if (!primary || primary.placeholders.length === 0) {
-      // A trivial snippet inside a session merges into it (choice accept).
-      if (!this.#snippet) this.#snippet = null;
-      return;
-    }
-    const decorations = [];
-    const groups = new Map(); // index -> {ranges, choice, ids}
-    for (const placeholder of primary.placeholders) {
-      for (const [startOffset, endOffset] of placeholder.ranges) {
-        const range = offsetRange(primary.start, primary.text, startOffset, endOffset);
-        decorations.push({
-          range,
-          options: {
-            description: `snippet-placeholder-${Math.min(4, Math.abs(placeholder.index) + 1)}`,
-            className: placeholder.index === 0 ? 'finish-snippet-placeholder' : 'snippet-placeholder',
-            stickiness: 0, // AlwaysGrowsWhenTypingAtEdges
-          },
-          _placeholder: placeholder,
-        });
-      }
-    }
-    const ids = this.deltaDecorations([], decorations);
-    let at = 0;
-    for (const placeholder of primary.placeholders) {
-      const group = groups.get(placeholder.index) ?? { index: placeholder.index, ids: [], choice: placeholder.choice };
-      for (let i = 0; i < placeholder.ranges.length; i++) group.ids.push(ids[at++]);
-      if (placeholder.choice) group.choice = placeholder.choice;
-      groups.set(placeholder.index, group);
-    }
-    const ordered = [...groups.values()].sort((a, b) =>
-      (a.index === 0 ? Infinity : a.index) - (b.index === 0 ? Infinity : b.index));
-    this.#snippet = {
-      groups: ordered,
-      groupIndex: -1,
-      version: model.getVersionId(),
-      ids,
-      moving: false,
-    };
+    // mirrored selections apply to its ranges. Without any, a session
+    // under way goes on (choice accept).
+    if (session.tabstops === 0) return;
+    const ids = this.deltaDecorations([], plan.marks.map((mark) => ({
+      range: new Range(...mark.range),
+      options: {
+        description: `snippet-placeholder-${mark.level}`,
+        className: mark.finish ? 'finish-snippet-placeholder' : 'snippet-placeholder',
+        stickiness: 0, // AlwaysGrowsWhenTypingAtEdges
+      },
+    })));
+    session.startAt(model.getVersionId());
+    this.#snippet = { session, ids, moving: false };
     this.#snippetMove(1);
   }
 
-  #snippetVariables(selection, cursorIndex, options) {
-    const model = this.#model;
-    const position = selection.getPosition();
-    const now = new Date();
-    const pad = (v, n = 2) => String(v).padStart(n, '0');
-    const path = model.uri.path || '';
-    const filename = path.split('/').pop() ?? '';
-    const word = model.getWordAtPosition(position)?.word ?? '';
-    const selectedText = model.getValueInRange(selection)
-      || this.#overtyping.last[cursorIndex]?.value || '';
-    return {
-      SELECTION: selectedText,
-      TM_SELECTED_TEXT: selectedText,
-      TM_CURRENT_LINE: model.getLineContent(position.lineNumber),
-      TM_CURRENT_WORD: word,
-      TM_LINE_INDEX: String(position.lineNumber - 1),
-      TM_LINE_NUMBER: String(position.lineNumber),
-      TM_FILENAME: filename,
-      TM_FILENAME_BASE: filename.replace(/\.[^.]*$/, ''),
-      TM_DIRECTORY: path.split('/').slice(0, -1).join('/'),
-      TM_DIRECTORY_BASE: path.split('/').slice(-2, -1)[0] ?? '',
-      TM_FILEPATH: path,
-      RELATIVE_FILEPATH: path.replace(/^\//, ''),
-      CLIPBOARD: options.clipboard ?? '',
-      CURRENT_YEAR: String(now.getFullYear()),
-      CURRENT_YEAR_SHORT: pad(now.getFullYear() % 100),
-      CURRENT_MONTH: pad(now.getMonth() + 1),
-      CURRENT_DATE: pad(now.getDate()),
-      CURRENT_HOUR: pad(now.getHours()),
-      CURRENT_MINUTE: pad(now.getMinutes()),
-      CURRENT_SECOND: pad(now.getSeconds()),
-      CURRENT_MILLISECOND: pad(now.getMilliseconds(), 3),
-      CURRENT_DAY_NAME: now.toLocaleDateString('en-US', { weekday: 'long' }),
-      CURRENT_DAY_NAME_SHORT: now.toLocaleDateString('en-US', { weekday: 'short' }),
-      CURRENT_MONTH_NAME: now.toLocaleDateString('en-US', { month: 'long' }),
-      CURRENT_MONTH_NAME_SHORT: now.toLocaleDateString('en-US', { month: 'short' }),
-      CURRENT_SECONDS_UNIX: String(Math.floor(now.getTime() / 1000)),
-      CURRENT_MILLISECONDS_UNIX: String(now.getTime()),
-      RANDOM: String(Math.floor(Math.random() * 1000000)).padStart(6, '0'),
-      RANDOM_HEX: Array.from({ length: 6 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join(''),
-      UUID: crypto.randomUUID?.() ?? '',
-      CURSOR_INDEX: String(cursorIndex),
-      CURSOR_NUMBER: String(cursorIndex + 1),
-    };
-  }
-
-  #snippetGroupRanges(group) {
-    return group.ids
-      .map((id) => this.#model.getDecorationRange(id))
+  /** The ranges of the tabstop group at `place`, or the current one. */
+  #snippetGroupRanges(snippet, place) {
+    return Array.from(snippet.session.groupMarks(place) ?? [])
+      .map((mark) => this.#model.getDecorationRange(snippet.ids[mark]))
       .filter(Boolean)
       .map((range) => new Selection(range.startLineNumber, range.startColumn,
         range.endLineNumber, range.endColumn));
   }
 
   #snippetMove(delta) {
-    const session = this.#snippet;
-    if (!session) return false;
-    let index = session.groupIndex + delta;
-    while (index >= 0 && index < session.groups.length) {
-      const group = session.groups[index];
-      const ranges = this.#snippetGroupRanges(group);
-      {
-        session.groupIndex = index;
-        session.moving = true;
-        this.setSelections(ranges.length ? ranges : [this.getSelection()], 'api');
-        session.moving = false;
-        if (group.choice) this.#snippetChoice(group, ranges[0]);
-        if (index === session.groups.length - 1 && group.index === 0) {
-          // The final tabstop ends the session once reached by moving.
-          if (delta > 0 && session.groups.length > 1) this.#snippetCancel(true);
-        }
-        return true;
-      }
-      index += delta;
+    const snippet = this.#snippet;
+    if (!snippet) return false;
+    const move = snippet.session.step(delta);
+    if (move.group === undefined) {
+      if (move.cancel) this.#snippetCancel(true);
+      return false;
     }
-    if (delta > 0) this.#snippetCancel(true);
-    return false;
+    const ranges = this.#snippetGroupRanges(snippet, move.group);
+    snippet.moving = true;
+    this.setSelections(ranges.length ? ranges : [this.getSelection()], 'api');
+    snippet.moving = false;
+    if (move.choice) this.#snippetChoice(move.choice, ranges[0]);
+    // The final tabstop ends the session once reached by moving.
+    if (move.finish) this.#snippetCancel(true);
+    return true;
   }
 
-  #snippetChoice(group, range) {
+  #snippetChoice(choice, range) {
     if (!range) return;
     const current = this.#model.getValueInRange(range);
     const provider = {
-      provideCompletionItems: () => ({
-        suggestions: group.choice.map((option, i) => ({
-          label: option,
-          kind: 13,
-          insertText: option,
-          sortText: 'a'.repeat(i + 1),
-          filterText: group.choice.includes(current) ? `${current}_${option}` : option,
-          range: { insert: range, replace: range },
-          command: { id: 'jumpToNextSnippetPlaceholder' },
-        })),
-      }),
+      provideCompletionItems: () => {
+        const keys = snippetChoiceKeys(choice, current);
+        return {
+          suggestions: choice.map((option, i) => ({
+            label: option,
+            kind: 13,
+            insertText: option,
+            sortText: keys[i][1],
+            filterText: keys[i][0],
+            range: { insert: range, replace: range },
+            command: { id: 'jumpToNextSnippetPlaceholder' },
+          })),
+        };
+      },
     };
     const registration = completionProviders.register('*', provider);
     this.#suggestTrigger({ auto: false, providerFilter: new Set([registration.entry]) })
@@ -7536,26 +7388,22 @@ export class StandaloneEditor {
   }
 
   #snippetCursorChanged(e) {
-    const session = this.#snippet;
-    if (!session || session.moving) return;
-    const group = session.groups[session.groupIndex];
-    if (!group) return;
-    const ranges = this.#snippetGroupRanges(group);
+    const snippet = this.#snippet;
+    if (!snippet || snippet.moving) return;
+    if (!snippet.session.groupMarks()) return;
+    const ranges = this.#snippetGroupRanges(snippet).flatMap((range) => [
+      range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn]);
     const position = e.selection.getPosition();
-    const inside = ranges.some((range) => range.containsPosition(position)
-      || (range.startLineNumber === position.lineNumber
-        && position.column >= range.startColumn && position.column <= range.endColumn));
-    if (!inside) this.#snippetCancel(true);
+    if (!snippetCursorInside(ranges, position.lineNumber, position.column)) {
+      this.#snippetCancel(true);
+    }
   }
 
   #snippetContentChanged(e) {
-    const session = this.#snippet;
-    if (!session) return;
-    if (e.isFlush) {
-      this.#snippetCancel(true);
-      return;
-    }
-    if (e.isUndoing && this.#model.getVersionId() < session.version) {
+    const snippet = this.#snippet;
+    if (!snippet) return;
+    if (snippet.session.endsOnChange(
+      !!e.isFlush, !!e.isUndoing, this.#model.getVersionId())) {
       this.#snippetCancel(true);
     }
   }

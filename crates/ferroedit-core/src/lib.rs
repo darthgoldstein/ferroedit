@@ -71,6 +71,7 @@ pub mod quick_access;
 pub mod quick_input_session;
 pub mod suggest;
 pub mod suggest_session;
+pub mod snippet_session;
 mod text_change;
 pub mod text_search;
 pub mod unicode_table;

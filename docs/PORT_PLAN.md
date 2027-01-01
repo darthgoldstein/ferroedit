@@ -1,6 +1,6 @@
 # Port plan: Monaco to Rust/WebAssembly, one-to-one
 
-Status: milestones 0 to 5 are done; milestone 6 (view and input) is implemented with the recorded gaps in its entry (section 7) and section 10; milestone 7's contrib scope is complete except the explicitly ruled milestone 8/9 items; milestone 8's pinned components are wired in with the recorded gaps in its entry (section 7) and section 10; milestone 9 (full API) is closed at 445 of 465 declarations ported, the pixel gate enforced at 11 of 11, and the remaining 20 declarations evidence-noted and ruled below (section 10). Milestone 10 slice 1 is landed: the base/platform audit finds no VS Code-only files in the package (319 of 319 assigned to milestones 1/4/6/7/8 and reached from the editor entries), the OUTSIDE_EDITOR drag target and selection drag-and-drop are ported (446 of 465 declarations), and the other ruled declarations are evidence-closed as types-only with no standalone surface; whether any pure platform layer beyond the package is wanted is the owner's decision. Milestone 11 (a Rust TypeScript language service replacing the pinned one) is done (2027-01-01), apart from threading, which awaits the owner's decision; next is milestone 12. This document
+Status: milestones 0 to 5 are done; milestone 6 (view and input) is implemented with the recorded gaps in its entry (section 7) and section 10; milestone 7's contrib scope is complete except the explicitly ruled milestone 8/9 items; milestone 8's pinned components are wired in with the recorded gaps in its entry (section 7) and section 10; milestone 9 (full API) is closed at 445 of 465 declarations ported, the pixel gate enforced at 11 of 11, and the remaining 20 declarations evidence-noted and ruled below (section 10). Milestone 10 slice 1 is landed: the base/platform audit finds no VS Code-only files in the package (319 of 319 assigned to milestones 1/4/6/7/8 and reached from the editor entries), the OUTSIDE_EDITOR drag target and selection drag-and-drop are ported (446 of 465 declarations), and the other ruled declarations are evidence-closed as types-only with no standalone surface; whether any pure platform layer beyond the package is wanted is the owner's decision. Milestone 11 (a Rust TypeScript language service replacing the pinned one) is done (2027-01-01), without threading, which the owner dropped; next is milestone 12. This document
 defines what "one-to-one" means, which parts are ported and which are reused unchanged, and what gates each milestone.
 Anything that would be an approximation is either a gate that must
 close or a named decision for the owner.
@@ -1453,7 +1453,7 @@ divergences.
     conformance against the pinned JS worker, startup/latency/memory
     benchmarks against it on large TypeScript files, and the pinned
     file removed only when the Rust service matches it.
-    Threading (owner decision 2026-12-26): internal only, no Monaco
+    Threading (owner decision 2026-12-26, dropped 2027-01-01, see below): internal only, no Monaco
     API addition. Design the checker for parallel per-file checking
     from the start (hard to retrofit); ship single-threaded first for
     exactness; then enable WASM threads only when SharedArrayBuffer is
@@ -1603,12 +1603,12 @@ divergences.
     inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally.
-    Done (2027-01-01) apart from threading (below), with these differences and gaps recorded above: a JSDoc tag name ending
+    Done (2027-01-01), without threading (below), with these differences and gaps recorded above: a JSDoc tag name ending
     in `-` where its comment ends (TypeScript never returns; for the owner to rule on), the
     structural print where TypeScript overflows its stack, a private name's symbol id, no
     `parseJsonText` and only the `ParseAll` JSDoc mode (neither reached by the worker), and the
     three quick fixes that need a config file.
-    Threading, for the owner to rule on: not built. Every request of Monaco's worker names one
+    Threading: left out (owner decision 2027-01-01, replacing that of 2026-12-26). Every request of Monaco's worker names one
     file, so checking files in parallel would speed no request up, and separate checkers would not
     give Monaco's text: TypeScript orders union members by when each type was first made, so after
     another file has used `"y"` Monaco prints `'"y" | "x"'` where a checker of the one file prints

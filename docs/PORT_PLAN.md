@@ -1498,16 +1498,13 @@ divergences.
     checker, suggestion diagnostics, quick info, definition, signature
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
-    compiler. Cases that match, by `--feature` (2026-12-28, one sweep at
-    639ba63): diagnostics, suggestions and locations 465 of 465 each,
-    files and globals 27 of 27 each, corpus 782 of 782, quickinfo 469 of
-    469, definition 468 of 468 (1 skipped), signaturehelp 466 of 466,
-    completions 476 of 476 (2 skipped), references, rename and highlights
-    483 of 483 each, inlayhints 474 of 474, codefixes 538 of 540 (5
-    skipped) and options 44 of 44. That is 6,615 of 6,617 cases; the two
-    that differ are both quick-fix formatting. All 779 broken-code quick
-    fix cases (`WIDE=1`, 3 skipped) match too. A skipped case is one
-    where the pinned compiler itself throws.
+    compiler. Cases that match, by `--feature` (2027-01-01): diagnostics 520 of 520,
+    suggestions and locations 485 of 485 each, files and globals 27 of 27 each, corpus 782 of
+    782, quickinfo 493 of 493, definition 492 of 492 (1 skipped), signaturehelp 490 of 490,
+    completions 500 of 500 (2 skipped), references, rename and highlights 507 of 507 each,
+    inlayhints 498 of 498, codefixes 608 of 608 (5 skipped) and options 44 of 44. That is 6,972
+    of 6,972 cases. All 779 broken-code quick fix cases (`WIDE=1`, 3 skipped) match too. A
+    skipped case is one where the pinned compiler itself throws.
     Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
     b3496db). `web/rust-ts.worker.js` serves Monaco's worker methods
     from two modules: `ferroedit-ts-wasm-syntax` (611KB, 201KB

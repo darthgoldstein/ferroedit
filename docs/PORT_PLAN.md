@@ -1476,9 +1476,10 @@ divergences.
     binder writes and every bind diagnostic, under six sets of compiler
     options: 9,165 of 9,165 cases (1 more where TypeScript throws), and
     6 further seeds of 30,000 mutations.
-    One deliberate difference, for the owner to rule on: TypeScript
-    5.9.3 never returns from a JSDoc tag name that ends with `-` where
-    its comment ends (`/** @ts-*/`), because `scanJsDocToken` tests
+    One deliberate difference, decided by the owner (2027-01-01: keep
+    it): TypeScript 5.9.3 never returns from a JSDoc tag name that ends
+    with `-` where its comment ends (`/** @ts-*/`), because
+    `scanJsDocToken` tests
     `pos < end && isIdentifierPart(char) || char === '-'`. The port
     stops at the comment's end; the two oracle runs leave such inputs
     out and count them.
@@ -1604,7 +1605,7 @@ divergences.
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally.
     Done (2027-01-01), without threading (below), with these differences and gaps recorded above: a JSDoc tag name ending
-    in `-` where its comment ends (TypeScript never returns; for the owner to rule on), the
+    in `-` where its comment ends (TypeScript never returns; the owner decided on 2027-01-01 to keep the difference), the
     structural print where TypeScript overflows its stack, a private name's symbol id, no
     `parseJsonText` and only the `ParseAll` JSDoc mode (neither reached by the worker), and the
     three quick fixes that need a config file.

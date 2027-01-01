@@ -71,6 +71,11 @@ impl<'p> Checker<'p> {
         (!text.is_empty()).then(|| vec![text])
     }
 
+    /// `getTextOfJSDocComment`
+    pub(crate) fn js_doc_comment_text(&mut self, node: Node) -> Option<Vec<u16>> {
+        self.comment_parts(node).map(|parts| parts.concat())
+    }
+
     fn link_parts(&mut self, link: Node) -> Parts {
         let prefix = match self.kind(link) {
             k::JS_DOC_LINK => "{@link ",

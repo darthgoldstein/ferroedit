@@ -117,6 +117,9 @@ pub trait DeclarationResolver {
     fn has_external_references(&mut self, member: NodeId) -> bool;
     /// The names assigned to a function, each with the assignment that declares it.
     fn container_function_properties(&mut self, node: NodeId) -> Vec<(Vec<u16>, NodeId)>;
+    /// The statements of a JavaScript file's declarations, which its symbols say
+    /// (`getDeclarationStatementsForSourceFile`).
+    fn javascript_statements(&mut self, factory: &mut Factory, bundled: bool) -> Vec<NodeId>;
 }
 
 pub struct DeclarationOptions {
@@ -1864,11 +1867,15 @@ pub(super) fn transform(
         diagnostics: Vec::new(),
         made: HashSet::default(),
     };
-    let mut statements = Vec::new();
-    for statement in t.elements(root, F::Statements) {
-        t.statement(statement, &mut statements);
-    }
-    let mut combined = t.replace_late_painted(statements);
+    let mut combined = if options.javascript {
+        t.resolver.javascript_statements(t.f, options.bundled)
+    } else {
+        let mut statements = Vec::new();
+        for statement in t.elements(root, F::Statements) {
+            t.statement(statement, &mut statements);
+        }
+        t.replace_late_painted(statements)
+    };
     let slot = match &options.module_name {
         // In one file for all, a module is declared by its name.
         Some(name) => {
@@ -1879,6 +1886,9 @@ pub(super) fn transform(
             let module = t.f.make(k::MODULE_DECLARATION, &[(F::Modifiers, modifiers), (F::Name, name), (F::Body, body)]);
             t.f.list(vec![module])
         }
+        // A JavaScript file's statements are made anew, without the range of the file's, so
+        // the comments at its end are not carried over.
+        None if options.javascript => t.f.list(combined),
         None => {
             if external && (!t.has_module_indicator || t.needs_scope_fix && !t.has_scope_marker) {
                 combined.push(t.empty_exports());
@@ -1945,7 +1955,7 @@ impl Declarations<'_> {
                 return self.source_text(name);
             }
             if self.kind(fallback) == k::EXPORT_ASSIGNMENT {
-                let equals = self.f.tree.node(fallback).aux != 0;
+                let equals = self.f.tree.node(fallback).bits & ferroedit_ts_syntax::ast::bits::EXPORT_EQUALS != 0;
                 return wide(if equals { "export=" } else { "default" });
             }
         }

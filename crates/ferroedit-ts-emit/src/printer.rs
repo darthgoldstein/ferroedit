@@ -512,8 +512,15 @@ impl<'a> Printer<'a> {
         self.leading_comments_of_node(n, flags, range);
         if let Some(info) = self.info(n) {
             for comment in &info.leading_comments {
-                self.writer.write_comment(&[units("/*"), comment.clone(), units("*/")].concat());
-                self.space();
+                // A trailing line feed marks a comment that ends its line.
+                let line = comment.last() == Some(&10);
+                let comment = &comment[..comment.len() - usize::from(line)];
+                self.writer.write_comment(&[units("/*"), comment.to_vec(), units("*/")].concat());
+                if line {
+                    self.writer.write_line(false);
+                } else {
+                    self.space();
+                }
             }
         }
         if flags & ef::NO_NESTED_COMMENTS != 0 {

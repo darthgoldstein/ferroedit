@@ -651,6 +651,35 @@ impl<'p> Checker<'p> {
                 text.extend(utf16("; }"));
                 Printed::atom(text)
             }
+            // A comment's `import()` type is written back into a declaration file as it stands.
+            k::IMPORT_TYPE
+                if self.tracked_symbols.is_some()
+                    && self.is_in_js_file(node)
+                    && self.child(node, F::Attributes).is_none()
+                    && self.child(node, F::Argument).is_some() =>
+            {
+                let type_of = self.tree(node).node(node.id).bits & ferroedit_ts_syntax::ast::bits::TYPE_OF != 0;
+                let mut text = utf16(if type_of { "typeof import(" } else { "import(" });
+                let argument = self.child(node, F::Argument);
+                let literal = if self.kind(argument) == k::LITERAL_TYPE { self.child(argument, F::Literal) } else { argument };
+                let written = self.text_of_node(literal);
+                text.extend(self.marked(literal, written, builder));
+                text.push(u16::from(b')'));
+                let qualifier = self.child(node, F::Qualifier);
+                if qualifier.is_some() {
+                    text.push(u16::from(b'.'));
+                    let written = self.text_of_node(qualifier);
+                    text.extend(self.marked(qualifier, written, builder));
+                }
+                let arguments = self.elements(node, F::TypeArguments);
+                if !arguments.is_empty() {
+                    let printed = self.reuse_types(arguments, builder, failed);
+                    text.push(u16::from(b'<'));
+                    text.extend(join(printed.into_iter().map(|p| p.text).collect(), ", "));
+                    text.push(u16::from(b'>'));
+                }
+                Printed::atom(self.marked(node, text, builder))
+            }
             k::IMPORT_TYPE => return None,
             _ => {
                 let (t, _) = self.reused_node_type(node, builder);
@@ -813,7 +842,7 @@ impl<'p> Checker<'p> {
         } else {
             Vec::new()
         };
-        let question = if self.child(member, F::QuestionToken).is_some() { "?" } else { "" };
+        let question = self.marked_token(member, F::QuestionToken, "?", builder);
         let type_node = self.type_node(member);
         let annotation = |checker: &mut Self, builder: &mut Builder, failed: &mut bool| {
             if type_node.is_some() {
@@ -825,7 +854,7 @@ impl<'p> Checker<'p> {
         match kind {
             k::PROPERTY_SIGNATURE => {
                 let t = annotation(self, builder, failed);
-                text.extend(concat(&[&name, &utf16(question), &utf16(": "), &t]));
+                text.extend(concat(&[&name, &question, &utf16(": "), &t]));
             }
             k::INDEX_SIGNATURE => {
                 let parameters = self.parameters_of(member);
@@ -849,11 +878,11 @@ impl<'p> Checker<'p> {
                 }
                 let head = self.reuse_signature_head(member, builder, failed);
                 let t = annotation(self, builder, failed);
-                text.extend(concat(&[&name, &utf16(question), &head, &utf16(": "), &t]));
+                text.extend(concat(&[&name, &question, &head, &utf16(": "), &t]));
             }
         }
         text.push(u16::from(b';'));
-        text
+        self.marked(member, text, builder)
     }
 }
 

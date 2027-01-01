@@ -469,7 +469,7 @@ function corpus() {
 }
 FEATURES.corpus = { onDemand: true, cases: corpus, expected: FEATURES.diagnostics.expected };
 // Declaration files are being ported: this shows what is left.
-FEATURES.declarations = { onDemand: true, cases: () => require('./ts-check-declarations.cjs')(), expected: FEATURES.emit.expected };
+FEATURES.declarations = { onDemand: true, cases: () => [...require('./ts-check-declarations.cjs')(), ...require('./ts-check-js-declarations.cjs')()], expected: FEATURES.emit.expected };
 
 function cases() {
   return require('./ts-check-cases.cjs')();

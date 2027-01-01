@@ -1051,13 +1051,21 @@ fn declaration_name(program: &Program, name: &str) -> Option<String> {
     let options = &program.options;
     let lower = name.to_ascii_lowercase();
     let directory = options.text("declarationDir").or_else(|| options.text("outDir"));
-    let extensions = [(".mts", ".d.mts"), (".cts", ".d.cts"), (".tsx", ".d.ts"), (".ts", ".d.ts")];
+    let extensions = [
+        (".mts", ".d.mts"), (".cts", ".d.cts"), (".tsx", ".d.ts"), (".ts", ".d.ts"),
+        (".mjs", ".d.mts"), (".cjs", ".d.cts"), (".jsx", ".d.ts"), (".js", ".d.ts"),
+    ];
     let (extension, to) = extensions.iter().find(|(e, _)| lower.ends_with(e))?;
     let path = match directory {
         Some(directory) => path_in(program, name, directory),
         None => name.to_string(),
     };
     Some(format!("{}{to}", &path[..path.len() - extension.len()]))
+}
+
+fn is_javascript(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".js", ".jsx", ".mjs", ".cjs"].iter().any(|e| lower.ends_with(e))
 }
 
 /// The module format a file is written in (`getEmitModuleFormatOfFile`). The worker has no
@@ -1135,13 +1143,15 @@ impl Checker<'_> {
             return EmitOutput::nothing(false);
         }
         let Some(output) = output_name(program, name) else { return EmitOutput::nothing(true) };
-        if blocked(program, &output) {
+        // The declarations of a file are written even where its JavaScript cannot be.
+        let overwrites = blocked(program, &output);
+        if overwrites && !(declarations && is_javascript(name)) {
             return EmitOutput::nothing(true);
         }
         let mut files = Vec::new();
-        let mut skipped = no_emit;
+        let mut skipped = no_emit || overwrites;
         let mut diagnostics = Vec::new();
-        if !declarations_only {
+        if !declarations_only && !overwrites {
             let inline = options.text("inlineSourceMap").is_some();
             // A `.json` file written on its own has no source map.
             let mapped = (inline || options.text("sourceMap").is_some()) && !output.ends_with(".json");
@@ -1200,7 +1210,6 @@ impl Checker<'_> {
         let mut outputs = Vec::new();
         for &file in &files {
             let source = &program.files[file];
-            // Those of JavaScript files are not ported.
             if declaration_name(program, &source.file_name).is_none() {
                 return (Vec::new(), true, said);
             }
@@ -1209,7 +1218,7 @@ impl Checker<'_> {
                 strip_internal: options.text("stripInternal").is_some(),
                 strict_null_checks: self.strict_null_checks(),
                 isolated: options.text("isolatedDeclarations").is_some(),
-                javascript: false,
+                javascript: is_javascript(&source.file_name),
                 bundled: true,
                 module_name: module_name_of(program, file).filter(|_| module),
             };
@@ -1292,7 +1301,6 @@ impl Checker<'_> {
         let source = &program.files[file];
         let options = &program.options;
         let name = &source.file_name;
-        // Those of JavaScript files are not ported.
         let Some(output) = declaration_name(program, name) else { return (Vec::new(), true, Vec::new()) };
         if source.tree.is_declaration_file {
             return (Vec::new(), false, Vec::new());
@@ -1302,7 +1310,7 @@ impl Checker<'_> {
         }
         let mut out = {
             let settings = DeclarationOptions { strip_internal: options.text("stripInternal").is_some(), strict_null_checks: self.strict_null_checks(), isolated: options.text("isolatedDeclarations").is_some(),
-                javascript: false, bundled: false, module_name: None };
+                javascript: is_javascript(name), bundled: false, module_name: None };
             let mut resolver = DeclarationFile::new(self, file as u32);
             declarations(&source.tree, &source.text, &mut resolver, &settings)
         };
@@ -1349,7 +1357,7 @@ impl Checker<'_> {
         let source = &program.files[file];
         let options = &program.options;
         // Those of JavaScript files are not ported.
-        if source.tree.is_declaration_file || declaration_name(program, &source.file_name).is_none() {
+        if source.tree.is_declaration_file || is_javascript(&source.file_name) || declaration_name(program, &source.file_name).is_none() {
             return Vec::new();
         }
         self.check_source_file(file as u32);

@@ -14,6 +14,7 @@ use ferroedit_ts_syntax::utilities as u;
 mod reuse;
 
 use super::data::*;
+use super::declaration_emit::Tracked;
 use super::declared::utf16;
 use super::properties::is_numeric_literal_name;
 use super::Checker;
@@ -110,6 +111,14 @@ impl Printed {
     }
 }
 
+/// The parts of a signature, as written.
+#[derive(Default)]
+pub(crate) struct SignatureParts {
+    pub type_parameters: Vec<Vec<u16>>,
+    pub parameters: Vec<Vec<u16>>,
+    pub result: Vec<u16>,
+}
+
 struct Builder {
     flags: u32,
     length: usize,
@@ -138,6 +147,8 @@ struct Builder {
     signature_type_arguments: bool,
     /// The properties of reverse mapped types being written, innermost last.
     reverse_mapped: Vec<SymbolId>,
+    /// What a signature written apart came to.
+    parts: Option<SignatureParts>,
 }
 
 fn join(parts: Vec<Vec<u16>>, separator: &str) -> Vec<u16> {
@@ -268,6 +279,7 @@ impl<'p> Checker<'p> {
             reverse_mapped: Vec::new(),
             mark: false,
             reusing: Vec::new(),
+            parts: None,
         };
         let mut text = self.print_type(t, &mut builder).text;
         let limit = 2 * if no_truncation { NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH } else { MAXIMUM_TRUNCATION_LENGTH };
@@ -339,6 +351,7 @@ impl<'p> Checker<'p> {
             reverse_mapped: Vec::new(),
             mark: false,
             reusing: Vec::new(),
+            parts: None,
         }
     }
 
@@ -366,6 +379,87 @@ impl<'p> Checker<'p> {
             self.cannot_be_declared(Problem::Truncation);
         }
         text
+    }
+
+    /// The type of a symbol as the declaration file of a JavaScript file writes it
+    /// (`serializeTypeForDeclaration`): as written where it can be.
+    pub(crate) fn declaration_symbol_type_text(&mut self, symbol: SymbolId, t: TypeId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        if self.flags(t) & tf::UNIQUE_ES_SYMBOL != 0 && self.ty(t).symbol == symbol {
+            builder.flags |= tff::ALLOW_UNIQUE_ES_SYMBOL_TYPE;
+        }
+        let mut declaration = self.symbol(symbol).value_declaration;
+        if declaration.is_none() {
+            let declarations = self.symbol(symbol).declarations.clone();
+            declaration = declarations
+                .iter()
+                .copied()
+                .find(|&d| self.get_effective_type_annotation_node(d).is_some())
+                .or_else(|| declarations.first().copied())
+                .unwrap_or(Node::NONE);
+        }
+        let written = if declaration.is_some() && !matches!(self.kind(declaration), k::GET_ACCESSOR | k::SET_ACCESSOR | k::FUNCTION_DECLARATION | k::CLASS_DECLARATION) {
+            self.get_effective_type_annotation_node(declaration)
+        } else {
+            Node::NONE
+        };
+        // A literal that gives a constant its type keeps its place.
+        if written.is_none() && declaration.is_some() && matches!(self.kind(declaration), k::VARIABLE_DECLARATION | k::PROPERTY_DECLARATION) {
+            let initializer = self.initializer(declaration);
+            if initializer.is_some()
+                && matches!(self.kind(initializer), k::NUMERIC_LITERAL | k::STRING_LITERAL | k::BIG_INT_LITERAL | k::TRUE_KEYWORD | k::FALSE_KEYWORD)
+                && self.flags(t) & tf::LITERAL != 0
+            {
+                let text = self.print_type(t, &mut builder).text;
+                return self.marked(initializer, text, &builder);
+            }
+        }
+        let reused = if written.is_some() {
+            self.reuse_annotation(declaration, written, t, false, &mut builder)
+        } else if declaration.is_some() {
+            self.reuse_asserted_type(declaration, t, &mut builder)
+        } else {
+            None
+        };
+        match reused {
+            Some(reused) => reused.text,
+            None => self.print_type(t, &mut builder).text,
+        }
+    }
+
+    pub(crate) fn declaration_signature_parts(&mut self, signature: SignatureId, enclosing: Node) -> SignatureParts {
+        let mut builder = self.declaration_builder(enclosing);
+        self.print_signature(signature, SignatureShape::Parts, &mut builder);
+        builder.parts.take().unwrap_or_default()
+    }
+
+    pub(crate) fn declaration_type_parameter_text(&mut self, t: TypeId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        self.print_type_parameter(t, &mut builder)
+    }
+
+    /// What a type alias is, written out and not by its own name (`InTypeAlias`).
+    pub(crate) fn declaration_alias_body_text(&mut self, t: TypeId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        builder.flags |= tff::IN_TYPE_ALIAS;
+        self.print_type(t, &mut builder).text
+    }
+
+    pub(crate) fn declaration_index_text(&mut self, info: IndexInfoId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        self.print_index_signature(info, &mut builder, false)
+    }
+
+    pub(crate) fn declaration_property_name(&mut self, property: SymbolId, enclosing: Node) -> Vec<u16> {
+        self.print_property_name(property, enclosing)
+    }
+
+    /// `symbolToName` of a symbol in a declaration file.
+    pub(crate) fn declaration_symbol_text(&mut self, symbol: SymbolId, enclosing: Node, meaning: u32) -> Vec<u16> {
+        if let Some(tracked) = self.tracked_symbols.as_mut() {
+            tracked.push(Tracked::Symbol(symbol, meaning));
+        }
+        self.symbol_to_display(symbol, enclosing, meaning)
     }
 
     /// The return type, or type predicate, of a signature as a declaration file writes it.
@@ -630,6 +724,7 @@ impl<'p> Checker<'p> {
             reverse_mapped: Vec::new(),
             mark: false,
             reusing: Vec::new(),
+            parts: None,
         };
         let shape = if construct { SignatureShape::Construct } else { SignatureShape::Call };
         let mut text = self.print_signature(signature, shape, &mut builder).text;
@@ -1879,7 +1974,7 @@ impl<'p> Checker<'p> {
             None
         };
         let data_type_parameters = self.signatures[signature as usize].type_parameters.clone();
-        let type_parameters = match data_type_parameters {
+        let type_parameter_list: Vec<Vec<u16>> = match data_type_parameters {
             _ if target_parameters.is_some() => {
                 let parameters = target_parameters.unwrap_or_else(super::data::empty_list);
                 let mut printed = Vec::new();
@@ -1887,12 +1982,9 @@ impl<'p> Checker<'p> {
                     let argument = self.instantiate_type(parameter, mapper);
                     printed.push(self.print_type(argument, builder).text);
                 }
-                concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
+                printed
             }
-            Some(parameters) if !parameters.is_empty() => {
-                let printed: Vec<Vec<u16>> = parameters.iter().map(|&p| self.print_type_parameter(p, builder)).collect();
-                concat(&[&utf16("<"), &join(printed, ", "), &utf16(">")])
-            }
+            Some(parameters) if !parameters.is_empty() => parameters.iter().map(|&p| self.print_type_parameter(p, builder)).collect(),
             _ => Vec::new(),
         };
         let mut parameters: Vec<Vec<u16>> = expanded.into_iter().map(|p| self.print_parameter(p, builder)).collect();
@@ -1901,7 +1993,7 @@ impl<'p> Checker<'p> {
             let printed = self.print_parameter(Parameter::Symbol(this_parameter), builder);
             parameters.insert(0, printed);
         }
-        let parameters = concat(&[&utf16("("), &join(parameters, ", "), &utf16(")")]);
+        let parameter_list = parameters;
         let predicate = self.get_type_predicate_of_signature(signature);
         // A written predicate is kept too.
         let written_predicate = {
@@ -1960,11 +2052,22 @@ impl<'p> Checker<'p> {
                 }
             }
         };
+        if matches!(shape, SignatureShape::Parts) {
+            builder.parts = Some(SignatureParts { type_parameters: type_parameter_list, parameters: parameter_list, result });
+            return Printed::atom(Vec::new());
+        }
+        let type_parameters = if type_parameter_list.is_empty() {
+            Vec::new()
+        } else {
+            concat(&[&utf16("<"), &join(type_parameter_list, ", "), &utf16(">")])
+        };
+        let parameters = concat(&[&utf16("("), &join(parameter_list, ", "), &utf16(")")]);
         let head = concat(&[&type_parameters, &parameters]);
         let colon = utf16(": ");
         let arrow = utf16(" => ");
         let semicolon = utf16(";");
         match shape {
+            SignatureShape::Parts => unreachable!(),
             SignatureShape::FunctionType => Printed::of(Shape::Function, concat(&[&head, &arrow, &result])),
             SignatureShape::ConstructorType => {
                 let abstract_ = if self.signatures[signature as usize].flags & 4 != 0 { "abstract " } else { "" };
@@ -2380,7 +2483,14 @@ impl<'p> Checker<'p> {
             .declarations
             .iter()
             .copied()
-            .find(|&d| self.kind(d) == k::PARAMETER);
+            .find(|&d| self.kind(d) == k::PARAMETER)
+            // `getEffectiveParameterDeclaration`: a comment's `@param` stands for one.
+            .or_else(|| {
+                if self.get_check_flags(symbol) != 0 || self.symbol(symbol).flags & sf::TRANSIENT != 0 {
+                    return None;
+                }
+                self.symbol(symbol).declarations.iter().copied().find(|&d| self.kind(d) == k::JS_DOC_PARAMETER_TAG)
+            });
         let mut t = self.get_type_of_symbol(symbol);
         if let Some(declaration) = declaration {
             if self.requires_adding_implicit_undefined(declaration) {
@@ -2525,6 +2635,7 @@ impl<'p> Checker<'p> {
 
     /// `getNameOfSymbolAsWritten`.
     pub(crate) fn symbol_name_as_written(&mut self, symbol: SymbolId) -> Vec<u16> {
+        let symbol = self.remapped_references.get(&symbol).copied().unwrap_or(symbol);
         let declarations = self.symbol(symbol).declarations.clone();
         if let Some(&first) = declarations.first() {
             let named = declarations.iter().copied().find(|&d| self.name_of_declaration(d).is_some());
@@ -2756,6 +2867,8 @@ impl<'p> Checker<'p> {
 }
 
 enum SignatureShape {
+    /// The parts apart, for a declaration to be made of them.
+    Parts,
     FunctionType,
     ConstructorType,
     Call,

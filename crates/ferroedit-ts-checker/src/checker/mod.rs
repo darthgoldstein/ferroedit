@@ -14,6 +14,7 @@ mod async_function;
 mod jsdoc;
 mod declaration_emit;
 mod isolated_fixes;
+mod js_declarations;
 pub mod emit;
 mod class_conversion;
 mod es_module;
@@ -189,6 +190,8 @@ pub struct Checker<'p> {
     /// While a declaration file writes a type, the symbols it names and what each stands for
     /// there (`trackSymbol`).
     pub(crate) tracked_symbols: Option<Vec<declaration_emit::Tracked>>,
+    /// `remappedSymbolReferences`: symbols written under the name of another.
+    pub(crate) remapped_references: HashMap<SymbolId, SymbolId>,
     /// The declarations that a declaration file writes because something names them
     /// (`links.isVisible`).
     pub(crate) made_visible: HashSet<Node>,
@@ -419,6 +422,7 @@ impl<'p> Checker<'p> {
             external_aliases_only: false,
             yield_modules: false,
             tracked_symbols: None,
+            remapped_references: HashMap::default(),
             made_visible: HashSet::default(),
             auto_imports: None,
             pending_imports: Vec::new(),

@@ -398,6 +398,10 @@ impl Drop for DeclarationFile<'_, '_> {
 }
 
 impl DeclarationResolver for DeclarationFile<'_, '_> {
+    fn javascript_statements(&mut self, factory: &mut ferroedit_ts_emit::factory::Factory, bundled: bool) -> Vec<u32> {
+        super::js_declarations::statements(self.checker, factory, self.file, bundled)
+    }
+
     fn is_declaration_visible(&mut self, node: u32) -> bool {
         let node = self.at(node);
         self.checker.seen_outside(node)

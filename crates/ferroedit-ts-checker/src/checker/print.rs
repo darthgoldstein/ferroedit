@@ -413,6 +413,20 @@ impl<'p> Checker<'p> {
                 let text = self.print_type(t, &mut builder).text;
                 return self.marked(initializer, text, &builder);
             }
+            // A negative number keeps the places of the sign and of the number.
+            if initializer.is_some()
+                && self.kind(initializer) == k::PREFIX_UNARY_EXPRESSION
+                && matches!(self.kind(self.child(initializer, F::Operand)), k::NUMERIC_LITERAL | k::BIG_INT_LITERAL)
+                && self.flags(t) & tf::LITERAL != 0
+            {
+                let text = self.print_type(t, &mut builder).text;
+                if text.first() == Some(&u16::from(b'-')) {
+                    let operand = self.child(initializer, F::Operand);
+                    let number = self.marked(operand, text[1..].to_vec(), &builder);
+                    return self.marked(initializer, concat(&[&utf16("-"), &number]), &builder);
+                }
+                return text;
+            }
         }
         let reused = if written.is_some() {
             self.reuse_annotation(declaration, written, t, false, &mut builder)
@@ -425,6 +439,35 @@ impl<'p> Checker<'p> {
             Some(reused) => reused.text,
             None => self.print_type(t, &mut builder).text,
         }
+    }
+
+    /// The type of an accessor, as whichever of the pair wrote one
+    /// (`serializeTypeOfAccessor`).
+    pub(crate) fn declaration_accessor_type_text(&mut self, accessor: Node, t: TypeId, enclosing: Node) -> Vec<u16> {
+        let mut builder = self.declaration_builder(enclosing);
+        let symbol = self.get_symbol_of_declaration(accessor);
+        let other = if self.kind(accessor) == k::GET_ACCESSOR { k::SET_ACCESSOR } else { k::GET_ACCESSOR };
+        let pair = [accessor, self.get_declaration_of_kind(symbol, other)];
+        for declaration in pair {
+            if declaration.is_none() {
+                continue;
+            }
+            let written = if self.kind(declaration) == k::GET_ACCESSOR {
+                self.get_effective_return_type_node(declaration)
+            } else {
+                match self.elements(declaration, F::Parameters).first().copied() {
+                    Some(parameter) => self.get_effective_type_annotation_node(parameter),
+                    None => Node::NONE,
+                }
+            };
+            if written.is_some() {
+                if let Some(reused) = self.reuse_annotation(declaration, written, t, false, &mut builder) {
+                    return reused.text;
+                }
+                break;
+            }
+        }
+        self.print_type(t, &mut builder).text
     }
 
     pub(crate) fn declaration_signature_parts(&mut self, signature: SignatureId, enclosing: Node) -> SignatureParts {
@@ -1632,6 +1675,21 @@ impl<'p> Checker<'p> {
     /// A member of a declaration file's object type, with the documentation comments of the
     /// declaration it comes from (`preserveCommentsOn`).
     fn with_comments(&mut self, declaration: Node, member: Vec<u16>, builder: &Builder) -> Vec<u16> {
+        // What a comment's `@property` says of a member is written above it.
+        if builder.flags & WRITE_CLASS_AS_LITERAL != 0 && declaration.is_some() && self.kind(declaration) == k::JS_DOC_PROPERTY_TAG {
+            if let Some(comment) = self.js_doc_comment_text(declaration).filter(|c| !c.is_empty()) {
+                let mut out = utf16("/**\n * ");
+                for unit in comment {
+                    out.push(unit);
+                    if unit == 10 {
+                        out.extend(utf16(" * "));
+                    }
+                }
+                out.extend(utf16("\n */\n"));
+                out.extend(member);
+                return out;
+            }
+        }
         if builder.flags & WRITE_CLASS_AS_LITERAL == 0
             || declaration.is_none()
             || builder.enclosing.is_none()
@@ -2207,7 +2265,22 @@ impl<'p> Checker<'p> {
         let constraint = constraint.map(|c| {
             // As written, when the written node still says the same.
             let written = match self.get_constraint_declaration(t) {
-                Some(node) if self.get_type_from_type_node(node) == c => self.try_reuse_type_node(node, builder),
+                Some(node) if self.get_type_from_type_node(node) == c => {
+                    // A comment's braces are not written, though a declaration map has them.
+                    if self.kind(node) == k::JS_DOC_TYPE_EXPRESSION {
+                        // The type in them takes their place.
+                        let inner = self.type_node(node);
+                        let mark = std::mem::replace(&mut builder.mark, false);
+                        let printed = self.try_reuse_type_node(inner, builder);
+                        builder.mark = mark;
+                        printed.map(|mut printed| {
+                            printed.text = self.marked(node, std::mem::take(&mut printed.text), builder);
+                            printed
+                        })
+                    } else {
+                        self.try_reuse_type_node(node, builder)
+                    }
+                }
                 _ => None,
             };
             written.unwrap_or_else(|| self.print_type(c, builder)).text

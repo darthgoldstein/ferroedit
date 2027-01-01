@@ -1127,7 +1127,7 @@ impl<'p> Checker<'p> {
     pub(crate) fn is_const_context(&mut self, node: Node) -> bool {
         let parent = self.parent(node);
         let kind = self.kind(parent);
-        if matches!(kind, k::AS_EXPRESSION | k::TYPE_ASSERTION_EXPRESSION) && self.is_const_type_reference(self.type_node(parent)) {
+        if self.is_const_assertion(parent) {
             return true;
         }
         if self.is_valid_const_assertion_argument(node) {

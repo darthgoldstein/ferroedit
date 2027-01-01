@@ -806,7 +806,8 @@ impl<'p> Checker<'p> {
         let dots = self.marked_token(parameter, F::DotDotDotToken, "...", builder);
         let question = self.marked_token(parameter, F::QuestionToken, "?", builder);
         let name = self.name(parameter);
-        let name = self.print_binding_name(name);
+        let written = self.print_binding_name(name);
+        let name = self.marked(name, written, builder);
         let type_node = self.type_node(parameter);
         let t = if type_node.is_some() { self.reuse_type(type_node, builder, failed).text } else { utf16("any") };
         concat(&[&dots, &name, &question, &utf16(": "), &t])

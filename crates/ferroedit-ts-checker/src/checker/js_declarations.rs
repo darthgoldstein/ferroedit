@@ -733,6 +733,7 @@ impl Serializer<'_, '_, '_> {
             );
             let location = self.signature_location(signature);
             self.range(node, location);
+            self.overload_comment(node, signature);
             self.add_result(node, modifiers);
         }
         let flags = self.c.symbol(symbol).flags;
@@ -746,6 +747,38 @@ impl Serializer<'_, '_, '_> {
     fn parameters(&mut self, texts: Vec<Vec<u16>>) -> u32 {
         let nodes = texts.iter().map(|t| self.f.identifier(t)).collect();
         self.list(nodes)
+    }
+
+    /// The comment of an `@overload` is written above the signature it declares.
+    fn overload_comment(&mut self, node: NodeId, signature: super::data::SignatureId) {
+        let declaration = self.c.signatures[signature as usize].declaration;
+        if declaration.is_none() || self.c.kind(declaration) != k::JS_DOC_SIGNATURE {
+            return;
+        }
+        let tag = self.c.parent(declaration);
+        if self.c.kind(tag) != k::JS_DOC_OVERLOAD_TAG {
+            return;
+        }
+        let comment = self.c.parent(tag);
+        // The whole comment: skipping trivia would pass over it.
+        let (start, end) = (self.c.pos(comment) as usize, self.c.end(comment) as usize);
+        let written = self.c.program.files[comment.file as usize].text[start..end].to_vec();
+        let inner = &written[2.min(written.len())..written.len().saturating_sub(2)];
+        let mut text = Vec::new();
+        for (i, line) in inner.split(|&c| c == 10).enumerate() {
+            if i > 0 {
+                text.push(10);
+            }
+            let line = line.strip_suffix(&[13]).unwrap_or(line);
+            let blanks = line.iter().take_while(|&&c| c == 32 || c == 9).count();
+            if blanks > 0 {
+                text.push(32);
+            }
+            text.extend_from_slice(&line[blanks..]);
+        }
+        // A mark that a line break follows the comment.
+        text.push(10);
+        self.f.info(node).leading_comments.push(text);
     }
 
     /// `getSignatureTextRangeLocation`
@@ -1057,8 +1090,12 @@ impl Serializer<'_, '_, '_> {
                     self.add_result(statement, 0);
                     let left = self.f.identifier(&unique);
                     let member = self.c.name(initializer);
-                    let member = self.c.text_u16(member).to_vec();
-                    let right = self.f.identifier(&member);
+                    let right = if member.file == self.file {
+                        member.id
+                    } else {
+                        let text = self.c.text_u16(member).to_vec();
+                        self.f.identifier(&text)
+                    };
                     let qualified = self.f.make(k::QUALIFIED_NAME, &[(F::Left, left), (F::Right, right)]);
                     let name = self.f.identifier(&local);
                     let statement = self.f.make(k::IMPORT_EQUALS_DECLARATION, &[(F::Name, name), (F::ModuleReference, qualified)]);
@@ -1096,6 +1133,7 @@ impl Serializer<'_, '_, '_> {
                 let from = self.import_specifier_of(parent, module_of_target);
                 let name = self.f.identifier(&local);
                 let clause = self.f.make(k::IMPORT_CLAUSE, &[(F::Name, name)]);
+                self.type_only_import(clause, parent);
                 let statement = self.f.make(k::IMPORT_DECLARATION, &[(F::ImportClause, clause), (F::ModuleSpecifier, from)]);
                 self.add_result(statement, 0);
             }
@@ -1105,6 +1143,7 @@ impl Serializer<'_, '_, '_> {
                 let name = self.f.identifier(&local);
                 let bindings = self.f.make(k::NAMESPACE_IMPORT, &[(F::Name, name)]);
                 let clause = self.f.make(k::IMPORT_CLAUSE, &[(F::NamedBindings, bindings)]);
+                self.type_only_import(clause, declaration);
                 let statement = self.f.make(k::IMPORT_DECLARATION, &[(F::ImportClause, clause), (F::ModuleSpecifier, from)]);
                 self.add_result(statement, 0);
             }
@@ -1122,6 +1161,8 @@ impl Serializer<'_, '_, '_> {
                 let from = self.import_specifier_of(declaration, module_of_target);
                 let property = (local != verbatim).then_some(verbatim);
                 let statement = self.import_named(property, local, from);
+                let clause = self.f.tree.child(statement, F::ImportClause);
+                self.type_only_import(clause, declaration);
                 self.add_result(statement, 0);
             }
             k::EXPORT_SPECIFIER => {
@@ -1162,6 +1203,13 @@ impl Serializer<'_, '_, '_> {
         } else {
             let text = self.specifier(module);
             self.f.string(&text)
+        }
+    }
+
+    /// A comment's `@import` brings in types alone.
+    fn type_only_import(&mut self, clause: NodeId, declaration: Node) {
+        if self.c.kind(declaration) == k::JS_DOC_IMPORT_TAG {
+            self.f.tree.node_mut(clause).aux = k::TYPE_KEYWORD as _;
         }
     }
 
@@ -1587,6 +1635,7 @@ impl Serializer<'_, '_, '_> {
             let node = self.f.make(k::CONSTRUCTOR, &[(F::Parameters, parameters)]);
             let declaration = self.c.signatures[signature as usize].declaration;
             self.range(node, declaration);
+            self.overload_comment(node, signature);
             out.push(node);
         }
         out
@@ -1652,7 +1701,10 @@ impl Serializer<'_, '_, '_> {
                 let mut text = parameter_name;
                 if !omit {
                     let t = self.c.get_write_type_of_symbol(p);
-                    let type_text = self.symbol_type(p, t);
+                    let type_text = match setter {
+                        Some(setter) => self.written(|c, enclosing| c.declaration_accessor_type_text(setter, t, enclosing)),
+                        None => self.symbol_type(p, t),
+                    };
                     text.extend(utf16(": "));
                     text.extend(type_text);
                 }
@@ -1669,7 +1721,10 @@ impl Serializer<'_, '_, '_> {
                     0
                 } else {
                     let t = self.c.get_type_of_symbol(p);
-                    let text = self.symbol_type(p, t);
+                    let text = match getter {
+                        Some(getter) => self.written(|c, enclosing| c.declaration_accessor_type_text(getter, t, enclosing)),
+                        None => self.symbol_type(p, t),
+                    };
                     self.f.identifier(&text)
                 };
                 let modifier_list = self.modifiers(flag);
@@ -1755,6 +1810,7 @@ impl Serializer<'_, '_, '_> {
                     declaration
                 };
                 self.range(node, location);
+                self.overload_comment(node, signature);
                 out.push(node);
             }
             return out;

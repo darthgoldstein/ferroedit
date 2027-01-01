@@ -1762,6 +1762,12 @@ divergences.
       them exactly. `web/ferroedit.js` is 20,715 lines. The suites the layout touches pass
       (`cargo test`: 267), and the view benchmark shows no change. A suite now and then fails at
       startup when run after others, and passes alone.
+    - Where it stands (2027-01-02): each feature's main state and rules are in Rust, with the widgets.
+      Still in JavaScript: the Monaco API; provider calls, with their timers, cancellation tokens and
+      latest-request counters (folding, hints, code lens, links, colors, word highlighting, semantic
+      tokens); building the objects that providers and events take (hover parts, quick input rows,
+      hit-test targets); and routing the view's events. The counters and builders fall short of the
+      definition above. Whether to move them too is the owner's call; milestone 13 starts meanwhile.
     - Still to move for the features listed as moved: their timers, cancellation tokens and
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'

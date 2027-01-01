@@ -1,6 +1,6 @@
 # Port plan: Monaco to Rust/WebAssembly, one-to-one
 
-Status: milestones 0 to 5 are done; milestone 6 (view and input) is implemented with the recorded gaps in its entry (section 7) and section 10; milestone 7's contrib scope is complete except the explicitly ruled milestone 8/9 items; milestone 8's pinned components are wired in with the recorded gaps in its entry (section 7) and section 10; milestone 9 (full API) is closed at 445 of 465 declarations ported, the pixel gate enforced at 11 of 11, and the remaining 20 declarations evidence-noted and ruled below (section 10). Milestone 10 slice 1 is landed: the base/platform audit finds no VS Code-only files in the package (319 of 319 assigned to milestones 1/4/6/7/8 and reached from the editor entries), the OUTSIDE_EDITOR drag target and selection drag-and-drop are ported (446 of 465 declarations), and the other ruled declarations are evidence-closed as types-only with no standalone surface; whether any pure platform layer beyond the package is wanted is the owner's decision. Milestone 11 (a Rust TypeScript language service replacing the pinned one) is done (2027-01-01); next is milestone 12. This document
+Status: milestones 0 to 5 are done; milestone 6 (view and input) is implemented with the recorded gaps in its entry (section 7) and section 10; milestone 7's contrib scope is complete except the explicitly ruled milestone 8/9 items; milestone 8's pinned components are wired in with the recorded gaps in its entry (section 7) and section 10; milestone 9 (full API) is closed at 445 of 465 declarations ported, the pixel gate enforced at 11 of 11, and the remaining 20 declarations evidence-noted and ruled below (section 10). Milestone 10 slice 1 is landed: the base/platform audit finds no VS Code-only files in the package (319 of 319 assigned to milestones 1/4/6/7/8 and reached from the editor entries), the OUTSIDE_EDITOR drag target and selection drag-and-drop are ported (446 of 465 declarations), and the other ruled declarations are evidence-closed as types-only with no standalone surface; whether any pure platform layer beyond the package is wanted is the owner's decision. Milestone 11 (a Rust TypeScript language service replacing the pinned one) is done (2027-01-01), apart from threading, which awaits the owner's decision; next is milestone 12. This document
 defines what "one-to-one" means, which parts are ported and which are reused unchanged, and what gates each milestone.
 Anything that would be an approximation is either a gate that must
 close or a named decision for the owner.
@@ -1603,11 +1603,20 @@ divergences.
     inline. Where
     TypeScript overflows its stack (`typeof` an unexported generic
     reused across modules) the port prints the type structurally.
-    Done (2027-01-01), with these differences and gaps recorded above: a JSDoc tag name ending
+    Done (2027-01-01) apart from threading (below), with these differences and gaps recorded above: a JSDoc tag name ending
     in `-` where its comment ends (TypeScript never returns; for the owner to rule on), the
     structural print where TypeScript overflows its stack, a private name's symbol id, no
     `parseJsonText` and only the `ParseAll` JSDoc mode (neither reached by the worker), and the
     three quick fixes that need a config file.
+    Threading, for the owner to rule on: not built. Every request of Monaco's worker names one
+    file, so checking files in parallel would speed no request up, and separate checkers would not
+    give Monaco's text: TypeScript orders union members by when each type was first made, so after
+    another file has used `"y"` Monaco prints `'"y" | "x"'` where a checker of the one file prints
+    `'"x" | "y"'`. Parsing and binding, which could run in parallel on load, take about 28ms
+    natively for the benchmark's program. `Program` shares its files through `Rc`, so it is not
+    `Sync` yet, and threads in WASM would need a nightly Rust build and a cross-origin isolated
+    page. Modules are split in two, not per feature: every type-based service shares the checker,
+    and `lib.js` loads whole, as in Monaco.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
     matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). Not started.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500

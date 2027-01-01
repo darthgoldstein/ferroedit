@@ -6,6 +6,7 @@
 //! shape. Content changes match `IModelContentChange`. The JavaScript layer
 //! (see `web/ferroedit.js`) is the shell; the DOM view is Rust (`view.rs`).
 
+mod code_action_session;
 mod hover_session;
 mod inline_session;
 mod languages;
@@ -3446,11 +3447,11 @@ pub fn hover_compute_positions(
 
 // ---------------------------------------------------------------------------------------------------------------
 // Code actions (`editor/contrib/codeAction`): kind filtering, the
-// comparator, documentation choice, command-argument parsing, the
-// lightbulb oracle/placement/info and menu grouping are the core's
-// (`code_action.rs`); the shell owns the providers, the controller
-// state and applying edits/commands, and the widget DOM is the
-// view's (`code_action_widget.rs`).
+// comparator, documentation choice and the lightbulb oracle are the
+// core's (`code_action.rs`), the controller and menu state is
+// `code_action_session.rs`; the shell owns the providers and applying
+// edits/commands, and the widget DOM is the view's
+// (`code_action_widget.rs`).
 // ---------------------------------------------------------------------------------------------------------------
 
 use ferroedit_core::code_action as ca;
@@ -3504,16 +3505,10 @@ pub fn code_action_filter_actions(filter: JsValue, actions: JsValue) -> Vec<usiz
         .collect()
 }
 
-/// The managed-set order of the actions (`codeActionsComparator`), or
-/// the nearby-quick-fix order when `nearby` is set.
+/// The managed-set order of the actions (`codeActionsComparator`).
 #[wasm_bindgen(js_name = codeActionSort)]
-pub fn code_action_sort(actions: JsValue, nearby: bool) -> Vec<usize> {
-    let metas = ca_metas(&actions);
-    if nearby {
-        ca::sort_nearby(&metas)
-    } else {
-        ca::sort_actions(&metas)
-    }
+pub fn code_action_sort(actions: JsValue) -> Vec<usize> {
+    ca::sort_actions(&ca_metas(&actions))
 }
 
 /// `{hasAutoFix, hasAIFix, allAIFixes}` over the valid actions.
@@ -3557,29 +3552,6 @@ pub fn code_action_documentation(
         .unwrap_or(-1)
 }
 
-/// `CodeActionCommandArgs.fromUser` as `{kind, apply, preferred}`.
-#[wasm_bindgen(js_name = codeActionCommandArgs)]
-pub fn code_action_command_args(
-    user: JsValue,
-    default_kind: &str,
-    default_apply: &str,
-) -> JsValue {
-    let user = js_to_json(&user);
-    let (kind, apply, preferred) =
-        ca::command_args(user.as_ref(), default_kind, default_apply);
-    json_to_js(&serde_json::json!({
-        "kind": kind,
-        "apply": apply,
-        "preferred": preferred,
-    }))
-}
-
-/// Whether the supported-actions context value matches a kind.
-#[wasm_bindgen(js_name = codeActionSupportedContains)]
-pub fn code_action_supported_contains(supported: &str, kind: &str) -> bool {
-    ca::supported_contains(supported, kind)
-}
-
 /// The `lightbulb` option as Monaco validates it: `{enabled}`.
 #[wasm_bindgen(js_name = codeActionValidateLightbulb)]
 pub fn code_action_validate_lightbulb(value: JsValue) -> JsValue {
@@ -3608,157 +3580,6 @@ pub fn code_action_oracle_should_trigger(
         i64::from(column),
         i64::from(max_column),
     )
-}
-
-/// `computeIndentLevel` of a line.
-#[wasm_bindgen(js_name = codeActionIndentLevel)]
-pub fn code_action_indent_level(line: JsString, tab_size: i32) -> i32 {
-    ca::compute_indent_level(&String::from(line), i64::from(tab_size)) as i32
-}
-
-/// Where the lightbulb goes: `{placement: "hidden"|"gutter"|"content",
-/// line, column}` (`LightBulbWidget.update`).
-#[wasm_bindgen(js_name = codeActionLightbulbPlacement)]
-pub fn code_action_lightbulb_placement(input: JsValue) -> JsValue {
-    let parsed = js_to_json(&input).unwrap_or(serde_json::Value::Null);
-    let number = |key: &str| parsed.get(key).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    let text = |key: &str| parsed.get(key).and_then(serde_json::Value::as_str);
-    let flag = |key: &str| parsed.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
-    let placement = ca::lightbulb_placement(
-        number("lineNumber"),
-        number("column"),
-        number("lineCount"),
-        number("indent"),
-        parsed
-            .get("spaceWidth")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0),
-        text("previousLine"),
-        text("currentLine").unwrap_or(""),
-        text("nextLine"),
-        flag("previousFolded"),
-        flag("nextFolded"),
-        flag("hasGlyphDecoration"),
-    );
-    let value = match placement {
-        ca::LightBulbPlacement::Hidden => serde_json::json!({ "placement": "hidden" }),
-        ca::LightBulbPlacement::Gutter => serde_json::json!({ "placement": "gutter" }),
-        ca::LightBulbPlacement::Content { line, column } => {
-            serde_json::json!({ "placement": "content", "line": line, "column": column })
-        }
-    };
-    json_to_js(&value)
-}
-
-/// `computeLightBulbInfo` as `{icon, title, autoRun}`, or null.
-#[wasm_bindgen(js_name = codeActionLightbulbInfo)]
-pub fn code_action_lightbulb_info(input: JsValue) -> JsValue {
-    let parsed = js_to_json(&input).unwrap_or(serde_json::Value::Null);
-    let flag = |key: &str| parsed.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
-    let text = |key: &str| parsed.get(key).and_then(serde_json::Value::as_str);
-    match ca::lightbulb_info(
-        parsed
-            .get("validCount")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as usize,
-        flag("hasAutoFix"),
-        flag("hasAIFix"),
-        flag("allAIFixes"),
-        text("firstTitle").unwrap_or(""),
-        text("preferredKbLabel"),
-        text("quickFixKbLabel"),
-        flag("forGutter"),
-    ) {
-        Some(info) => json_to_js(&info),
-        None => JsValue::NULL,
-    }
-}
-
-/// `toMenuItems`: the menu rows for the actions to show.
-#[wasm_bindgen(js_name = codeActionMenuItems)]
-pub fn code_action_menu_items(actions: JsValue, show_headers: bool) -> JsValue {
-    let parsed = js_to_json(&actions).unwrap_or(serde_json::Value::Null);
-    let menu_actions: Vec<ca::MenuAction> = parsed
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|entry| ca::MenuAction {
-                    title: entry
-                        .get("title")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    kind: entry
-                        .get("kind")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string),
-                    disabled: entry
-                        .get("disabled")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|reason| !reason.is_empty())
-                        .map(str::to_string),
-                    is_ai: entry
-                        .get("isAI")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                    edit_count: entry
-                        .get("editCount")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0) as usize,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    json_to_js(&serde_json::Value::Array(ca::menu_items(
-        &menu_actions,
-        show_headers,
-    )))
-}
-
-/// The keybinding label to show beside an action, or null
-/// (`CodeActionKeybindingResolver`).
-#[wasm_bindgen(js_name = codeActionKeybindingLabel)]
-pub fn code_action_keybinding_label(
-    candidates: JsValue,
-    action_kind: JsValue,
-    is_preferred: bool,
-) -> JsValue {
-    let parsed = js_to_json(&candidates).unwrap_or(serde_json::Value::Null);
-    let candidates: Vec<(String, bool, String)> = parsed
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    Some((
-                        entry.get("kind")?.as_str()?.to_string(),
-                        entry
-                            .get("preferred")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false),
-                        entry.get("label")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    match ca::keybinding_label(&candidates, action_kind.as_string().as_deref(), is_preferred) {
-        Some(label) => JsValue::from_str(&label),
-        None => JsValue::NULL,
-    }
-}
-
-/// `{apply, invalidWouldApply}` for a scoped trigger
-/// (`tryGetValidActionToApply` and its invalid twin).
-#[wasm_bindgen(js_name = codeActionAutoApply)]
-pub fn code_action_auto_apply(auto_apply: JsValue, valid_count: i32, all_count: i32) -> JsValue {
-    let (apply, invalid) = ca::auto_apply_decision(
-        auto_apply.as_string().as_deref(),
-        valid_count.max(0) as usize,
-        all_count.max(0) as usize,
-    );
-    json_to_js(&serde_json::json!({ "apply": apply, "invalidWouldApply": invalid }))
 }
 
 /// Whether two ranges intersect or touch (the marker filter).

@@ -11,6 +11,7 @@ mod bracket_tree;
 mod brackets;
 mod clipboard;
 pub mod code_action;
+pub mod code_action_session;
 pub mod colorize;
 mod column_select;
 mod cursor;

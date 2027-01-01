@@ -16,10 +16,9 @@ import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOpt
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
 import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
-  codeActionSetFlags, codeActionDocumentation, codeActionCommandArgs, codeActionSupportedContains,
-  codeActionValidateLightbulb, codeActionOracleShouldTrigger, codeActionIndentLevel,
-  codeActionLightbulbPlacement, codeActionLightbulbInfo, codeActionMenuItems,
-  codeActionKeybindingLabel, codeActionAutoApply, codeActionRangesTouch,
+  codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
+  codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
+  codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
   renameResolveStep, renameProvideStep, renameFallbackLocation, renameExhaustedEdits,
   renameAcceptCancels, renameInputGeometry, renamePositionPreference, renameFilterCandidates,
   renameCandidateFocus, renameCandidateListSize, linkedReferenceIndex, linkedSyncEdits,
@@ -3207,9 +3206,9 @@ export class StandaloneEditor {
       this.#visibleLinesChanged();
       this.#scheduleFoldingUpdate();
       this.#scheduleStickyOutline();
-      const bulb = this.#codeActions?.bulb;
-      if (bulb && bulb.placement !== 'hidden' && this.#model
-        && bulb.position.lineNumber >= this.#model.getLineCount()) {
+      const codeActions = this.#codeActions;
+      if (codeActions?.bulbSet && codeActions.session.bulbPlacement !== 'hidden' && this.#model
+        && codeActions.bulbSet.position.lineNumber >= this.#model.getLineCount()) {
         this.#hideLightbulb();
       }
       if (reveals) this.#revealCursors('modelChange');
@@ -12024,32 +12023,29 @@ export class StandaloneEditor {
 
   // -- Code actions ---------------------------------------------------------
   //
-  // `editor/contrib/codeAction`: the model/controller glue over the
-  // core's filtering, comparator, documentation choice, lightbulb
-  // oracle/placement/info and menu grouping (`code_action.rs`), with
-  // the lightbulb, menu and overlay-message DOM in Rust
-  // (`code_action_widget.rs`). Monaco creates the contribution at the
-  // first idle time (or on the first interaction), and its first auto
-  // trigger does not show the lightbulb; both are mirrored here.
+  // `editor/contrib/codeAction`: the controller and menu state are the
+  // core's (`code_action_session.rs`, over `code_action.rs`), with the
+  // lightbulb, menu and overlay-message DOM in Rust
+  // (`code_action_widget.rs`). Here are the providers and their
+  // actions, timers, decorations and edits. Monaco creates the
+  // contribution at the first idle time (or on the first interaction),
+  // and its first auto trigger does not show the lightbulb; both are
+  // mirrored here.
 
   #registerCodeActions() {
+    const session = new CodeActionSession(IS_MAC);
     const state = {
-      activated: false,
-      generation: 0,
+      session,
+      get activated() { return session.activated; },
       tokenSource: null,
-      triggerType: 0,
       autoTimer: 0,
-      pendingTimer: 0,
+      typeTimer: 0,
       active: null, // the managed set of the last update
       untaken: null, // the first auto set, missed by the controller
-      supported: '',
-      showDisabled: false,
-      bulb: null, // {actions, trigger, position, placement, iconClass, title, line, column, autoRun}
+      bulbSet: null, // {actions, trigger, position} behind the lightbulb
+      shown: null, // {actions, listed, anchor, options, commands} of the menu
       gutterIds: [],
       highlightIds: [],
-      menu: null,
-      message: null, // {text, position}
-      widgetCreated: false,
       subscriptions: [],
     };
     this.#codeActions = state;
@@ -12101,7 +12097,7 @@ export class StandaloneEditor {
   codeActionProvidersChanged() {
     if (this.#disposed || !this.#codeActions) return;
     if (!this.#model || this.#codeActionProvidersFor(this.#model).length === 0) {
-      this.#codeActions.supported = '';
+      this.#codeActions.session.supported = '';
     } else {
       setTimeout(() => {
         if (!this.#disposed) this.#codeActionRefreshSupported();
@@ -12128,15 +12124,14 @@ export class StandaloneEditor {
 
   #codeActionActivate(auto = true) {
     const state = this.#codeActions;
-    if (!state || state.activated || this.#disposed) return;
-    state.activated = true;
+    if (!state || this.#disposed || !state.session.activate()) return;
     if (auto) this.#codeActionModelUpdate({ suppressBulb: true });
     else this.#codeActionRefreshSupported();
   }
 
   #codeActionRefreshSupported() {
     const state = this.#codeActions;
-    state.supported = this.#codeActionOracleActive()
+    state.session.supported = this.#codeActionOracleActive()
       ? this.#codeActionProvidersFor(this.#model)
         .flatMap((entry) => entry.metadata?.providedCodeActionKinds ?? []).join(' ')
       : '';
@@ -12150,9 +12145,8 @@ export class StandaloneEditor {
     state.autoTimer = 0;
     this.#codeActionRefreshSupported();
     if (!this.#codeActionOracleActive()) {
-      state.generation++;
+      state.session.cancel();
       state.tokenSource?.cancel();
-      state.triggerType = 0;
       this.#hideLightbulb();
       return;
     }
@@ -12191,18 +12185,17 @@ export class StandaloneEditor {
     if (!state || this.#disposed || !this.#codeActionOracleActive()) return;
     const selection = this.#codeActionOracleSelection(trigger);
     if (!selection) {
-      state.generation++;
+      state.session.cancel();
       state.tokenSource?.cancel();
-      state.triggerType = 0;
       this.#hideLightbulb();
       return;
     }
-    const previousType = state.triggerType;
-    const generation = ++state.generation;
+    // A manual-to-auto transition waits 500ms before the state (and
+    // so the lightbulb) updates, though collection already runs.
+    const [generation, waits] = state.session.begin(trigger.type);
     state.tokenSource?.cancel();
     const tokenSource = new CancellationTokenSource();
     state.tokenSource = tokenSource;
-    state.triggerType = trigger.type;
     const position = selection.getStartPosition();
     const model = this.#model;
     const promise = this.#collectCodeActions(model, selection, trigger, tokenSource.token);
@@ -12212,20 +12205,18 @@ export class StandaloneEditor {
       untaken.dispose();
     }
     promise.then((actions) => {
-      if (this.#disposed || generation !== state.generation) {
+      if (this.#disposed || !state.session.isCurrent(generation)) {
         actions.dispose();
         return;
       }
       const update = () => {
-        if (!this.#disposed && generation === state.generation) {
+        if (!this.#disposed && state.session.isCurrent(generation)) {
           void this.#codeActionUpdate(trigger, position, actions, suppressBulb);
         } else {
           actions.dispose();
         }
       };
-      // A manual-to-auto transition waits 500ms before the state (and
-      // so the lightbulb) updates, though collection already ran.
-      if (previousType === 1 && trigger.type === 2) {
+      if (waits) {
         setTimeout(update, 500);
       } else {
         update();
@@ -12258,33 +12249,28 @@ export class StandaloneEditor {
       actions.dispose();
       return;
     }
-    this.#updateLightbulb(actions, trigger, position, suppressBulb);
+    this.#updateLightbulb(actions, trigger, position);
     if (trigger.type === 1) {
-      if (trigger.filter?.include !== undefined) {
-        const decision = codeActionAutoApply(
-          trigger.autoApply ?? null, actions.validActions.length, actions.allActions.length);
-        if (decision.apply && actions.validActions.length) {
-          try {
-            this.#hideLightbulb();
-            await this.#applyCodeAction(actions.validActions[0], false, false);
-          } finally {
-            actions.dispose();
-          }
-          return;
+      const invalid = actions.allActions.find((item) => item.action.disabled);
+      const next = state.session.invoked(
+        trigger.filter?.include !== undefined,
+        typeof trigger.autoApply === 'string' ? trigger.autoApply : undefined,
+        actions.validActions.length, actions.allActions.length, !!invalid, !!trigger.context);
+      if (next === 'apply') {
+        try {
+          this.#hideLightbulb();
+          await this.#applyCodeAction(actions.validActions[0], false, false);
+        } finally {
+          actions.dispose();
         }
-        if (decision.invalidWouldApply && trigger.context) {
-          const invalid = actions.allActions.find((item) => item.action.disabled);
-          if (invalid?.action.disabled) {
-            this.#showCodeActionMessage(invalid.action.disabled, trigger.context.position);
-            actions.dispose();
-            return;
-          }
-        }
+        return;
       }
-      const includeDisabledActions = trigger.filter?.include !== undefined;
-      if (trigger.context
-        && (!actions.allActions.length
-          || (!includeDisabledActions && !actions.validActions.length))) {
+      if (next === 'disabled') {
+        this.#showCodeActionMessage(invalid.action.disabled, trigger.context.position);
+        actions.dispose();
+        return;
+      }
+      if (next === 'unavailable') {
         this.#showCodeActionMessage(trigger.context.notAvailableMessage, trigger.context.position);
         this.#codeActionSetActive(actions);
         actions.dispose();
@@ -12292,8 +12278,8 @@ export class StandaloneEditor {
       }
       this.#codeActionSetActive(actions);
       this.#showCodeActionList(actions, this.#codeActionCoords(position),
-        { includeDisabledActions, fromLightbulb: false });
-    } else if (state.menu) {
+        { includeDisabledActions: next === 'listAll', fromLightbulb: false });
+    } else if (state.session.hasMenu) {
       actions.dispose();
     } else {
       this.#codeActionSetActive(actions);
@@ -12330,84 +12316,12 @@ export class StandaloneEditor {
   #runCodeActionCommand(id, userArgs) {
     if (!this.#model || this.#options.readOnly) return false;
     this.#codeActionActivate(false);
-    const state = this.#codeActions;
     const hasProvider = this.#codeActionProvidersFor(this.#model).length > 0;
-    const supported = (kind) => codeActionSupportedContains(state.supported, kind);
-    const kindContains = (parent, child) => codeActionFilterActions(
-      { include: parent, includeSourceActions: true }, [{ kind: child }]).length === 1;
-    switch (id) {
-      case 'editor.action.quickFix':
-        if (!hasProvider) return false;
-        this.#codeActionManualTrigger(
-          'No code actions available', 'quick fix action', undefined, undefined);
-        return true;
-      case 'editor.action.codeAction': {
-        if (!hasProvider) return false;
-        const args = codeActionCommandArgs(userArgs ?? null, '', 'ifSingle');
-        const message = typeof userArgs?.kind === 'string'
-          ? (args.preferred
-            ? `No preferred code actions for '${userArgs.kind}' available`
-            : `No code actions for '${userArgs.kind}' available`)
-          : (args.preferred
-            ? 'No preferred code actions available'
-            : 'No code actions available');
-        this.#codeActionManualTrigger(message, 'other (default)', {
-          include: args.kind,
-          includeSourceActions: true,
-          onlyIncludePreferredActions: args.preferred,
-        }, args.apply);
-        return true;
-      }
-      case 'editor.action.refactor': {
-        if (!hasProvider) return false;
-        const args = codeActionCommandArgs(userArgs ?? null, 'refactor', 'never');
-        const message = typeof userArgs?.kind === 'string'
-          ? (args.preferred
-            ? `No preferred refactorings for '${userArgs.kind}' available`
-            : `No refactorings for '${userArgs.kind}' available`)
-          : (args.preferred ? 'No preferred refactorings available' : 'No refactorings available');
-        this.#codeActionManualTrigger(message, 'refactor', {
-          include: kindContains('refactor', args.kind) ? args.kind : '@@none@@',
-          onlyIncludePreferredActions: args.preferred,
-        }, args.apply);
-        return true;
-      }
-      case 'editor.action.sourceAction': {
-        if (!hasProvider) return false;
-        const args = codeActionCommandArgs(userArgs ?? null, 'source', 'never');
-        const message = typeof userArgs?.kind === 'string'
-          ? (args.preferred
-            ? `No preferred source actions for '${userArgs.kind}' available`
-            : `No source actions for '${userArgs.kind}' available`)
-          : (args.preferred
-            ? 'No preferred source actions available'
-            : 'No source actions available');
-        this.#codeActionManualTrigger(message, 'source action', {
-          include: kindContains('source', args.kind) ? args.kind : '@@none@@',
-          includeSourceActions: true,
-          onlyIncludePreferredActions: args.preferred,
-        }, args.apply);
-        return true;
-      }
-      case 'editor.action.organizeImports':
-        if (!supported('source.organizeImports')) return false;
-        this.#codeActionManualTrigger('No organize imports action available',
-          'organize imports',
-          { include: 'source.organizeImports', includeSourceActions: true }, 'ifSingle');
-        return true;
-      case 'editor.action.fixAll':
-        if (!supported('source.fixAll')) return false;
-        this.#codeActionManualTrigger('No fix all action available', 'fix all',
-          { include: 'source.fixAll', includeSourceActions: true }, 'ifSingle');
-        return true;
-      case 'editor.action.autoFix':
-        if (!supported('quickfix')) return false;
-        this.#codeActionManualTrigger('No auto fixes available', 'auto fix',
-          { include: 'quickfix', onlyIncludePreferredActions: true }, 'ifSingle');
-        return true;
-      default:
-        return false;
-    }
+    const manual = this.#codeActions.session.command(id, userArgs ?? null, hasProvider);
+    if (!manual) return false;
+    this.#codeActionManualTrigger(
+      manual.message, manual.triggerAction, manual.filter, manual.autoApply);
+    return true;
   }
 
   /** `getCodeActions`: collect, filter, document and sort (the core). */
@@ -12461,7 +12375,7 @@ export class StandaloneEditor {
       }
     }));
     const all = results.flatMap((result) => result.actions);
-    const order = Array.from(codeActionSort(all.map((item) => meta(item.action)), false));
+    const order = Array.from(codeActionSort(all.map((item) => meta(item.action))));
     const allActions = order.map((index) => all[index]);
     const validActions = allActions.filter((item) => !item.action.disabled);
     const flags = codeActionSetFlags(validActions.map((item) => meta(item.action)));
@@ -12484,65 +12398,55 @@ export class StandaloneEditor {
   /** Collection with the nearby-quick-fix merge of the model. */
   async #collectCodeActions(model, selection, trigger, token) {
     const actions = await this.#getCodeActions(model, selection, trigger, token);
-    const kindContains = (parent, child) => !!child && codeActionFilterActions(
-      { include: parent, includeSourceActions: true }, [{ kind: child }]).length === 1;
-    const nearby = trigger.type === 1
-      && (trigger.triggerAction === 'quick fix action'
-        || kindContains(trigger.filter?.include ?? '', 'quickfix')
-        && trigger.filter?.include !== undefined);
-    if (!nearby || token.isCancellationRequested) return actions;
-    const foundQuickfix = actions.validActions.some((item) => kindContains('quickfix', item.action.kind)
-      && !item.action.isAI);
-    if (foundQuickfix) return actions;
+    const include = trigger.filter?.include;
+    const wanted = codeActionNearbyWanted(trigger.type, trigger.triggerAction ?? '',
+      typeof include === 'string' ? include : undefined);
+    const meta = ({ action }) => ({
+      title: action.title,
+      kind: action.kind,
+      isPreferred: !!action.isPreferred,
+      isAI: !!action.isAI,
+      diagnostics: action.diagnostics,
+      disabled: action.disabled,
+    });
+    if (!wanted || token.isCancellationRequested
+      || codeActionHasQuickFix(actions.validActions.map(meta))) {
+      return actions;
+    }
     const markers = modelService.markers.read({ resource: model.uri });
     if (!markers.length) return actions;
     const current = selection.getPosition();
-    const currentActions = [...actions.validActions];
     const allActions = [...actions.allActions];
     const sets = [actions];
-    let distance = Number.MAX_VALUE;
+    const atMarkers = [];
     for (const marker of markers) {
-      if (marker.endLineNumber === current.lineNumber
-        || marker.startLineNumber === current.lineNumber) {
-        const tracked = { lineNumber: marker.endLineNumber, column: marker.endColumn };
-        const atMarker = await this.#getCodeActions(model,
-          new Selection(tracked.lineNumber, tracked.column, tracked.lineNumber, tracked.column),
-          {
-            type: trigger.type,
-            triggerAction: trigger.triggerAction,
-            filter: { include: trigger.filter?.include ?? 'quickfix' },
-            autoApply: trigger.autoApply,
-            context: {
-              notAvailableMessage: trigger.context?.notAvailableMessage || '',
-              position: tracked,
-            },
-          }, token);
-        sets.push(atMarker);
-        if (token.isCancellationRequested) break;
-        if (atMarker.validActions.length) {
-          if (!actions.allActions.length) allActions.push(...atMarker.allActions);
-          if (Math.abs(current.column - marker.endColumn) < distance) {
-            currentActions.unshift(...atMarker.validActions);
-          } else {
-            currentActions.push(...atMarker.validActions);
-          }
-        }
-        distance = Math.abs(current.column - marker.endColumn);
-      }
+      if (marker.endLineNumber !== current.lineNumber
+        && marker.startLineNumber !== current.lineNumber) continue;
+      const tracked = { lineNumber: marker.endLineNumber, column: marker.endColumn };
+      const atMarker = await this.#getCodeActions(model,
+        new Selection(tracked.lineNumber, tracked.column, tracked.lineNumber, tracked.column),
+        {
+          type: trigger.type,
+          triggerAction: trigger.triggerAction,
+          filter: { include: trigger.filter?.include ?? 'quickfix' },
+          autoApply: trigger.autoApply,
+          context: {
+            notAvailableMessage: trigger.context?.notAvailableMessage || '',
+            position: tracked,
+          },
+        }, token);
+      sets.push(atMarker);
+      if (token.isCancellationRequested) break;
+      atMarkers.push({ endColumn: marker.endColumn, actions: atMarker.validActions });
+      if (!actions.allActions.length) allActions.push(...atMarker.allActions);
     }
-    const deduped = currentActions.filter((item, index, self) => self.findIndex(
-      (other) => other.action.title === item.action.title) === index);
-    const order = Array.from(codeActionSort(deduped.map((item) => ({
-      kind: item.action.kind,
-      isPreferred: !!item.action.isPreferred,
-      isAI: !!item.action.isAI,
-      diagnostics: item.action.diagnostics,
-      disabled: item.action.disabled,
-    })), true));
+    const order = codeActionNearbyMerge(current.column, actions.validActions.map(meta),
+      atMarkers.map(({ endColumn, actions: found }) => ({ endColumn, actions: found.map(meta) })));
     let disposed = false;
     return {
       allActions,
-      validActions: order.map((index) => deduped[index]),
+      validActions: order.map(([set, index]) => (set === 0
+        ? actions.validActions[index] : atMarkers[set - 1].actions[index])),
       documentation: actions.documentation,
       hasAutoFix: actions.hasAutoFix,
       hasAIFix: actions.hasAIFix,
@@ -12555,79 +12459,54 @@ export class StandaloneEditor {
     };
   }
 
-  /** `LightBulbWidget.update`: placement is the core's. */
-  #updateLightbulb(actions, trigger, position, suppressBulb = false) {
+  /** `LightBulbWidget.update`: look and placement are the core's. */
+  #updateLightbulb(actions, trigger, position) {
     const state = this.#codeActions;
     const model = this.#model;
-    if (!actions.validActions.length || !model || !this.hasTextFocus()
-      || this.#lightbulbOptions().enabled === 'off' || suppressBulb) {
-      state.bulb = { actions, trigger, position, placement: 'hidden' };
-      this.#clearGutterLightbulb();
-      this.#codeActionSyncWidget();
-      return;
-    }
-    const lineNumber = Math.min(Math.max(1, position.lineNumber), model.getLineCount());
-    const column = Math.min(Math.max(1, position.column), model.getLineMaxColumn(lineNumber));
-    const tabSize = model.getOptions?.().tabSize ?? this.#tabSize ?? 4;
-    const lineContent = model.getLineContent(lineNumber);
-    const folded = (line) => this.#hiddenRanges.some(([start, end]) => start < line && line <= end);
-    const decorations = this.getLineDecorations(lineNumber) ?? [];
-    const hasGlyphDecoration = decorations.some((decoration) => {
-      const glyphClass = decoration.options.glyphMarginClassName;
-      return glyphClass && !state.gutterIds.includes(decoration.id)
-        && !/codicon-gutter-lightbulb|codicon-gutter-sparkle/.test(glyphClass);
-    });
-    const placement = codeActionLightbulbPlacement({
-      lineNumber,
-      column,
-      lineCount: model.getLineCount(),
-      indent: codeActionIndentLevel(lineContent, tabSize),
-      spaceWidth: this.getFontInfo().spaceWidth,
-      previousLine: lineNumber > 1 ? model.getLineContent(lineNumber - 1) : null,
-      currentLine: lineContent,
-      nextLine: lineNumber < model.getLineCount()
-        ? model.getLineContent(lineNumber + 1) : null,
-      previousFolded: folded(lineNumber - 1),
-      nextFolded: folded(lineNumber + 1),
-      hasGlyphDecoration,
-    });
-    const info = (forGutter) => codeActionLightbulbInfo({
-      validCount: actions.validActions.length,
-      hasAutoFix: actions.hasAutoFix,
-      hasAIFix: actions.hasAIFix,
-      allAIFixes: actions.allAIFixes,
-      firstTitle: actions.validActions[0].action.title,
-      preferredKbLabel: IS_MAC ? '⌥⇧.' : 'Shift+Alt+.',
-      quickFixKbLabel: IS_MAC ? '⌘.' : 'Ctrl+.',
-      forGutter,
-    });
-    if (placement.placement === 'gutter') {
-      const gutterInfo = info(true);
-      state.bulb = {
-        actions, trigger, position, placement: 'gutter',
-        iconClass: gutterInfo.icon, title: gutterInfo.title,
-        line: lineNumber, column: 1, autoRun: gutterInfo.autoRun,
+    state.bulbSet = { actions, trigger, position };
+    let input = { validCount: 0, positionLine: position.lineNumber };
+    if (actions.validActions.length && model) {
+      const lineNumber = Math.min(Math.max(1, position.lineNumber), model.getLineCount());
+      const column = Math.min(Math.max(1, position.column), model.getLineMaxColumn(lineNumber));
+      const folded = (line) => this.#hiddenRanges.some(([start, end]) => start < line && line <= end);
+      const glyphs = (this.getLineDecorations(lineNumber) ?? [])
+        .filter(({ id, options }) => options.glyphMarginClassName && !state.gutterIds.includes(id))
+        .map(({ options }) => options.glyphMarginClassName);
+      input = {
+        hasTextFocus: this.hasTextFocus(),
+        enabled: this.#lightbulbOptions().enabled,
+        validCount: actions.validActions.length,
+        hasAutoFix: actions.hasAutoFix,
+        hasAIFix: actions.hasAIFix,
+        allAIFixes: actions.allAIFixes,
+        firstTitle: actions.validActions[0].action.title,
+        lineNumber,
+        column,
+        positionLine: position.lineNumber,
+        lineCount: model.getLineCount(),
+        tabSize: model.getOptions?.().tabSize ?? this.#tabSize ?? 4,
+        spaceWidth: this.getFontInfo().spaceWidth,
+        previousLine: lineNumber > 1 ? model.getLineContent(lineNumber - 1) : null,
+        currentLine: model.getLineContent(lineNumber),
+        nextLine: lineNumber < model.getLineCount()
+          ? model.getLineContent(lineNumber + 1) : null,
+        previousFolded: folded(lineNumber - 1),
+        nextFolded: folded(lineNumber + 1),
+        glyphs,
       };
+    }
+    if (state.session.updateBulb(input) === 'gutter') {
       const selection = this.getSelection();
       state.gutterIds = this.deltaDecorations(state.gutterIds, [{
         range: new Range(selection.startLineNumber, 1, selection.startLineNumber, 1),
         options: {
           description: 'codicon-gutter-lightbulb-decoration',
-          glyphMarginClassName: gutterInfo.icon,
+          glyphMarginClassName: state.session.bulbIcon,
           glyphMargin: { position: 1 },
           stickiness: 1,
         },
       }]);
-    } else if (placement.placement === 'content') {
-      this.#clearGutterLightbulb();
-      const contentInfo = info(false);
-      state.bulb = {
-        actions, trigger, position, placement: 'content',
-        iconClass: contentInfo.icon, title: contentInfo.title,
-        line: placement.line, column: placement.column, autoRun: contentInfo.autoRun,
-      };
     } else {
-      state.bulb = { actions, trigger, position, placement: 'hidden' };
       this.#clearGutterLightbulb();
     }
     this.#codeActionSyncWidget();
@@ -12644,7 +12523,7 @@ export class StandaloneEditor {
   #hideLightbulb() {
     const state = this.#codeActions;
     if (!state) return;
-    if (state.bulb) state.bulb = { ...state.bulb, placement: 'hidden' };
+    state.session.hideBulb();
     this.#clearGutterLightbulb();
     this.#codeActionSyncWidget();
   }
@@ -12652,97 +12531,34 @@ export class StandaloneEditor {
   /** `showCodeActionList` and the action widget over it. */
   #showCodeActionList(actions, anchor, options) {
     const state = this.#codeActions;
-    const actionsToShow = options.includeDisabledActions
-      && (state.showDisabled || !actions.validActions.length)
+    const includeDisabled = !!options.includeDisabledActions;
+    const listed = state.session.showsAll(includeDisabled, actions.validActions.length)
       ? actions.allActions : actions.validActions;
-    if (!actionsToShow.length) return;
-    const rows = codeActionMenuItems(actionsToShow.map((item) => ({
-      title: item.action.title,
-      kind: item.action.kind,
-      disabled: typeof item.action.disabled === 'string' ? item.action.disabled : undefined,
-      isAI: !!item.action.isAI,
-      editCount: item.action.edit?.edits?.length ?? 0,
-    })), true);
-    const candidates = [{
-      kind: 'source.organizeImports',
-      preferred: false,
-      label: IS_MAC ? '⇧⌥O' : 'Shift+Alt+O',
-    }];
-    const items = rows.map((row) => (row.kind === 'header'
-      ? { kind: 'header', label: row.title }
-      : {
-        kind: 'action',
-        item: actionsToShow[row.index],
-        label: row.label,
-        disabled: row.disabled,
-        disabledReason: row.disabledReason,
-        groupTitle: row.groupTitle,
-        icon: row.icon,
-        canPreview: row.canPreview
-          || ['refactor.extract', 'refactor.inline', 'refactor.rewrite',
-            'refactor.move', 'source'].some((kind) => codeActionFilterActions(
-            { include: kind, includeSourceActions: true },
-            [{ kind: actionsToShow[row.index].action.kind }]).length === 1),
-        description: codeActionKeybindingLabel(
-          candidates,
-          actionsToShow[row.index].action.kind ?? null,
-          !!actionsToShow[row.index].action.isPreferred),
-      }));
-    const actionBar = [];
-    if (!options.fromLightbulb) {
-      for (const command of actions.documentation) {
-        actionBar.push({
-          label: command.title,
-          ariaLabel: command.tooltip || command.title,
-          run: () => { void this.#executeCommand(command.id, command.arguments ?? []); },
-        });
-      }
-      if (options.includeDisabledActions && actions.validActions.length
-        && actions.allActions.length !== actions.validActions.length) {
-        actionBar.push(state.showDisabled
-          ? {
-            label: 'Hide Disabled',
-            ariaLabel: 'Hide Disabled',
-            run: () => {
-              state.showDisabled = false;
-              this.#showCodeActionList(actions, anchor, options);
-            },
-          }
-          : {
-            label: 'Show Disabled',
-            ariaLabel: 'Show Disabled',
-            run: () => {
-              state.showDisabled = true;
-              this.#showCodeActionList(actions, anchor, options);
-            },
-          });
-      }
-    }
-    state.menu = {
-      actions,
-      items,
-      focusedIndex: items.findIndex((item) => item.kind === 'action' && !item.disabled),
-      anchor,
-      includeDisabledActions: options.includeDisabledActions,
-      fromLightbulb: options.fromLightbulb,
-      actionBar,
-      keyboardNavigation: false,
-      mouseNavigation: false,
-      scrollTop: 0,
-      listHeight: items.length * 24,
-      typeBuffer: '',
-      typeTimer: 0,
-      suppressBlurUntil: 0,
-    };
+    const commands = options.fromLightbulb ? [] : actions.documentation;
+    const opened = state.session.openMenu(
+      listed.map(({ action }) => ({
+        title: action.title,
+        kind: action.kind,
+        disabled: typeof action.disabled === 'string' ? action.disabled : undefined,
+        isAI: !!action.isAI,
+        isPreferred: !!action.isPreferred,
+        editCount: action.edit?.edits?.length ?? 0,
+      })),
+      commands.map(({ title, tooltip }) => ({ title, tooltip })),
+      includeDisabled, !!options.fromLightbulb,
+      actions.validActions.length, actions.allActions.length,
+      anchor?.x ?? 0, anchor?.y ?? 0, anchor?.width ?? 0, anchor?.height ?? 0);
+    if (!opened) return;
+    state.shown = { actions, listed, anchor, options, commands };
     this.#codeActionSyncWidget({ focusMenu: true });
     this.#codeActionMenuHighlight();
   }
 
   #hideCodeActionMenu(focusEditor = true) {
     const state = this.#codeActions;
-    if (!state?.menu) return;
-    clearTimeout(state.menu.typeTimer);
-    state.menu = null;
+    if (!state?.session.hideMenu()) return;
+    clearTimeout(state.typeTimer);
+    state.shown = null;
     if (state.highlightIds.length && this.#model) {
       this.deltaDecorations(state.highlightIds, []);
     }
@@ -12751,10 +12567,16 @@ export class StandaloneEditor {
     if (focusEditor && !this.#disposed) this.focus();
   }
 
+  #codeActionMenuItem() {
+    const state = this.#codeActions;
+    const index = state.session.focusedAction();
+    return index === undefined ? undefined : state.shown?.listed[index];
+  }
+
   /** The focused action's ranges/diagnostics highlight. */
   #codeActionMenuHighlight() {
     const state = this.#codeActions;
-    const item = state.menu?.items[state.menu.focusedIndex]?.item;
+    const item = this.#codeActionMenuItem();
     let ranges = [];
     if (item) {
       const { ranges: actionRanges, diagnostics } = item.action;
@@ -12772,40 +12594,14 @@ export class StandaloneEditor {
     }
   }
 
-  #codeActionMenuFocus(index, keyboard = false) {
-    const state = this.#codeActions;
-    const menu = state.menu;
-    if (!menu || index === menu.focusedIndex) return;
-    menu.focusedIndex = index;
-    menu.keyboardNavigation = keyboard;
-    menu.mouseNavigation = !keyboard;
-    const rowTop = index * 24;
-    if (rowTop < menu.scrollTop) menu.scrollTop = rowTop;
-    else if (rowTop + 24 > menu.scrollTop + menu.listHeight) {
-      menu.scrollTop = rowTop + 24 - menu.listHeight;
-    }
-    this.#codeActionSyncWidget();
-    this.#codeActionMenuHighlight();
-  }
-
-  #codeActionMenuMove(delta) {
-    const menu = this.#codeActions.menu;
-    if (!menu) return;
-    const focusable = menu.items
-      .map((item, index) => (item.kind === 'action' && !item.disabled ? index : -1))
-      .filter((index) => index >= 0);
-    if (!focusable.length) return;
-    const at = focusable.indexOf(menu.focusedIndex);
-    const next = focusable[(at + delta + focusable.length) % focusable.length];
-    menu.keyboardNavigation = true;
-    menu.mouseNavigation = false;
-    if (next === menu.focusedIndex) this.#codeActionSyncWidget();
-    else this.#codeActionMenuFocus(next, true);
+  /** Redraws what a key or the mouse changed in the menu. */
+  #codeActionMenuChanged({ sync, focused }) {
+    if (sync) this.#codeActionSyncWidget();
+    if (focused) this.#codeActionMenuHighlight();
   }
 
   #codeActionMenuAccept(preview = false) {
-    const menu = this.#codeActions.menu;
-    const item = menu?.items[menu.focusedIndex]?.item;
+    const item = this.#codeActionMenuItem();
     if (!item) return;
     this.#hideCodeActionMenu(true);
     void this.#applyCodeAction(item, true, preview);
@@ -12813,74 +12609,30 @@ export class StandaloneEditor {
 
   /** The menu's keys (`actionList.js` and the action widget). */
   #codeActionMenuKey(event) {
-    const menu = this.#codeActions?.menu;
-    if (!menu) return false;
-    if (!menu.keyboardNavigation
-      && ['ArrowDown', 'ArrowUp', 'Enter', 'Escape', ' '].includes(event.key)) {
-      menu.keyboardNavigation = true;
-      menu.mouseNavigation = false;
-      this.#codeActionSyncWidget();
+    const state = this.#codeActions;
+    if (!state?.session.hasMenu) return false;
+    const result = state.session.key(event.key, event.code ?? '',
+      !!event.alt, !!event.shift, !!event.ctrl, !!event.meta);
+    if (result.typed) {
+      clearTimeout(state.typeTimer);
+      state.typeTimer = setTimeout(() => state.session.clearTyped(), 500);
     }
-    const mod = IS_MAC ? event.meta : event.ctrl;
-    if (event.key === 'ArrowDown' && !event.alt && !event.shift) {
-      this.#codeActionMenuMove(1);
-      return true;
-    }
-    if (event.key === 'ArrowUp' && !event.alt && !event.shift) {
-      this.#codeActionMenuMove(-1);
-      return true;
-    }
-    if (event.key === 'Enter' && !event.alt && !event.shift) {
-      this.#codeActionMenuAccept(mod);
-      return true;
-    }
-    if (event.code === 'Period' && mod && !event.shift && !event.alt) {
-      this.#codeActionMenuAccept(false);
-      return true;
-    }
-    if (event.key === 'Escape' && !mod && !event.alt) {
-      this.#hideCodeActionMenu(true);
-      return true;
-    }
-    if (event.key === ' ' && !mod && !event.alt && !event.shift) {
-      this.#codeActionMenuAccept(false);
-      return true;
-    }
-    if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)
-      && !mod && !event.alt) {
-      return true;
-    }
-    if (event.key.length === 1 && !mod && !event.alt && !event.ctrl && !event.meta) {
-      // Type navigation: jump to the next label with the typed prefix.
-      clearTimeout(menu.typeTimer);
-      menu.typeBuffer += event.key.toLowerCase();
-      menu.typeTimer = setTimeout(() => { menu.typeBuffer = ''; }, 500);
-      const count = menu.items.length;
-      for (let step = 1; step <= count; step++) {
-        const index = (menu.focusedIndex + step) % count;
-        const item = menu.items[index];
-        if (item.kind === 'action' && !item.disabled
-          && item.label.toLowerCase().startsWith(menu.typeBuffer)) {
-          this.#codeActionMenuFocus(index, true);
-          break;
-        }
-      }
-      return true;
-    }
-    return false;
+    this.#codeActionMenuChanged(result);
+    if (result.accept !== null) this.#codeActionMenuAccept(result.accept);
+    if (result.hide) this.#hideCodeActionMenu(true);
+    return result.handled;
   }
 
   #onCodeActionEvent(event) {
     const state = this.#codeActions;
+    const { session } = state;
     switch (event.type) {
       case 'codeActionLightbulbClick': {
-        const bulb = state.bulb;
-        if (!bulb || bulb.placement !== 'content') return undefined;
+        if (session.bulbPlacement !== 'content') return undefined;
         this.focus();
-        this.#showCodeActionsFromLightbulb(bulb, {
+        this.#showCodeActionsFromLightbulb({
           x: event.x,
-          y: event.y + event.height + Math.floor(this.#lineHeight() / 3)
-            + (bulb.line < bulb.position.lineNumber ? this.#lineHeight() : 0),
+          y: event.y + event.height + session.menuOffset(this.#lineHeight()),
           width: 0,
           height: 0,
         });
@@ -12888,53 +12640,41 @@ export class StandaloneEditor {
       }
       case 'codeActionMenuKey':
         return this.#codeActionMenuKey(event);
-      case 'codeActionMenuHover': {
-        const menu = state.menu;
-        if (!menu || (!event.movementX && !event.movementY)) return undefined;
-        const item = menu.items[event.index];
-        if (item?.kind === 'action' && !item.disabled) {
-          if (item.canPreview && !item.previewShown) {
-            item.previewShown = true;
-            if (event.index === menu.focusedIndex) this.#codeActionSyncWidget();
-          }
-          this.#codeActionMenuFocus(event.index, false);
+      case 'codeActionMenuHover':
+        if (event.movementX || event.movementY) {
+          this.#codeActionMenuChanged(session.hover(event.index));
+        }
+        return undefined;
+      case 'codeActionMenuClick':
+        if (session.click(event.index)) this.#codeActionMenuAccept(false);
+        return undefined;
+      case 'codeActionMenuBar': {
+        const choice = session.bar(event.index);
+        if (choice === -1) {
+          const { actions, anchor, options } = state.shown;
+          this.#showCodeActionList(actions, anchor, options);
+        } else if (choice !== undefined) {
+          const command = state.shown.commands[choice];
+          void this.#executeCommand(command.id, command.arguments ?? []);
         }
         return undefined;
       }
-      case 'codeActionMenuClick': {
-        const menu = state.menu;
-        const item = menu?.items[event.index];
-        if (item?.kind === 'action' && !item.disabled) {
-          menu.focusedIndex = event.index;
-          this.#codeActionMenuAccept(false);
-        }
-        return undefined;
-      }
-      case 'codeActionMenuBar':
-        state.menu?.actionBar[event.index]?.run();
-        return undefined;
       case 'codeActionMenuMouseDown':
-        if (state.menu) state.menu.suppressBlurUntil = Date.now() + 1000;
+        session.mouseDown(Date.now());
         return undefined;
       case 'codeActionMenuBlur': {
-        const menu = state.menu;
-        if (!menu) return undefined;
+        const serial = session.menuSerial;
+        if (serial === undefined) return undefined;
         setTimeout(() => {
-          if (state.menu !== menu || this.#disposed) return;
-          if (Date.now() < menu.suppressBlurUntil) return;
+          if (this.#disposed || !session.blurCloses(serial, Date.now())) return;
           if (document.activeElement?.closest?.('.context-view')) return;
           this.#hideCodeActionMenu(true);
         }, 75);
         return undefined;
       }
-      case 'codeActionMenuWheel': {
-        const menu = state.menu;
-        if (!menu) return undefined;
-        const max = Math.max(0, menu.items.length * 24 - menu.listHeight);
-        menu.scrollTop = Math.min(max, Math.max(0, menu.scrollTop + event.deltaY));
-        this.#codeActionSyncWidget();
+      case 'codeActionMenuWheel':
+        if (session.wheel(event.deltaY)) this.#codeActionSyncWidget();
         return undefined;
-      }
       default:
         return undefined;
     }
@@ -12942,25 +12682,26 @@ export class StandaloneEditor {
 
   /** A mouse down on the gutter lightbulb opens the menu below it. */
   #codeActionGutterMouseDown(event) {
-    const bulb = this.#codeActions?.bulb;
-    if (!bulb || bulb.placement !== 'gutter' || event.button !== 0) return false;
+    const session = this.#codeActions?.session;
+    if (session?.bulbPlacement !== 'gutter' || event.button !== 0) return false;
     const pos = this.#positionFromPoint(event.x, event.y);
-    if (!pos || pos.marginKind !== 'glyph' || pos.lineNumber !== bulb.line) return false;
+    if (!pos || !session.gutterHit(event.button, pos.marginKind === 'glyph', pos.lineNumber)) {
+      return false;
+    }
     this.focus();
-    const caret = this.#caretBox(bulb.line, 1);
+    const caret = this.#caretBox(pos.lineNumber, 1);
     const top = caret ? caret.top + window.scrollY : event.y + window.scrollY;
-    this.#showCodeActionsFromLightbulb(bulb, {
+    this.#showCodeActionsFromLightbulb({
       x: event.x + window.scrollX,
-      y: top + this.#lineHeight() + Math.floor(this.#lineHeight() / 3)
-        + (bulb.line < bulb.position.lineNumber ? this.#lineHeight() : 0),
+      y: top + this.#lineHeight() + session.menuOffset(this.#lineHeight()),
       width: 0,
       height: 0,
     });
     return true;
   }
 
-  #showCodeActionsFromLightbulb(bulb, anchor) {
-    const actions = bulb.actions;
+  #showCodeActionsFromLightbulb(anchor) {
+    const { actions } = this.#codeActions.bulbSet;
     if (actions.allAIFixes && actions.validActions.length === 1) {
       void this.#applyCodeAction(actions.validActions[0], false, false);
       return;
@@ -13027,92 +12768,36 @@ export class StandaloneEditor {
 
   #showCodeActionMessage(text, position) {
     if (!position) return;
-    this.#codeActions.message = { text, position };
+    this.#codeActions.session.showMessage(String(text), position.lineNumber, position.column);
     this.#codeActionSyncWidget();
   }
 
   #closeCodeActionMessage() {
-    const state = this.#codeActions;
-    if (!state?.message) return;
-    state.message = null;
-    this.#codeActionSyncWidget();
+    if (this.#codeActions?.session.closeMessage()) this.#codeActionSyncWidget();
   }
 
-  /** Syncs the Rust widget DOM from the controller state. */
+  /** Syncs the Rust widget DOM from the session. */
   #codeActionSyncWidget({ focusMenu = false } = {}) {
     const state = this.#codeActions;
     if (!state || !this.#rustView) return;
     const root = this.#root.getBoundingClientRect();
-    let lightbulb = null;
-    if (state.bulb?.placement === 'content') {
-      const caret = this.#caretBox(state.bulb.line, state.bulb.column);
-      if (caret) {
-        lightbulb = {
-          iconClass: state.bulb.iconClass,
-          title: state.bulb.title,
-          left: Math.round(caret.left - root.left),
-          top: Math.round(caret.top - root.top),
-          editorWidth: root.width,
-        };
-      }
-    }
-    let message = null;
-    if (state.message) {
-      const { position } = state.message;
-      const caret = this.#caretBox(position.lineNumber, position.column);
-      if (caret) {
-        message = {
-          text: state.message.text,
-          left: Math.round(caret.left - root.left),
-          top: Math.round(caret.bottom - root.top),
-          editorWidth: root.width,
-        };
-      }
-    }
-    let menu = null;
-    if (state.menu) {
-      menu = {
-        items: state.menu.items.map((item) => (item.kind === 'header'
-          ? { kind: 'header', label: item.label }
-          : {
-            kind: 'action',
-            label: item.label,
-            ariaLabel: `${item.label}, ${item.groupTitle}`,
-            title: item.disabled ? item.label
-              : item.previewShown
-                ? `Enter to Apply, ${IS_MAC ? '⌘Enter' : 'Ctrl+Enter'} to Preview`
-                : 'Enter to Apply',
-            iconClass: item.icon ?? 'codicon codicon-light-bulb',
-            iconColor: item.icon ? null : 'var(--vscode-editorLightBulb-foreground)',
-            description: item.description,
-            disabled: item.disabled,
-          })),
-        focusedIndex: state.menu.focusedIndex,
-        keyboardNavigation: state.menu.keyboardNavigation,
-        mouseNavigation: state.menu.mouseNavigation,
-        scrollTop: state.menu.scrollTop,
-        anchorX: state.menu.anchor.x,
-        anchorY: state.menu.anchor.y,
-        anchorWidth: state.menu.anchor.width ?? 0,
-        anchorHeight: state.menu.anchor.height ?? 0,
-        bodyWidth: window.innerWidth,
-        bodyHeight: window.innerHeight,
-        actionBar: state.menu.actionBar.map(({ label, ariaLabel }) => ({ label, ariaLabel })),
-        focus: focusMenu,
-      };
-    }
-    if (!lightbulb && !menu && !message && !state.widgetCreated) return;
-    state.widgetCreated = true;
-    const placement = JSON.parse(this.#rustView.updateCodeActionWidget(
-      JSON.stringify({ lightbulb, menu, message })));
-    if (state.menu && placement.listHeight) {
-      state.menu.listHeight = placement.listHeight;
-    }
+    const caretAt = (at) => at && this.#caretBox(at[0], at[1]);
+    const bulb = caretAt(state.session.bulbAt());
+    const message = caretAt(state.session.messageAt());
+    const view = state.session.view(
+      bulb ? bulb.left - root.left : undefined,
+      bulb ? bulb.top - root.top : undefined,
+      message ? message.left - root.left : undefined,
+      message ? message.bottom - root.top : undefined,
+      root.width, window.innerWidth, window.innerHeight, focusMenu);
+    if (view === undefined) return;
+    const placement = JSON.parse(this.#rustView.updateCodeActionWidget(view));
+    if (placement.listHeight) state.session.setListHeight(placement.listHeight);
   }
 
   /** Scroll/layout: the bulb and message follow their positions. */
   #codeActionRelayout() {
-    if (this.#codeActions?.widgetCreated) this.#codeActionSyncWidget();
+    if (this.#codeActions?.session.widgetCreated) this.#codeActionSyncWidget();
   }
 
   /** Detach/dispose: cancel, dispose the set, hide every widget. */
@@ -13120,23 +12805,15 @@ export class StandaloneEditor {
     const state = this.#codeActions;
     if (!state) return;
     clearTimeout(state.autoTimer);
-    clearTimeout(state.pendingTimer);
+    clearTimeout(state.typeTimer);
     state.autoTimer = 0;
-    state.pendingTimer = 0;
-    state.generation++;
     state.tokenSource?.cancel();
-    state.triggerType = 0;
     state.active?.dispose();
     state.active = null;
     state.untaken?.dispose();
     state.untaken = null;
-    state.supported = '';
-    state.message = null;
-    if (state.menu) {
-      clearTimeout(state.menu.typeTimer);
-      state.menu = null;
-    }
-    if (state.bulb) state.bulb = { ...state.bulb, placement: 'hidden' };
+    state.shown = null;
+    state.session.detach();
     state.gutterIds = [];
     state.highlightIds = [];
     this.#codeActionSyncWidget();
@@ -15642,7 +15319,7 @@ export class StandaloneEditor {
     const hasCodeActionProvider = () => !!this.#model
       && this.#codeActionProvidersFor(this.#model).length > 0;
     const codeActionKind = (kind) => () => !!this.#model
-      && codeActionSupportedContains(this.#codeActions?.supported ?? '', kind);
+      && !!this.#codeActions?.session.supports(kind);
     supported('editor.action.refactor', hasCodeActionProvider);
     supported('editor.action.sourceAction', hasCodeActionProvider);
     supported('editor.action.organizeImports',
@@ -20211,7 +19888,7 @@ export class StandaloneEditor {
           this.#render();
         }
         if (event.inLightBulb && (event.buttons & 1) === 1
-          && this.#codeActions?.bulb?.placement === 'content') {
+          && this.#codeActions?.session.bulbPlacement === 'content') {
           this.#hideLightbulb();
         }
         this.#inlayHintsMouseMove(event);
@@ -22092,7 +21769,7 @@ export class StandaloneEditor {
         return true;
       }
     }
-    if (this.#codeActions?.menu && this.#codeActionMenuKey(e)) return true;
+    if (this.#codeActions?.session.hasMenu && this.#codeActionMenuKey(e)) return true;
     const mod = e.ctrl || e.meta;
     const shift = e.shift;
     // Folding keybindings: CtrlCmd+Shift+[ / ] (Alt on macOS), and the
@@ -22248,7 +21925,7 @@ export class StandaloneEditor {
           this.#linkedClearRanges();
           return true;
         }
-        if (this.#codeActions?.message) {
+        if (this.#codeActions?.session.hasMessage) {
           this.#closeCodeActionMessage();
           return true;
         }

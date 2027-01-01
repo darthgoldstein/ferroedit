@@ -1618,7 +1618,7 @@ divergences.
     page. Modules are split in two, not per feature: every type-based service shares the checker,
     and `lib.js` loads whole, as in Monaco.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
-    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions and hover are moved.
+    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions, hover and code actions are moved.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
       imported WebAssembly functions), but JavaScript holds the features' state, orders their
@@ -1652,6 +1652,11 @@ divergences.
       the rows it hands to the view; the glyph margin hover stays JavaScript. `web/ferroedit.js` is
       23,027 lines. The 9 suites that use hover pass (`cargo test`: 231), with those that
       use the mouse and text warnings, and the view benchmark shows no change.
+    - Code actions (2027-01-01): the controller and menu state (the seven commands, what a finished
+      collection does, the lightbulb's look and place, the menu's rows, keys, mouse and scroll, the
+      nearby quick fix merge) are in Rust (`code_action_session.rs` in both crates). JavaScript keeps
+      the providers and their actions, timers, decorations and edits. `web/ferroedit.js` is
+      22,704 lines. The code action suite passes 34 of 34 (`cargo test`: 236).
 13. **Recorded gaps.** Make the divergence register true (section 5). Not started.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
       notes) and check each item against the current build and Monaco 0.58.0.

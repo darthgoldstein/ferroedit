@@ -1618,7 +1618,8 @@ divergences.
     page. Modules are split in two, not per feature: every type-based service shares the checker,
     and `lib.js` loads whole, as in Monaco.
 12. **Thin JavaScript shell.** Move the editor logic in `web/ferroedit.js` to Rust, so that the shell
-    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions, hover, code actions, go to and peek and hints are moved.
+    matches the milestone 6 ruling (section 7 item 6: "the thinnest shell"). In progress: suggest, inline completions, hover, code actions, go to and peek, hints and rename are
+    moved.
     - State (2026-12-30, at 83c257e): the file is about 24,600 lines. `StandaloneEditor` is about 21,500
       of them, with 821 methods and 134 private fields. Rust already makes many of the decisions (148
       imported WebAssembly functions), but JavaScript holds the features' state, orders their
@@ -1668,6 +1669,12 @@ divergences.
       (`hints_session.rs` in both crates). JavaScript keeps the providers, their results, timers and
       decorations; code lens is not moved yet. `web/ferroedit.js` is 22,353 lines. The hints suite
       passes 21 of 21 (`cargo test`: 242), and the view benchmark shows no change.
+    - Rename and linked editing (2027-01-01): the rename input (selection, keys, suggested names,
+      the button, what accepting does, what the view draws) and when linked ranges are asked for or
+      mirrored are in Rust (`rename_session.rs` in both crates). Word highlighting keeps its request
+      bookkeeping in JavaScript (its rules were already in the core). `web/ferroedit.js` is 22,237
+      lines. The rename suite passes 43 of 43 (`cargo test`: 244), and the view benchmark shows no
+      change.
 13. **Recorded gaps.** Make the divergence register true (section 5). Not started.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
       notes) and check each item against the current build and Monaco 0.58.0.

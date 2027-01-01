@@ -10,6 +10,7 @@ mod code_action_session;
 mod goto_session;
 mod hints_session;
 mod hover_session;
+mod rename_session;
 mod inline_session;
 mod languages;
 mod model;
@@ -3689,83 +3690,6 @@ pub fn rename_fallback_location(
 #[wasm_bindgen(js_name = renameExhaustedEdits)]
 pub fn rename_exhausted_edits(rejects: JsValue) -> JsValue {
     json_to_js(&rn::exhausted_edits(&rn_strings(&rejects)))
-}
-
-/// Whether accepting `new_name` cancels instead (same or blank).
-#[wasm_bindgen(js_name = renameAcceptCancels)]
-pub fn rename_accept_cancels(current_name: &str, new_name: &str) -> bool {
-    rn::accept_cancels(current_name, new_name)
-}
-
-/// `{start, end, size, labelFontSize}` for the rename input.
-#[wasm_bindgen(js_name = renameInputGeometry)]
-pub fn rename_input_geometry(
-    range: JsValue,
-    current_name: &str,
-    selection: JsValue,
-    font_size: f64,
-) -> JsValue {
-    let range = rn_range(&range);
-    let (start, end) = rn::input_selection(range, current_name, rn_range(&selection));
-    json_to_js(&serde_json::json!({
-        "start": start,
-        "end": end,
-        "size": rn::input_size(range),
-        "labelFontSize": rn::label_font_size(font_size),
-    }))
-}
-
-/// The content-widget position preference `[first, second]`.
-#[wasm_bindgen(js_name = renamePositionPreference)]
-pub fn rename_position_preference(px_below: f64, line_height: f64) -> Vec<i32> {
-    rn::position_preference(px_below, line_height)
-        .iter()
-        .map(|value| *value as i32)
-        .collect()
-}
-
-/// The candidate indices kept by `_updateRenameCandidates`.
-#[wasm_bindgen(js_name = renameFilterCandidates)]
-pub fn rename_filter_candidates(
-    names: JsValue,
-    input_value: &str,
-    current_name: &str,
-    already: JsValue,
-) -> Vec<usize> {
-    rn::filter_candidates(
-        &rn_strings(&names),
-        input_value,
-        current_name,
-        &rn_strings(&already),
-    )
-}
-
-/// `{focus, restore}` for stepping through the candidates.
-#[wasm_bindgen(js_name = renameCandidateFocus)]
-pub fn rename_candidate_focus(focused: i32, count: i32, next: bool) -> JsValue {
-    let (focus, restore) =
-        rn::candidate_focus(i64::from(focused), i64::from(count), next);
-    json_to_js(&serde_json::json!({ "focus": focus, "restore": restore }))
-}
-
-/// `{height, width}` of the candidate list.
-#[wasm_bindgen(js_name = renameCandidateListSize)]
-pub fn rename_candidate_list_size(
-    names: JsValue,
-    available_height: f64,
-    line_height: f64,
-    minimum_width: f64,
-    typical_halfwidth: f64,
-) -> JsValue {
-    let names = rn_strings(&names);
-    let lengths: Vec<i64> = names
-        .iter()
-        .map(|name| name.encode_utf16().count() as i64)
-        .collect();
-    json_to_js(&serde_json::json!({
-        "height": rn::candidate_list_height(names.len() as i64, available_height, line_height),
-        "width": rn::candidate_list_width(&lengths, minimum_width, typical_halfwidth),
-    }))
 }
 
 /// The reference range index for linked editing, or -1.

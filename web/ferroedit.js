@@ -15,13 +15,12 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, ParameterHintsSession, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
   renameResolveStep, renameProvideStep, renameFallbackLocation, renameExhaustedEdits,
-  renameAcceptCancels, renameInputGeometry, renamePositionPreference, renameFilterCandidates,
-  renameCandidateFocus, renameCandidateListSize, linkedReferenceIndex, linkedSyncEdits,
+  linkedReferenceIndex, linkedSyncEdits,
   highlightDecorationOptions, mergeHighlights, occurrenceQueryValid, highlightMove,
   bulkEditPlan, formatDocumentOrder, formatSelectionRanges,
   formatMergeRanges, formatIntersectingPair, formatEditPlan, formatOnTypeTrigger,
@@ -2750,20 +2749,13 @@ export class StandaloneEditor {
   #overtyping = { locked: false, last: [] };
   #hover = null;
   #codeActions = null;
-  #rename = {
-    cts: null, session: 0, visible: false, range: null, currentName: '',
-    value: '', selectionStart: 0, selectionEnd: 0, size: 20, labelFontSize: 11.2,
-    candidates: [], focusedCandidate: -1, listHeight: null, listWidth: null,
-    availableHeight: 0, minimumWidth: 0, pxAvailableAbove: 0, pxAvailableBelow: 0,
-    button: 'hidden', buttonState: null, requestCandidates: null,
-    candidatesCts: null, shownNames: new Set(), isEditingCandidate: false,
-    accept: null, cancel: null, widgetCreated: false,
-  };
+  // The rename input's state is the session's (`rename_session.rs`);
+  // made with the actions, once the wasm module is there.
+  #rename = null;
   #linked = {
     enabled: false, visible: false, decorationIds: [], wordPattern: null,
-    languageWordPattern: null, requestCts: null, requestPosition: null,
-    requestVersion: null, syncToken: 0, ignoreChange: false,
-    timer: 0, syncTimer: 0, lastChanges: [],
+    languageWordPattern: null, requestCts: null, requests: null,
+    syncToken: 0, ignoreChange: false, timer: 0, syncTimer: 0, lastChanges: [],
   };
   #wordHighlight = {
     decorationIds: [], workerRequest: false, tokenId: 0, completed: true,
@@ -12822,6 +12814,13 @@ export class StandaloneEditor {
   /** Registers the rename/linked/word-highlight actions and
    * contributions, and the listeners their controllers use. */
   #registerRename() {
+    this.#rename = {
+      session: new RenameSession(),
+      get visible() { return this.session.visible; },
+      cts: null, requestCandidates: null, candidatesCts: null,
+      accept: null, cancel: null, widgetCreated: false,
+    };
+    this.#linked.requests = new LinkedSession();
     for (const [id, label, keybindings, precondition] of RENAME_ACTIONS) {
       this.#actions.set(id, {
         id, label, alias: label, keybindings, precondition,
@@ -12834,7 +12833,7 @@ export class StandaloneEditor {
     this.#contributions.set('editor.contrib.renameController', {
       getId: () => 'editor.contrib.renameController',
       run: () => editor.#runRename(),
-      acceptRenameInput: (wantsPreview) => editor.#renameAccept(wantsPreview),
+      acceptRenameInput: () => editor.#renameAccept(),
       cancelRenameInput: () => editor.#renameCancel(true),
       focusNextRenameSuggestion: () => editor.#renameFocusCandidate(true),
       focusPreviousRenameSuggestion: () => editor.#renameFocusCandidate(false),
@@ -12923,10 +12922,10 @@ export class StandaloneEditor {
         return this.#runRename();
       }
       case 'acceptRenameInput':
-        this.#renameAccept(false);
+        this.#renameAccept();
         return undefined;
       case 'acceptRenameInputWithPreview':
-        this.#renameAccept(true);
+        this.#renameAccept();
         return undefined;
       case 'cancelRenameInput':
         this.#renameCancel(true);
@@ -13176,47 +13175,24 @@ export class StandaloneEditor {
    * `{newName, wantsPreview}` or a boolean (focus the editor). */
   #renameGetInput(range, currentName, requestCandidates, cts) {
     const state = this.#rename;
-    const geometry = renameInputGeometry(
-      range, currentName, this.getSelection(), this.#options.fontSize || 14);
-    state.session++;
-    state.visible = true;
-    state.range = range;
-    state.currentName = currentName;
-    state.value = currentName;
-    state.selectionStart = geometry.start;
-    state.selectionEnd = geometry.end;
-    state.size = geometry.size;
-    state.labelFontSize = geometry.labelFontSize;
-    state.candidates = [];
-    state.focusedCandidate = -1;
-    // The candidate container keeps the size `clearCandidates`
-    // left (0x0 after the first session, unset before it).
-    state.shownNames = new Set();
-    state.isEditingCandidate = false;
+    const session = state.session.open(range, currentName, this.getSelection(),
+      this.#options.fontSize || 14, !!requestCandidates);
     state.requestCandidates = requestCandidates;
-    state.button = requestCandidates ? 'sparkle' : 'hidden';
-    state.buttonState = null;
-    if (requestCandidates) this.#renameRequestCandidates(currentName, false);
+    if (requestCandidates) this.#renameRequestCandidates(false);
     return new Promise((resolve) => {
       const done = (result) => {
         state.accept = null;
         state.cancel = null;
-        state.visible = false;
-        state.candidates = [];
-        state.focusedCandidate = -1;
-        state.listHeight = 0;
-        state.listWidth = 0;
         state.candidatesCts?.dispose(true);
         state.candidatesCts = null;
-        state.shownNames.clear();
+        state.session.close();
         this.#renameSyncWidget();
         resolve(result);
       };
       state.cancel = (focusEditor) => done(focusEditor);
-      state.accept = (wantsPreview) => {
-        const focused = state.candidates[state.focusedCandidate];
-        const newName = focused ? focused.newSymbolName : state.value;
-        if (renameAcceptCancels(currentName, newName)) {
+      state.accept = () => {
+        const newName = state.session.accept();
+        if (newName === undefined) {
           state.cancel?.(true);
           return;
         }
@@ -13226,17 +13202,21 @@ export class StandaloneEditor {
       this.revealLineInCenterIfOutsideViewport(range.startLineNumber);
       this.#renameSyncWidget();
       // Monaco focuses the input after 100ms.
-      const session = state.session;
       setTimeout(() => {
-        if (!this.#disposed && state.visible && state.session === session) {
-          this.#rustView?.focusRenameInput(geometry.start, geometry.end);
+        if (!this.#disposed && state.session.isOpen(session)) {
+          this.#renameFocusInput();
         }
       }, 100);
     });
   }
 
-  #renameAccept(wantsPreview) {
-    this.#rename.accept?.(wantsPreview);
+  #renameFocusInput() {
+    const { session } = this.#rename;
+    this.#rustView?.focusRenameInput(session.selectionStart, session.selectionEnd);
+  }
+
+  #renameAccept() {
+    this.#rename.accept?.();
   }
 
   #renameCancel(focusEditor) {
@@ -13244,231 +13224,143 @@ export class StandaloneEditor {
   }
 
   #renameFocusCandidate(next) {
-    const state = this.#rename;
-    if (!state.visible) return;
-    const { focus, restore } = renameCandidateFocus(
-      state.focusedCandidate, state.candidates.length, next);
-    state.focusedCandidate = focus;
-    if (restore || focus < 0) {
-      state.value = state.currentName;
-    } else {
-      state.value = state.candidates[focus].newSymbolName;
-      state.isEditingCandidate = false;
-    }
+    const { session } = this.#rename;
+    if (!session.focus(next)) return;
     this.#renameSyncWidget();
     // The input keeps the focus; Monaco's list focus puts the
     // candidate in the input with the caret at its end.
     const input = this.#root.querySelector('.rename-input');
     if (input && document.activeElement === input) {
-      input.value = state.value;
-      input.setSelectionRange(state.value.length, state.value.length);
+      const { value } = session;
+      input.value = value;
+      input.setSelectionRange(value.length, value.length);
     }
   }
 
   /** `_requestRenameCandidates`: the button toggles between
    * generating (sparkle) and cancelling (stop). */
-  #renameRequestCandidates(currentName, manual) {
+  #renameRequestCandidates(manual) {
     const state = this.#rename;
     if (!state.requestCandidates) return;
     state.candidatesCts?.dispose(true);
-    if (state.buttonState === 'stop') {
-      state.buttonState = 'sparkle';
-      state.button = 'sparkle';
+    if (!state.session.press()) {
       this.#renameSyncWidget();
       return;
     }
     state.candidatesCts = new CancellationTokenSource();
-    const triggerKind = manual ? 0 : 1;
-    const candidates = state.requestCandidates(
-      triggerKind, state.candidatesCts.token);
+    const candidates = state.requestCandidates(manual ? 0 : 1, state.candidatesCts.token);
     if (candidates.length === 0) {
-      state.buttonState = 'sparkle';
-      state.button = 'sparkle';
+      state.session.unasked();
       this.#renameSyncWidget();
       return;
     }
-    state.buttonState = 'stop';
-    state.button = 'stop';
     this.#renameSyncWidget();
-    void this.#renameUpdateCandidates(candidates, currentName);
+    void this.#renameUpdateCandidates(candidates);
   }
 
-  async #renameUpdateCandidates(candidates, currentName) {
-    const state = this.#rename;
+  async #renameUpdateCandidates(candidates) {
+    const { session } = this.#rename;
     const results = await Promise.allSettled(candidates);
-    if (!state.visible) return;
-    state.buttonState = 'sparkle';
-    state.button = 'sparkle';
+    if (!session.visible) return;
     const names = results.flatMap((result) => (
       result.status === 'fulfilled' && result.value ? result.value : []));
-    const kept = Array.from(renameFilterCandidates(
-      names.map((name) => name.newSymbolName),
-      state.value, currentName, [...state.shownNames]));
-    const valid = kept.map((index) => names[index]);
-    for (const name of valid) state.shownNames.add(name.newSymbolName);
-    if (valid.length < 1) {
-      this.#renameSyncWidget();
-      return;
-    }
-    state.candidates = [...state.candidates, ...valid];
-    ariaAlert(`Received ${valid.length} rename suggestions`, true);
-    // `setCandidates` sizes the list from the layout stored by the
-    // last `afterRender` (zero before the first one).
-    const size = renameCandidateListSize(
-      state.candidates.map((name) => name.newSymbolName),
-      state.availableHeight, this.#lineHeight(), state.minimumWidth,
-      this.getFontInfo().typicalHalfwidthCharacterWidth);
-    state.listHeight = size.height;
-    state.listWidth = size.width;
+    const added = session.add(
+      names.map(({ newSymbolName, tags }) => ({ name: newSymbolName, ai: !!tags?.includes(1) })),
+      this.#lineHeight(), this.getFontInfo().typicalHalfwidthCharacterWidth);
+    if (added) ariaAlert(`Received ${added} rename suggestions`, true);
     this.#renameSyncWidget();
   }
 
-  /** Syncs the Rust widget DOM from the controller state. */
+  /** Syncs the Rust widget DOM from the session. */
   #renameSyncWidget() {
     const state = this.#rename;
     if (!this.#rustView) return;
     if (!state.visible && !state.widgetCreated) return;
     state.widgetCreated = true;
     const rootRect = this.#root.getBoundingClientRect();
-    let anchorLeft = 0;
-    let anchorTop = 0;
-    let preference = [2, 1];
-    if (state.range) {
-      const caret = this.#caretBox(state.range.startLineNumber, state.range.startColumn);
-      if (caret) {
-        anchorLeft = caret.left - rootRect.left;
-        anchorTop = caret.top - rootRect.top;
-      }
+    const start = state.session.rangeStart();
+    let caret = null;
+    let lineTop = null;
+    if (start) {
+      const [line, column] = start;
+      caret = this.#caretBox(line, column);
       // `getPosition`'s available space, in page coordinates.
       const visibleRanges = this.getVisibleRanges();
       const firstLine = visibleRanges.length
         ? visibleRanges[0].startLineNumber
-        : Math.max(1, state.range.startLineNumber - 5);
-      const cursorBoxTop = (this.#modelToViewLine(state.range.startLineNumber)
-        - this.#modelToViewLine(firstLine)) * this.#lineHeight();
-      const editorBoxTop = rootRect.top + window.scrollY;
-      state.pxAvailableAbove = cursorBoxTop + editorBoxTop;
-      state.pxAvailableBelow = window.innerHeight - state.pxAvailableAbove;
-      preference = Array.from(renamePositionPreference(
-        state.pxAvailableBelow, this.#lineHeight()));
+        : Math.max(1, line - 5);
+      lineTop = (this.#modelToViewLine(line) - this.#modelToViewLine(firstLine))
+        * this.#lineHeight();
     }
-    const placement = JSON.parse(this.#rustView.updateRenameWidget(JSON.stringify({
-      visible: state.visible,
-      session: state.session,
-      value: state.value,
-      selectionStart: state.selectionStart,
-      selectionEnd: state.selectionEnd,
-      size: state.size,
-      preview: false,
-      label: `Enter to Rename, ${IS_MAC ? '⌘Enter' : 'Ctrl+Enter'} to Preview`,
-      labelFontSize: state.labelFontSize,
-      fontFamily: this.#options.fontFamily,
-      fontSize: this.#options.fontSize || 14,
+    const view = state.session.view({
+      anchorLeft: caret ? caret.left - rootRect.left : 0,
+      anchorTop: caret ? caret.top - rootRect.top : 0,
+      lineTop,
       lineHeight: this.#lineHeight(),
-      letterSpacing: this.#options.letterSpacing || 0,
-      button: state.button,
-      candidates: state.candidates.map((name) => ({
-        name: name.newSymbolName,
-        ai: !!name.tags?.includes(1),
-      })),
-      focusedCandidate: state.focusedCandidate,
-      listHeight: state.listHeight,
-      listWidth: state.listWidth,
-      anchorLeft,
-      anchorTop,
-      preference,
-      rootPageLeft: rootRect.left + window.scrollX,
-      rootPageTop: rootRect.top + window.scrollY,
+      rootLeft: rootRect.left + window.scrollX,
+      rootTop: rootRect.top + window.scrollY,
       rootWidth: rootRect.width,
       windowWidth: window.innerWidth,
       windowHeight: window.innerHeight,
-      background: 'var(--vscode-editorWidget-background)',
-      shadow: 'var(--vscode-widget-shadow)',
-      border: 'var(--vscode-widget-border)',
-      foreground: 'var(--vscode-input-foreground)',
-      inputBackground: 'var(--vscode-input-background)',
-      inputBorder: 'var(--vscode-input-border)',
-    })));
+      fontFamily: this.#options.fontFamily,
+      fontSize: this.#options.fontSize || 14,
+      letterSpacing: this.#options.letterSpacing || 0,
+      mac: IS_MAC,
+    });
+    if (view === undefined) return;
+    const placement = JSON.parse(this.#rustView.updateRenameWidget(view));
     if (state.visible && placement.position) {
       // `afterRender` stores the space the candidate list may use,
       // during the editor's render pass: candidates requested in
       // `getInput` resolve before it, so the first `setCandidates`
       // sizes from the previously stored layout (zero at first).
-      const totalAvailable = placement.position === 2
-        ? state.pxAvailableBelow : state.pxAvailableAbove;
-      const availableHeight = totalAvailable
-        - (placement.labelHeight ?? 0) - (placement.inputHeight ?? 0);
-      const minimumWidth = placement.inputWidth ?? 0;
-      requestAnimationFrame(() => {
-        state.availableHeight = availableHeight;
-        state.minimumWidth = minimumWidth;
-      });
+      const room = state.session.room(placement.position === 2,
+        placement.labelHeight ?? 0, placement.inputHeight ?? 0);
+      const width = placement.inputWidth ?? 0;
+      requestAnimationFrame(() => state.session.setRoom(room, width));
     }
   }
 
   #onRenameEvent(event) {
     const state = this.#rename;
+    const { session } = state;
     switch (event.type) {
-      case 'renameInput': {
-        if (state.focusedCandidate >= 0) state.isEditingCandidate = true;
+      case 'renameInput':
         state.candidatesCts?.cancel();
-        state.focusedCandidate = -1;
-        state.value = event.value;
+        session.edit(event.value);
         this.#renameSyncWidget();
         return undefined;
-      }
-      case 'renameInputClick': {
-        if (state.focusedCandidate >= 0) state.isEditingCandidate = true;
+      case 'renameInputClick':
         state.candidatesCts?.cancel();
-        state.focusedCandidate = -1;
+        session.edit();
         this.#renameSyncWidget();
         return undefined;
-      }
       case 'renameKey': {
-        const mod = IS_MAC ? event.meta && !event.ctrl : event.ctrl && !event.meta;
-        if (event.key === 'Enter' && mod) {
-          this.#renameAccept(true);
-          return true;
-        }
-        if (event.key === 'Enter' && !event.ctrl && !event.meta
-          && !event.shift && !event.alt) {
-          this.#renameAccept(false);
-          return true;
-        }
-        if (event.key === 'Escape') {
-          this.#renameCancel(true);
-          return true;
-        }
-        if (event.key === 'ArrowDown' && !event.ctrl && !event.meta && !event.alt) {
-          this.#renameFocusCandidate(true);
-          return true;
-        }
-        if (event.key === 'ArrowUp' && !event.ctrl && !event.meta && !event.alt) {
-          this.#renameFocusCandidate(false);
-          return true;
-        }
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const act = session.key(event.key, !!event.ctrl, !!event.meta, !!event.alt,
+          !!event.shift, IS_MAC);
+        if (act === 'accept') this.#renameAccept();
+        else if (act === 'cancel') this.#renameCancel(true);
+        else if (act === 'next' || act === 'previous') {
+          this.#renameFocusCandidate(act === 'next');
+        } else if (act === 'caret') {
           state.candidatesCts?.cancel();
-          state.focusedCandidate = -1;
+          session.edit();
           this.#renameSyncWidget();
+          return undefined;
         }
-        return undefined;
+        return act === undefined ? undefined : true;
       }
       case 'renameButton':
-        this.#renameRequestCandidates(state.currentName, true);
-        this.#rustView?.focusRenameInput(
-          state.selectionStart, state.selectionEnd);
+        this.#renameRequestCandidates(true);
+        this.#renameFocusInput();
         return undefined;
       case 'renameCandidateHover':
-        state.focusedCandidate = event.index;
-        state.value = state.candidates[event.index]?.newSymbolName ?? state.value;
-        state.isEditingCandidate = false;
+        session.point(event.index, true);
         this.#renameSyncWidget();
         return undefined;
       case 'renameCandidateClick':
-        state.focusedCandidate = event.index;
-        state.isEditingCandidate = false;
-        this.#renameAccept(false);
+        session.point(event.index, false);
+        this.#renameAccept();
         return undefined;
       case 'renameBlur':
         setTimeout(() => {
@@ -13789,6 +13681,11 @@ export class StandaloneEditor {
   }
 
   #linkedClearRanges() {
+    this.#linked.requests.clear();
+    this.#linkedDropRanges();
+  }
+
+  #linkedDropRanges() {
     const state = this.#linked;
     state.visible = false;
     if (state.decorationIds.length) {
@@ -13797,7 +13694,6 @@ export class StandaloneEditor {
     }
     state.requestCts?.cancel();
     state.requestCts = null;
-    state.requestPosition = null;
   }
 
   #linkedRanges() {
@@ -13817,10 +13713,8 @@ export class StandaloneEditor {
       // the reference-range test uses the cursor: typing happens
       // inside it. The shell records the event in #linkedLastChanges.
       const changes = state.lastChanges ?? [];
-      if (reference && changes.length
-        && changes.every((change) => Range.areIntersectingOrTouching(
-          reference, change.range))) {
-        state.requestVersion = this.#model.getVersionId();
+      if (reference && linkedMirrorsChange(reference, changes.map(({ range }) => range))) {
+        state.requests.mirrored(this.#model.getVersionId());
         clearTimeout(state.syncTimer);
         const token = state.syncToken;
         state.syncTimer = setTimeout(() => this.#linkedSyncRanges(token), 0);
@@ -13879,28 +13773,18 @@ export class StandaloneEditor {
       return;
     }
     const position = this.getPosition();
-    if ((!state.enabled && !force) || this.getSelections().length > 1) {
+    const model = this.#model;
+    const versionId = model.getVersionId();
+    const next = state.requests.request(versionId, position.lineNumber, position.column,
+      (state.enabled || force) && this.getSelections().length <= 1,
+      state.decorationIds.length
+        ? model.getDecorationRange(state.decorationIds[0]) : undefined);
+    if (next === 'clear') {
       this.#linkedClearRanges();
       return;
     }
-    const model = this.#model;
-    const versionId = model.getVersionId();
-    if (state.requestPosition && state.requestVersion === versionId) {
-      if (position.equals(state.requestPosition)) return;
-      if (state.decorationIds.length > 0) {
-        const range = model.getDecorationRange(state.decorationIds[0]);
-        if (range && Range.containsPosition(range, position)) return;
-      }
-    }
-    if (!state.requestPosition?.equals(position)) {
-      const current = state.decorationIds.length
-        ? model.getDecorationRange(state.decorationIds[0]) : null;
-      if (!current || !Range.containsPosition(current, position)) {
-        this.#linkedClearRanges();
-      }
-    }
-    state.requestPosition = position;
-    state.requestVersion = versionId;
+    if (next === 'keep') return;
+    if (next === 'clearAsk') this.#linkedDropRanges();
     const started = Date.now();
     const cts = new CancellationTokenSource();
     state.requestCts = cts;
@@ -19688,7 +19572,7 @@ export class StandaloneEditor {
           hover.lastScrollLeft = event.scrollLeft;
         }
         this.#codeActionRelayout();
-        if (this.#rename.visible) this.#renameSyncWidget();
+        if (this.#rename?.visible) this.#renameSyncWidget();
         if (this.#goto.peek || this.#goto.message) this.#gotoSyncWidget();
         this.#scrolled();
         if (!this.#scrollPending) {

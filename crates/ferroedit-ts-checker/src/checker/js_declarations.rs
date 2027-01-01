@@ -9,6 +9,8 @@ use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
 use ferroedit_ts_syntax::utilities as u;
 
+use ferroedit_ts_emit::transform::Problem;
+
 use super::data::{Node, SymbolId, TypeId};
 use super::declaration_emit::Tracked;
 use super::Checker;
@@ -36,10 +38,13 @@ struct Serializer<'c, 'p, 'f> {
     adding_declare: bool,
     /// Symbols that must not be tracked while `export =` names them.
     quiet: bool,
+    /// `errorFallbackNode`: what is said of a symbol is said of its declaration here.
+    fallback: NodeId,
+    problems: Vec<(Problem, NodeId)>,
 }
 
-/// `getDeclarationStatementsForSourceFile`
-pub(super) fn statements(checker: &mut Checker, factory: &mut Factory, file: u32, bundled: bool) -> Vec<NodeId> {
+/// `getDeclarationStatementsForSourceFile`, with what it could not say and where.
+pub(super) fn statements(checker: &mut Checker, factory: &mut Factory, file: u32, bundled: bool) -> (Vec<NodeId>, Vec<(Problem, NodeId)>) {
     let root = Node { file, id: checker.program.files[file as usize].tree.root };
     let symbol = checker.get_symbol_of_declaration(root);
     let table = if symbol == 0 {
@@ -49,7 +54,7 @@ pub(super) fn statements(checker: &mut Checker, factory: &mut Factory, file: u32
         checker.symbol(symbol).exports
     };
     if table == 0 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let mut serializer = Serializer {
         c: checker,
@@ -64,8 +69,11 @@ pub(super) fn statements(checker: &mut Checker, factory: &mut Factory, file: u32
         remapped: HashMap::default(),
         adding_declare: !bundled,
         quiet: false,
+        fallback: 0,
+        problems: Vec::new(),
     };
-    serializer.table(table)
+    let statements = serializer.table(table);
+    (statements, serializer.problems)
 }
 
 impl Serializer<'_, '_, '_> {
@@ -136,7 +144,11 @@ impl Serializer<'_, '_, '_> {
         if member {
             let name = self.c.symbol(symbol).name;
             let name = self.c.atoms.get(name).to_vec();
+            let file = self.file;
+            let declaration = self.c.symbol(symbol).declarations.iter().find(|d| d.file == file).map_or(0, |d| d.id);
+            let outer = std::mem::replace(&mut self.fallback, declaration);
             self.worker(symbol, private, property_as_alias, name);
+            self.fallback = outer;
         }
     }
 
@@ -351,7 +363,10 @@ impl Serializer<'_, '_, '_> {
             return;
         }
         let enclosing = self.enclosing;
-        if let super::declaration_emit::Access::Seen(_) = self.c.symbol_accessibility(symbol, enclosing, meaning, false) {
+        let access = self.c.symbol_accessibility(symbol, enclosing, meaning, false);
+        if let super::declaration_emit::Access::Hidden(problem) = access {
+            self.problems.push((problem, self.fallback));
+        } else {
             if self.c.symbol(symbol).flags & sf::PROPERTY == 0 {
                 // What is declared here is the name it is reached by.
                 let root = self.c.symbol_chain(symbol, enclosing, meaning).first().copied().unwrap_or(symbol);
@@ -370,8 +385,9 @@ impl Serializer<'_, '_, '_> {
         let written = write(self.c, enclosing);
         let tracked = std::mem::replace(&mut self.c.tracked_symbols, outer).unwrap_or_default();
         for met in tracked {
-            if let Tracked::Symbol(symbol, meaning) = met {
-                self.track(symbol, meaning);
+            match met {
+                Tracked::Symbol(symbol, meaning) => self.track(symbol, meaning),
+                Tracked::Problem(problem) => self.problems.push((problem, self.fallback)),
             }
         }
         written

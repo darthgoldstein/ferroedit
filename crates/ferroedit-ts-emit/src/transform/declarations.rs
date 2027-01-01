@@ -119,7 +119,7 @@ pub trait DeclarationResolver {
     fn container_function_properties(&mut self, node: NodeId) -> Vec<(Vec<u16>, NodeId)>;
     /// The statements of a JavaScript file's declarations, which its symbols say
     /// (`getDeclarationStatementsForSourceFile`).
-    fn javascript_statements(&mut self, factory: &mut Factory, bundled: bool) -> Vec<NodeId>;
+    fn javascript_statements(&mut self, factory: &mut Factory, bundled: bool) -> (Vec<NodeId>, Vec<(Problem, NodeId)>);
 }
 
 pub struct DeclarationOptions {
@@ -1868,7 +1868,12 @@ pub(super) fn transform(
         made: HashSet::default(),
     };
     let mut combined = if options.javascript {
-        t.resolver.javascript_statements(t.f, options.bundled)
+        // Only a module of the one file is written as part of it.
+        let (statements, problems) = t.resolver.javascript_statements(t.f, options.module_name.is_some());
+        for (problem, declaration) in problems {
+            t.report_in_javascript(problem, declaration);
+        }
+        statements
     } else {
         let mut statements = Vec::new();
         for statement in t.elements(root, F::Statements) {
@@ -1960,6 +1965,28 @@ impl Declarations<'_> {
             }
         }
         wide("(Missing)")
+    }
+
+    /// What the declaration file of a JavaScript file cannot say (`transformDeclarationsForJS`):
+    /// a private name is said of the whole file.
+    fn report_in_javascript(&mut self, problem: Problem, declaration: NodeId) {
+        match problem {
+            Problem::Inaccessible { name, module, node, .. } => {
+                let message = match module {
+                    Some(_) => d::Declaration_emit_for_this_file_requires_using_private_name_0_from_module_1_An_explicit_type_annotation_may_unblock_declaration_emit,
+                    None => d::Declaration_emit_for_this_file_requires_using_private_name_0_An_explicit_type_annotation_may_unblock_declaration_emit,
+                };
+                let mut args = vec![name];
+                args.extend(module);
+                let root = self.f.tree.root;
+                self.say(node.unwrap_or(root), message, args, Vec::new());
+            }
+            problem => {
+                (self.name_node, self.fallback_node) = (0, declaration);
+                self.report(problem);
+                self.fallback_node = 0;
+            }
+        }
     }
 
     /// Adds a diagnostic: the file is then not written.

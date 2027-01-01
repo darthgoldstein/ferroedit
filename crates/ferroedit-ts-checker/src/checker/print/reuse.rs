@@ -662,7 +662,16 @@ impl<'p> Checker<'p> {
                 let mut text = utf16(if type_of { "typeof import(" } else { "import(" });
                 let argument = self.child(node, F::Argument);
                 let literal = if self.kind(argument) == k::LITERAL_TYPE { self.child(argument, F::Literal) } else { argument };
-                let written = self.text_of_node(literal);
+                let mut written = self.text_of_node(literal);
+                // In one file for all, a module is named by its place in it.
+                if self.program.options.text("outFile").is_some() {
+                    let module = self.resolve_external_module_name(node, literal, true);
+                    if module != 0 {
+                        if let Some(specifier) = self.module_specifier_of(module) {
+                            written = concat(&[&utf16("\""), &specifier, &utf16("\"")]);
+                        }
+                    }
+                }
                 text.extend(self.marked(literal, written, builder));
                 text.push(u16::from(b')'));
                 let qualifier = self.child(node, F::Qualifier);

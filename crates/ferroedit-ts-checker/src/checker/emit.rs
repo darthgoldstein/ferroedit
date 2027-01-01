@@ -1144,7 +1144,7 @@ impl Checker<'_> {
         }
         let Some(output) = output_name(program, name) else { return EmitOutput::nothing(true) };
         // The declarations of a file are written even where its JavaScript cannot be.
-        let overwrites = blocked(program, &output);
+        let overwrites = !declarations_only && blocked(program, &output);
         if overwrites && !(declarations && is_javascript(name)) {
             return EmitOutput::nothing(true);
         }
@@ -1213,7 +1213,7 @@ impl Checker<'_> {
             if declaration_name(program, &source.file_name).is_none() {
                 return (Vec::new(), true, said);
             }
-            let module = source.tree.external_module_indicator != 0;
+            let module = self.is_external_or_common_js_module(file as u32);
             let settings = DeclarationOptions {
                 strip_internal: options.text("stripInternal").is_some(),
                 strict_null_checks: self.strict_null_checks(),
@@ -1350,14 +1350,14 @@ impl Checker<'_> {
         (files, !out.complete, said)
     }
 
-    /// What the declaration file of a TypeScript file cannot say (`getDeclarationDiagnostics`),
+    /// What the declaration file of a file cannot say (`getDeclarationDiagnostics`),
     /// in the order met.
     pub fn declaration_diagnostics(&mut self, file: usize) -> Vec<Diagnostic> {
         let program = self.program;
         let source = &program.files[file];
         let options = &program.options;
         // Those of JavaScript files are not ported.
-        if source.tree.is_declaration_file || is_javascript(&source.file_name) || declaration_name(program, &source.file_name).is_none() {
+        if source.tree.is_declaration_file || declaration_name(program, &source.file_name).is_none() {
             return Vec::new();
         }
         self.check_source_file(file as u32);
@@ -1365,7 +1365,7 @@ impl Checker<'_> {
             strip_internal: options.text("stripInternal").is_some(),
             strict_null_checks: self.strict_null_checks(),
             isolated: options.text("isolatedDeclarations").is_some(),
-                javascript: false,
+                javascript: is_javascript(&source.file_name),
             bundled: false,
             module_name: None,
         };

@@ -6,6 +6,18 @@ const one = (name, source, options, extra = []) => ({ name: `jsd-${name}`, files
 const dependency = ['file:///dep.js', 'export class Base {}\nexport const value = 1;\nexport default function make() {}\n/** @typedef {{ x: number }} Point */\n'];
 const common = ['file:///lib.js', 'module.exports = { a: 1, b: function () {} };\n'];
 
+// What a declaration file cannot name, which is an error.
+const hidden = ['file:///hid.js', 'class Hidden {}\nexports.make = () => new Hidden();\nconst key = Symbol();\nexports.keyed = () => ({ [key]: 1 });\nexports.Base = function () { return class { /** @private */ x = 1; }; };\n'];
+
+const errors = {
+  'private-class': 'const { make } = require("./hid");\nexport const h = make();\n',
+  'unique-symbol': 'const { keyed } = require("./hid");\nexport const k = keyed();\n',
+  'private-member': 'const { Base } = require("./hid");\nexport class A extends Base() {}\n',
+  'local-unique': 'export function f() { const s = Symbol(); return { [s]: 1 }; }\n',
+  'this-object': 'export const o = { self() { return this; }, n: { m() { return this; } } };\n',
+  'recursive': 'export function f() { return f; }\nconst a = { b: null };\na.b = a;\nexport { a };\n',
+};
+
 const programs = {
   'variables': 'export const a = 1;\nexport let b = "x";\nexport var c = [1, 2];\nconst d = { e: 1 };\nexport { d };\n/** @type {string | null} */\nexport let f = null;\nconst hidden = 2;\nexport const g = hidden;\n',
   'functions': '/**\n * Adds.\n * @param {number} a\n * @param {number} [b]\n * @returns {number}\n */\nexport function add(a, b) { return a + b; }\nexport const arrow = (x) => x;\nexport default function () {}\nfunction local() { return "s"; }\nexport { local as renamed };\n/** @template T @param {T} t @returns {T[]} */\nexport function box(t) { return [t]; }\n',
@@ -82,6 +94,19 @@ module.exports = () => {
     cases.push(one(name, source, {}, extra));
     cases.push(one(`${name}-strict`, source, { strict: true, target: 99, module: 99 }, extra));
     cases.push(one(`${name}-map`, source, { declarationMap: true, module: 1 }, extra));
+  }
+  for (const [name, source] of Object.entries(errors)) {
+    const extra = source.includes('"./hid"') ? [hidden] : [];
+    cases.push(one(name, source, {}, extra));
+    cases.push(one(`${name}-strict`, source, { strict: true, target: 99, module: 99 }, extra));
+  }
+  // Written to another folder, alone, and as one file.
+  for (const name of ['classes', 'imports', 'commonjs-object', 'commonjs-require', 'typedefs', 'script', 'extends-import', 'commonjs-class', 'default-name', 'jsdoc-enum']) {
+    const source = programs[name] ?? programs.enums;
+    const extra = source.includes('"./dep"') ? [dependency] : source.includes('"./lib"') ? [common] : [];
+    cases.push(one(`${name}-outdir`, source, { outDir: 'out', declarationMap: true }, extra));
+    cases.push(one(`${name}-only`, source, { emitDeclarationOnly: true, checkJs: true }, extra));
+    cases.push(one(`${name}-outfile`, source, { outFile: 'all.js', module: 2 }, extra));
   }
   return cases;
 };

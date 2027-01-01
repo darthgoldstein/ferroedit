@@ -791,6 +791,9 @@ impl<'p> Checker<'p> {
 
     fn elided(&mut self, builder: &mut Builder) -> Printed {
         builder.length += 3;
+        if builder.flags & flags::NO_TRUNCATION != 0 {
+            return Printed::word("/*elided*/ any");
+        }
         Printed::word("...")
     }
 

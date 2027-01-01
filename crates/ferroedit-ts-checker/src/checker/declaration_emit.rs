@@ -398,7 +398,7 @@ impl Drop for DeclarationFile<'_, '_> {
 }
 
 impl DeclarationResolver for DeclarationFile<'_, '_> {
-    fn javascript_statements(&mut self, factory: &mut ferroedit_ts_emit::factory::Factory, bundled: bool) -> Vec<u32> {
+    fn javascript_statements(&mut self, factory: &mut ferroedit_ts_emit::factory::Factory, bundled: bool) -> (Vec<u32>, Vec<(Problem, u32)>) {
         super::js_declarations::statements(self.checker, factory, self.file, bundled)
     }
 

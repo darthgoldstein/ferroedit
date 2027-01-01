@@ -515,10 +515,18 @@ impl<'a> Printer<'a> {
                 // A trailing line feed marks a comment that ends its line.
                 let line = comment.last() == Some(&10);
                 let comment = &comment[..comment.len() - usize::from(line)];
-                self.writer.write_comment(&[units("/*"), comment.to_vec(), units("*/")].concat());
+                let written = [units("/*"), comment.to_vec(), units("*/")].concat();
                 if line {
+                    // Each line of it stands at the indentation.
+                    for (i, part) in written.split(|&c| c == 10).enumerate() {
+                        if i > 0 {
+                            self.writer.write_line(true);
+                        }
+                        self.writer.write_comment(part);
+                    }
                     self.writer.write_line(false);
                 } else {
+                    self.writer.write_comment(&written);
                     self.space();
                 }
             }

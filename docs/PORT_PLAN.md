@@ -1756,6 +1756,12 @@ divergences.
       (`overlay_widgets.rs`). `web/ferroedit.js` is 20,928 lines.
     - All editor suites passed after the screen-lines move (2027-01-02). Several runners did not
       wait for their HTTP server and failed at startup in a run of all suites; they wait now.
+    - The layout info (2027-01-02): `EditorLayoutInfoComputer` and the minimap's layout are Rust
+      (`layout.rs`). The new code matched the old JavaScript on 100,000 random layouts. That found
+      that numbers crossing to Rust as JSON could be off in the last bit; `serde_json` now parses
+      them exactly. `web/ferroedit.js` is 20,715 lines. The suites the layout touches pass
+      (`cargo test`: 267), and the view benchmark shows no change. A suite now and then fails at
+      startup when run after others, and passes alone.
     - Still to move for the features listed as moved: their timers, cancellation tokens and
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'

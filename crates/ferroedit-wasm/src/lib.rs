@@ -12,6 +12,7 @@ mod goto_session;
 mod find_session;
 mod hints_session;
 mod keymap;
+mod layout;
 mod menu_widget;
 mod mouse_session;
 mod overlay_widgets;

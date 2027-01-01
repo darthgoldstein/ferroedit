@@ -38,6 +38,7 @@ pub mod interval_tree;
 pub mod js_regex;
 mod json_tokens;
 pub mod keymap;
+pub mod layout;
 pub mod mouse_session;
 pub mod line_tokens;
 pub mod color_picker;

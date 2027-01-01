@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, wrapBudget, wrapBreaks, wrappedExtraLines, messageNode, placeholderNode, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, wrapBudget, wrapBreaks, wrappedExtraLines, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -4247,264 +4247,51 @@ export class StandaloneEditor {
   getLayoutInfo() {
     const o = this.#options;
     const rect = this.#root.getBoundingClientRect();
-    const outerWidth = rect.width | 0;
-    const outerHeight = Math.max(0,
-      (this.#root.parentElement?.getBoundingClientRect().height ?? rect.height)
-      - (this.#bannerHeight || 0)) | 0;
-    const lineHeight = this.#lineHeight() | 0;
     const metrics = this.#fontMetrics();
-    const typicalHalfwidthCharacterWidth = metrics.charWidth
-      || (o.fontSize || 14) * 0.6;
-    const maxDigitWidth = metrics.digitWidth || typicalHalfwidthCharacterWidth;
-    const pixelRatio = window.devicePixelRatio || 1;
-    const viewLineCount = this.#model
-      ? this.#visibleLineCount(this.#core.getLineCount()) : 1;
-    const lineNumbersDigitCount = this.#model
-      ? String(this.#core.getLineCount()).length : 1;
-    const glyphMarginDecorationLaneCount = this.#glyphLaneModel().requiredLanes;
-
-    const wordWrap = o.wordWrap ?? 'off';
-    const wordWrapColumn = o.wordWrapColumn ?? 80;
-    const showGlyphMargin = o.glyphMargin === true;
-    const showLineNumbers = o.lineNumbers !== 'off';
-    const lineNumbersMinChars = o.lineNumbersMinChars ?? 5;
-    const scrollBeyondLastLine = o.scrollBeyondLastLine !== false;
+    const typical = metrics.charWidth || (o.fontSize || 14) * 0.6;
+    const lineCount = this.#model ? this.#core.getLineCount() : 0;
     const padding = o.padding ?? {};
-    const minimapOptions = {
-      enabled: true, side: 'right', size: 'proportional',
-      showSlider: 'mouseover', renderCharacters: true,
-      maxColumn: 120, scale: 1, ...(o.minimap ?? {}),
-    };
+    const minimap = { ...(o.minimap ?? {}) };
+    if ('enabled' in minimap) minimap.enabled = !!minimap.enabled;
     const scrollbar = {
       verticalScrollbarSize: 14, horizontalScrollbarSize: 12,
-      verticalHasArrows: false, horizontalHasArrows: false,
-      arrowSize: 11, ...(o.scrollbar ?? {}),
+      verticalHasArrows: false, arrowSize: 11, ...(o.scrollbar ?? {}),
     };
-    const verticalScrollbarWidth = scrollbar.verticalScrollbarSize;
-    const horizontalScrollbarHeight = scrollbar.horizontalScrollbarSize;
-    let lineDecorationsWidth = o.lineDecorationsWidth ?? 10;
-    if (o.folding !== false && o.showFoldingControls !== 'never') {
-      lineDecorationsWidth += 16;
-    }
-    let lineNumbersWidth = 0;
-    if (showLineNumbers) {
-      const digitCount = Math.max(lineNumbersDigitCount, lineNumbersMinChars);
-      lineNumbersWidth = Math.round(digitCount * maxDigitWidth);
-    }
-    const glyphMarginWidth = showGlyphMargin
-      ? lineHeight * glyphMarginDecorationLaneCount : 0;
-    let glyphMarginLeft = 0;
-    let lineNumbersLeft = glyphMarginLeft + glyphMarginWidth;
-    let decorationsLeft = lineNumbersLeft + lineNumbersWidth;
-    let contentLeft = decorationsLeft + lineDecorationsWidth;
-    const remainingWidth = outerWidth - glyphMarginWidth
-      - lineNumbersWidth - lineDecorationsWidth;
-    let isWordWrapMinified = false;
-    let isViewportWrapping = false;
-    let wrappingColumn = -1;
-    if ((o.accessibilitySupport === 'on' || o.accessibilitySupport === 2)
-      && this.#isDominatedByLongLines()) {
-      isWordWrapMinified = true;
-      isViewportWrapping = true;
-    } else if (wordWrap === 'on' || wordWrap === 'bounded') {
-      isViewportWrapping = true;
-    } else if (wordWrap === 'wordWrapColumn') {
-      wrappingColumn = wordWrapColumn;
-    }
-
-    const minimap = this.#minimapLayout({
-      outerWidth, outerHeight, lineHeight,
-      typicalHalfwidthCharacterWidth, pixelRatio, scrollBeyondLastLine,
-      paddingTop: padding.top ?? 0, paddingBottom: padding.bottom ?? 0,
-      minimap: minimapOptions, verticalScrollbarWidth,
-      viewLineCount, remainingWidth, isViewportWrapping,
-    });
-    if (minimap.renderMinimap !== 0 && minimap.minimapLeft === 0) {
-      glyphMarginLeft += minimap.minimapWidth;
-      lineNumbersLeft += minimap.minimapWidth;
-      decorationsLeft += minimap.minimapWidth;
-      contentLeft += minimap.minimapWidth;
-    }
-    const contentWidth = remainingWidth - minimap.minimapWidth;
-    const viewportColumn = Math.max(1, Math.floor(
-      (contentWidth - verticalScrollbarWidth - 2)
-      / typicalHalfwidthCharacterWidth));
-    const verticalArrowSize = scrollbar.verticalHasArrows
-      ? scrollbar.arrowSize : 0;
-    if (isViewportWrapping) {
-      wrappingColumn = Math.max(1,
-        viewportColumn - ((o.wordWrapIndicator ?? 'on') !== 'off' ? 1 : 0));
-      if (wordWrap === 'bounded') {
-        wrappingColumn = Math.min(wrappingColumn, wordWrapColumn);
-      }
-    }
-    return {
-      width: outerWidth, height: outerHeight,
-      glyphMarginLeft, glyphMarginWidth, glyphMarginDecorationLaneCount,
-      lineNumbersLeft, lineNumbersWidth,
-      decorationsLeft, decorationsWidth: lineDecorationsWidth,
-      contentLeft, contentWidth,
+    this.#layout ??= new LayoutComputer();
+    return this.#layout.compute({
+      outerWidth: rect.width | 0,
+      outerHeight: Math.max(0,
+        (this.#root.parentElement?.getBoundingClientRect().height ?? rect.height)
+        - (this.#bannerHeight || 0)) | 0,
+      lineHeight: this.#lineHeight() | 0,
+      typicalHalfwidthCharacterWidth: typical,
+      maxDigitWidth: metrics.digitWidth || typical,
+      pixelRatio: window.devicePixelRatio || 1,
+      viewLineCount: this.#model ? this.#visibleLineCount(lineCount) : 1,
+      lineNumbersDigitCount: this.#model ? String(lineCount).length : 1,
+      glyphMarginDecorationLaneCount: this.#glyphLaneModel().requiredLanes,
+      wordWrap: o.wordWrap ?? 'off',
+      wordWrapColumn: o.wordWrapColumn ?? 80,
+      wrapIndicator: (o.wordWrapIndicator ?? 'on') !== 'off',
+      // Monaco's long-lines helper, consulted with accessibility support
+      // on, is not ported: no model counts as dominated by long lines.
+      wordWrapMinified: false,
+      glyphMargin: o.glyphMargin === true,
+      lineNumbers: o.lineNumbers !== 'off',
+      lineNumbersMinChars: o.lineNumbersMinChars ?? 5,
+      scrollBeyondLastLine: o.scrollBeyondLastLine !== false,
+      paddingTop: padding.top ?? 0,
+      paddingBottom: padding.bottom ?? 0,
       minimap,
-      viewportColumn, isWordWrapMinified, isViewportWrapping,
-      wrappingColumn,
-      verticalScrollbarWidth, horizontalScrollbarHeight,
-      overviewRuler: {
-        top: verticalArrowSize,
-        width: verticalScrollbarWidth,
-        height: outerHeight - 2 * verticalArrowSize,
-        right: 0,
-      },
-    };
+      verticalScrollbarSize: scrollbar.verticalScrollbarSize,
+      horizontalScrollbarSize: scrollbar.horizontalScrollbarSize,
+      verticalHasArrows: !!scrollbar.verticalHasArrows,
+      arrowSize: scrollbar.arrowSize,
+      lineDecorationsWidth: o.lineDecorationsWidth ?? 10,
+      foldingControls: o.folding !== false && o.showFoldingControls !== 'never',
+    });
   }
-
-  #isDominatedByLongLines() {
-    // Monaco's long-lines helper: a model whose average line length
-    // is large. Only consulted with accessibility support on.
-    return false;
-  }
-
-  /** Monaco's `_computeMinimapLayout`. */
-  #minimapLayout(input) {
-    const { outerWidth, outerHeight, pixelRatio } = input;
-    if (!input.minimap.enabled) {
-      return {
-        renderMinimap: 0, minimapLeft: 0, minimapWidth: 0,
-        minimapHeightIsEditorHeight: false, minimapIsSampling: false,
-        minimapScale: 1, minimapLineHeight: 1,
-        minimapCanvasInnerWidth: 0,
-        minimapCanvasInnerHeight: Math.floor(pixelRatio * outerHeight),
-        minimapCanvasOuterWidth: 0,
-        minimapCanvasOuterHeight: outerHeight,
-      };
-    }
-    const memory = this.#minimapLayoutMemory ??= {
-      stableMinimapLayoutInput: null,
-      stableFitRemainingWidth: 0, stableFitMaxMinimapScale: 0,
-    };
-    const stable = memory.stableMinimapLayoutInput;
-    const couldUseMemory = stable
-      && input.outerHeight === stable.outerHeight
-      && input.lineHeight === stable.lineHeight
-      && input.typicalHalfwidthCharacterWidth
-        === stable.typicalHalfwidthCharacterWidth
-      && input.pixelRatio === stable.pixelRatio
-      && input.scrollBeyondLastLine === stable.scrollBeyondLastLine
-      && input.paddingTop === stable.paddingTop
-      && input.paddingBottom === stable.paddingBottom
-      && input.minimap.enabled === stable.minimap.enabled
-      && input.minimap.side === stable.minimap.side
-      && input.minimap.size === stable.minimap.size
-      && input.minimap.showSlider === stable.minimap.showSlider
-      && input.minimap.renderCharacters === stable.minimap.renderCharacters
-      && input.minimap.maxColumn === stable.minimap.maxColumn
-      && input.minimap.scale === stable.minimap.scale
-      && input.verticalScrollbarWidth === stable.verticalScrollbarWidth
-      && input.isViewportWrapping === stable.isViewportWrapping;
-    const lineHeight = input.lineHeight;
-    const typicalHalfwidthCharacterWidth = input.typicalHalfwidthCharacterWidth;
-    const minimapRenderCharacters = input.minimap.renderCharacters;
-    let minimapScale = pixelRatio >= 2
-      ? Math.round(input.minimap.scale * 2)
-      : Math.max(input.minimap.scale,
-        Math.floor(input.minimap.scale * pixelRatio + 0.125));
-    const minimapMaxColumn = input.minimap.maxColumn;
-    const minimapSize = input.minimap.size;
-    const minimapSide = input.minimap.side;
-    const verticalScrollbarWidth = input.verticalScrollbarWidth;
-    const viewLineCount = input.viewLineCount;
-    const remainingWidth = input.remainingWidth;
-    const isViewportWrapping = input.isViewportWrapping;
-    const baseCharHeight = minimapRenderCharacters ? 2 : 3;
-    let minimapCanvasInnerHeight = Math.floor(pixelRatio * outerHeight);
-    const minimapCanvasOuterHeight = minimapCanvasInnerHeight / pixelRatio;
-    let minimapHeightIsEditorHeight = false;
-    let minimapIsSampling = false;
-    let minimapLineHeight = baseCharHeight * minimapScale;
-    let minimapCharWidth = minimapScale / pixelRatio;
-    let minimapWidthMultiplier = 1;
-    if (minimapSize === 'fill' || minimapSize === 'fit') {
-      const typicalViewportLineCount = outerHeight / lineHeight;
-      const extraLinesBeforeFirstLine = Math.floor(input.paddingTop / lineHeight);
-      let extraLinesBeyondLastLine = Math.floor(input.paddingBottom / lineHeight);
-      if (input.scrollBeyondLastLine) {
-        extraLinesBeyondLastLine = Math.max(
-          extraLinesBeyondLastLine, typicalViewportLineCount - 1);
-      }
-      const desiredRatio = (extraLinesBeforeFirstLine + viewLineCount
-        + extraLinesBeyondLastLine) / (pixelRatio * outerHeight);
-      const minimapLineCount = Math.floor(viewLineCount / desiredRatio);
-      const ratio = viewLineCount / minimapLineCount;
-      if (ratio > 1) {
-        minimapHeightIsEditorHeight = true;
-        minimapIsSampling = true;
-        minimapScale = 1;
-        minimapLineHeight = 1;
-        minimapCharWidth = minimapScale / pixelRatio;
-      } else {
-        let fitBecomesFill = false;
-        let maxMinimapScale = minimapScale + 1;
-        if (minimapSize === 'fit') {
-          const effectiveMinimapHeight = Math.ceil(
-            (extraLinesBeforeFirstLine + viewLineCount
-              + extraLinesBeyondLastLine) * minimapLineHeight);
-          if (isViewportWrapping && couldUseMemory
-            && remainingWidth <= memory.stableFitRemainingWidth) {
-            fitBecomesFill = true;
-            maxMinimapScale = memory.stableFitMaxMinimapScale;
-          } else {
-            fitBecomesFill = effectiveMinimapHeight > minimapCanvasInnerHeight;
-          }
-        }
-        if (minimapSize === 'fill' || fitBecomesFill) {
-          minimapHeightIsEditorHeight = true;
-          const configuredMinimapScale = minimapScale;
-          minimapLineHeight = Math.min(lineHeight * pixelRatio,
-            Math.max(1, Math.floor(1 / desiredRatio)));
-          if (isViewportWrapping && couldUseMemory
-            && remainingWidth <= memory.stableFitRemainingWidth) {
-            maxMinimapScale = memory.stableFitMaxMinimapScale;
-          }
-          minimapScale = Math.min(maxMinimapScale,
-            Math.max(1, Math.floor(minimapLineHeight / baseCharHeight)));
-          if (minimapScale > configuredMinimapScale) {
-            minimapWidthMultiplier = Math.min(
-              2, minimapScale / configuredMinimapScale);
-          }
-          minimapCharWidth = minimapScale / pixelRatio / minimapWidthMultiplier;
-          minimapCanvasInnerHeight = Math.ceil(
-            Math.max(typicalViewportLineCount,
-              extraLinesBeforeFirstLine + viewLineCount
-                + extraLinesBeyondLastLine) * minimapLineHeight);
-          if (isViewportWrapping) {
-            memory.stableMinimapLayoutInput = input;
-            memory.stableFitRemainingWidth = remainingWidth;
-            memory.stableFitMaxMinimapScale = minimapScale;
-          } else {
-            memory.stableMinimapLayoutInput = null;
-            memory.stableFitRemainingWidth = 0;
-          }
-        }
-      }
-    }
-    const minimapMaxWidth = Math.floor(minimapMaxColumn * minimapCharWidth);
-    const minimapWidth = Math.min(minimapMaxWidth, Math.max(0, Math.floor(
-      ((remainingWidth - verticalScrollbarWidth - 2) * minimapCharWidth)
-      / (typicalHalfwidthCharacterWidth + minimapCharWidth))) + 8);
-    let minimapCanvasInnerWidth = Math.floor(pixelRatio * minimapWidth);
-    const minimapCanvasOuterWidth = minimapCanvasInnerWidth / pixelRatio;
-    minimapCanvasInnerWidth = Math.floor(
-      minimapCanvasInnerWidth * minimapWidthMultiplier);
-    return {
-      renderMinimap: minimapRenderCharacters ? 1 : 2,
-      minimapLeft: minimapSide === 'left'
-        ? 0 : outerWidth - minimapWidth - verticalScrollbarWidth,
-      minimapWidth, minimapHeightIsEditorHeight, minimapIsSampling,
-      minimapScale, minimapLineHeight,
-      minimapCanvasInnerWidth, minimapCanvasInnerHeight,
-      minimapCanvasOuterWidth, minimapCanvasOuterHeight,
-    };
-  }
-  #minimapLayoutMemory = null;
+  #layout = null;
 
   getVisibleRanges() {
     if (!this.#model) return [];

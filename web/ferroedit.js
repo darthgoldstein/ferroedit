@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -48,7 +48,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   quickAccessGotoColumn, quickAccessVisibleColumn,
   quickAccessGotoOffsetLabel, quickAccessFilterPicks,
   quickAccessCommandPicks, quickAccessIndentationPicks,
-  quickAccessFindMatchIndex, quickAccessFocusIndex,
+  quickAccessFindMatchIndex,
   quickAccessKeybindingLabel, debounceGet, debounceUpdate,
 } from './pkg/ferroedit_wasm.js';
 import { heightBeyondLastLine, RevealType, scrollTopToReveal } from './reveal.js';
@@ -2708,8 +2708,7 @@ export class StandaloneEditor {
     quickSession: 0,
     lastAccepted: new Map(),
     anchorSet: false,
-    commandsHistory: new Map(),
-    commandsHistoryCounter: 0,
+    commandsHistory: new CommandHistory(),
     zeroBasedOffset: false,
     outlineCache: null,
     message: null,
@@ -15038,15 +15037,10 @@ export class StandaloneEditor {
       // Already showing this provider: apply the value only when
       // it is more specific than the prefix and not preserved,
       // and always adjust the selection.
-      if (value !== resolved.prefix && !options.preserveValue) {
-        current.value = value;
-        current.session = ++this.#goto.quickSession;
+      if (current.nav.showAgain(
+        value, resolved.prefix, !!options.preserveValue, ++this.#goto.quickSession)) {
         this.#quickInputUpdate(current, 'first');
       }
-      current.selectionStart = options.preserveValue
-        ? current.value.length : resolved.prefix.length;
-      current.selectionEnd = current.value.length;
-      current.session = ++this.#goto.quickSession;
       this.#gotoSyncWidget();
       this.#rustView?.focusOutlineInput();
       return;
@@ -15065,7 +15059,6 @@ export class StandaloneEditor {
       value: nextValue,
       selectionStart: options.preserveValue
         ? nextValue.length : resolved.prefix.length,
-      selectionEnd: nextValue.length,
       itemActivation: options.itemActivation ?? 'first',
     });
   }
@@ -15078,7 +15071,6 @@ export class StandaloneEditor {
       prefix: '',
       value: '',
       selectionStart: 0,
-      selectionEnd: 0,
       itemActivation: 'first',
       placeholder: options.placeholder ?? '',
       items,
@@ -15096,7 +15088,6 @@ export class StandaloneEditor {
       prefix: '',
       value: options.value ?? '',
       selectionStart: (options.value ?? '').length,
-      selectionEnd: (options.value ?? '').length,
       placeholder: options.placeholder ?? '',
       onChangeValue: options.onChangeValue,
       onAccept: options.onAccept,
@@ -15108,9 +15099,9 @@ export class StandaloneEditor {
   #quickInputOpen(partial) {
     const previous = this.#goto.quickInput;
     if (previous) this.#quickInputDispose(previous, false);
+    const { value, selectionStart, selectionEnd, ...rest } = partial;
     const state = {
       rows: [],
-      active: -1,
       busy: false,
       placeholder: '',
       ariaLabel: '',
@@ -15121,11 +15112,11 @@ export class StandaloneEditor {
       accepted: false,
       decorationIds: [],
       restoreViewState: null,
-      scrollTop: 0,
-      cursorAtEnd: true,
-      hideActiveDescendant: false,
-      session: ++this.#goto.quickSession,
-      ...partial,
+      ...rest,
+      // The value, selection, active row, scroll and keys.
+      nav: new QuickInput(
+        rest.kind === 'pick', value, selectionStart, ++this.#goto.quickSession),
+      get value() { return this.nav.value; },
     };
     this.#goto.quickInput = state;
     this.#quickInputProvide(state);
@@ -15252,24 +15243,18 @@ export class StandaloneEditor {
    * `activation` (`first`, `none`, `enclosing`, `activeIndex`,
    * `keep`). */
   #quickInputUpdate(state, activation = 'first') {
-    const previousActive = state.active;
     state.rows = this.#quickInputRows(state);
-    let active = -1;
-    if (state.rows.length) {
-      if (activation === 'keep') {
-        active = Math.min(Math.max(previousActive, 0), state.rows.length - 1);
-      } else if (activation === 'activeIndex') {
-        active = Math.min(state.activeIndex ?? 0, state.rows.length - 1);
-      } else if (activation === 'enclosing') {
-        // `itemActivation: NONE`: only the enclosing symbol is
-        // activated, otherwise nothing is focused.
-        active = this.#outlineEnclosing(state);
-      } else if (activation !== 'none') {
-        active = 0;
-      }
-    }
-    state.active = -1;
-    this.#quickInputSetActive(state, active, false);
+    state.nav.setRows(
+      state.rows.map((row) => row.height), state.rows.map((row) => Number(!!row.separator)));
+    let at = -1;
+    if (activation === 'activeIndex') at = state.activeIndex ?? 0;
+    // `itemActivation: NONE`: only the enclosing symbol is
+    // activated, otherwise nothing is focused.
+    else if (activation === 'enclosing') at = this.#outlineEnclosing(state);
+    const how = activation === 'activeIndex' || activation === 'enclosing'
+      ? 'at' : activation;
+    state.nav.activate(how, at, this.#editorHeight());
+    this.#quickInputReveal(state, false);
   }
 
   /** The last outline row whose symbol range contains the cursor
@@ -15331,7 +15316,7 @@ export class StandaloneEditor {
         }));
         const picks = quickAccessCommandPicks(
           commands, state.value.slice(1),
-          [...this.#goto.commandsHistory.entries()]);
+          this.#goto.commandsHistory.entries());
         const rows = [];
         let separator = '';
         for (const pick of picks) {
@@ -15566,39 +15551,25 @@ export class StandaloneEditor {
   /** Set the active row; navigation providers reveal and
    * highlight it. */
   #quickInputSetActive(state, index, reveal = true) {
-    state.active = index;
-    state.hideActiveDescendant = false;
-    const row = state.rows[index];
+    state.nav.setActive(index, this.#editorHeight());
+    this.#quickInputReveal(state, reveal);
+  }
+
+  /** The active row's symbol, revealed and highlighted. A label row
+   * (no symbols / no match) keeps the last range highlight, as
+   * Monaco's provider does. */
+  #quickInputReveal(state, reveal) {
+    const row = state.rows[state.nav.active];
     if (state.provider === 'outline' && row?.item.symbol) {
       const symbol = row.item.symbol;
       if (reveal) this.revealRangeInCenter(symbol.selectionRange);
       this.#quickInputDecorate(
         state, symbol.range, 'quick-access-range-highlight');
     }
-    // A label row (no symbols / no match) keeps the last range
-    // highlight, as Monaco's provider does.
-    // Keep the active row in the visible window.
-    if (index >= 0) {
-      const listHeight = this.#quickInputListHeight(state);
-      let top = 0;
-      for (let i = 0; i < index; i++) top += state.rows[i].height;
-      const bottom = top + row.height;
-      if (top < state.scrollTop) state.scrollTop = top;
-      else if (bottom > state.scrollTop + listHeight) {
-        state.scrollTop = bottom - listHeight;
-      }
-    } else {
-      state.scrollTop = 0;
-    }
   }
 
-  /** The list height Monaco lays out: the content height, capped
-   * at 40% of the editor height in 44px units plus 6. */
-  #quickInputListHeight(state) {
-    const rootRect = this.#root.getBoundingClientRect();
-    const content = state.rows.reduce((sum, row) => sum + row.height, 0);
-    const cap = Math.floor(rootRect.height * 0.4 / 44) * 44 + 6;
-    return Math.min(content, cap);
+  #editorHeight() {
+    return this.#root.getBoundingClientRect().height;
   }
 
   /** The value changed by typing: switch providers when the
@@ -15631,7 +15602,7 @@ export class StandaloneEditor {
    * the background where the provider supports it). */
   #quickInputAccept(state, inBackground = false, keyMods = {}) {
     if (inBackground && !state.canAcceptInBackground) return;
-    const row = state.rows[state.active];
+    const row = state.rows[state.nav.active];
     const item = row?.item;
     if (state.kind === 'input') {
       state.onAccept?.(state);
@@ -15648,15 +15619,7 @@ export class StandaloneEditor {
         if (!item) return;
         state.accepted = true;
         const history = this.#goto.commandsHistory;
-        history.set(item.commandId, ++this.#goto.commandsHistoryCounter);
-        if (history.size > 50) {
-          let oldest = null;
-          let oldestCount = Infinity;
-          for (const [id, count] of history) {
-            if (count < oldestCount) { oldest = id; oldestCount = count; }
-          }
-          history.delete(oldest);
-        }
+        history.record(item.commandId);
         const commandId = item.commandId;
         if (!inBackground) this.#quickInputHide({ restore: false });
         try {
@@ -15669,7 +15632,7 @@ export class StandaloneEditor {
       case 'gotoLine':
       case 'gotoOffset': {
         if (!item?.lineNumber) {
-          state.hideActiveDescendant = true;
+          state.nav.hideActiveDescendant();
           this.#gotoSyncWidget();
           return;
         }
@@ -15679,7 +15642,7 @@ export class StandaloneEditor {
           item.lineNumber, item.column, item.lineNumber, item.column);
         if (inBackground) {
           this.#gotoLocation(range, true);
-          state.hideActiveDescendant = true;
+          state.nav.hideActiveDescendant();
           this.#gotoSyncWidget();
         } else {
           this.#quickInputHide({ focusEditor: false, restore: false });
@@ -15689,7 +15652,7 @@ export class StandaloneEditor {
       }
       case 'outline': {
         if (!item?.symbol) {
-          state.hideActiveDescendant = true;
+          state.nav.hideActiveDescendant();
           this.#gotoSyncWidget();
           return;
         }
@@ -15701,7 +15664,7 @@ export class StandaloneEditor {
           start.startLineNumber, start.startColumn);
         if (inBackground) {
           this.#gotoLocation(range, true);
-          state.hideActiveDescendant = true;
+          state.nav.hideActiveDescendant();
           this.#gotoSyncWidget();
         } else {
           this.#quickInputHide({ focusEditor: false, restore: false });
@@ -15728,91 +15691,37 @@ export class StandaloneEditor {
     const keyMods = {
       ctrlCmd: event.ctrl || event.meta, alt: event.alt, shift: event.shift,
     };
-    if ((event.ctrl || event.meta) && event.key.toLowerCase() === 'a') {
-      state.hideActiveDescendant = true;
-      state.selectionStart = 0;
-      state.selectionEnd = state.value.length;
-      state.session = ++this.#goto.quickSession;
-      this.#gotoSyncWidget();
-      return true;
-    }
-    switch (event.key) {
-      case 'Enter':
+    const act = state.nav.key(event.key, !!event.ctrl, !!event.alt, !!event.meta,
+      IS_MAC, !!state.canAcceptInBackground, this.#goto.quickSession + 1);
+    switch (act) {
+      case '':
+        return false;
+      case 'handled':
+        this.#goto.quickSession++;
+        this.#gotoSyncWidget();
+        return true;
+      case 'accept':
         this.#quickInputAccept(state, false, keyMods);
         return true;
-      case 'Escape':
+      case 'background':
+        this.#quickInputAccept(state, true, keyMods);
+        return true;
+      case 'hide':
         this.#quickInputHide();
         return true;
-      case 'ArrowRight':
-        if (state.cursorAtEnd && state.canAcceptInBackground
-          && state.kind === 'pick') {
-          this.#quickInputAccept(state, true, keyMods);
-          return true;
-        }
-        state.cursorAtEnd = true;
-        return false;
-      case 'ArrowLeft':
-      case 'Home':
-        state.cursorAtEnd = false;
-        return false;
-      case 'End':
-        if (event.ctrl || event.meta) {
-          this.#quickInputFocus(state, 'last');
-          return true;
-        }
-        state.cursorAtEnd = true;
-        return false;
-      case 'ArrowDown':
-      case 'ArrowUp': {
-        if (state.kind !== 'pick') return false;
-        const down = event.key === 'ArrowDown';
-        const separator = !IS_MAC
-          ? event.alt : event.meta;
-        this.#quickInputFocus(state, separator
-          ? (down ? 'nextSeparator' : 'previousSeparator')
-          : (down ? 'next' : 'previous'));
-        return true;
-      }
-      case 'PageDown':
-      case 'PageUp':
-        if (state.kind !== 'pick') return false;
-        this.#quickInputFocus(
-          state, event.key === 'PageDown' ? 'nextPage' : 'previousPage');
-        return true;
       default:
-        if ((event.ctrl || event.meta) && event.key === 'Home') {
-          this.#quickInputFocus(state, 'first');
-          return true;
-        }
-        return false;
+        this.#quickInputFocus(state, act);
+        return true;
     }
   }
 
   /** Move the active row (`QuickInputList.focus`). */
   #quickInputFocus(state, what) {
     if (!state.rows.length) return;
-    const pageSize = Math.max(
-      1, Math.floor(this.#quickInputListHeight(state) / 22) - 1);
-    const index = quickAccessFocusIndex({
-      count: state.rows.length,
-      active: state.active,
-      what,
-      separators: state.rows.map((row) => !!row.separator),
-      pageSize,
-    });
-    if (index >= 0 && index !== state.active) {
-      this.#quickInputSetActive(state, index);
-    } else if (index === state.active
-      && (what === 'nextSeparator' || what === 'previousSeparator')) {
-      state.hideActiveDescendant = true;
-    }
-    if (what === 'previousSeparator' && index === 0) {
-      state.hideActiveDescendant = true;
-    } else if (index === state.active
-      && (what === 'next' || what === 'previous')) {
-      // Focus did not move: Monaco refocuses the input.
-      this.#rustView?.focusOutlineInput();
-    }
+    const moved = state.nav.focus(what, this.#editorHeight());
+    if (moved & 1) this.#quickInputReveal(state, true);
+    // Focus did not move past the end: Monaco refocuses the input.
+    if (moved & 2) this.#rustView?.focusOutlineInput();
     this.#gotoSyncWidget();
   }
 
@@ -15825,10 +15734,10 @@ export class StandaloneEditor {
       || (state.kind === 'input' ? 'input' : 'Type to narrow down results.');
     return {
       visible: true,
-      session: state.session,
+      session: state.nav.session,
       value: state.value,
-      selectionStart: state.selectionStart,
-      selectionEnd: state.selectionEnd,
+      selectionStart: state.nav.selectionStart,
+      selectionEnd: state.nav.selectionEnd,
       placeholder: state.placeholder,
       ariaLabel,
       listAriaLabel: state.kind === 'input' ? 'Quick Input' : ariaLabel,
@@ -15843,7 +15752,7 @@ export class StandaloneEditor {
       showOk: false,
       busy: state.busy,
       listVisible: state.kind === 'pick',
-      showActiveDescendant: !state.hideActiveDescendant,
+      showActiveDescendant: !state.nav.hidesActiveDescendant,
       rows: state.rows.map((row, index) => ({
         ariaLabel: row.ariaLabel,
         id: row.id,
@@ -15856,7 +15765,7 @@ export class StandaloneEditor {
         deprecated: row.deprecated,
         tooltip: row.tooltip,
         separator: row.separator,
-        active: index === state.active,
+        active: index === state.nav.active,
         selected: false,
         buttons: row.buttons,
         height: row.height,
@@ -15867,8 +15776,8 @@ export class StandaloneEditor {
       inlineButtons: [],
       left: Math.round(rootRect.width / 2 - width / 2),
       width,
-      listHeight: this.#quickInputListHeight(state),
-      scrollTop: state.scrollTop,
+      listHeight: state.nav.listHeight(rootRect.height),
+      scrollTop: state.nav.scrollTop,
       background: 'var(--vscode-quickInput-background)',
       foreground: 'var(--vscode-quickInput-foreground)',
       border: 'var(--vscode-widget-border)',
@@ -16173,8 +16082,7 @@ export class StandaloneEditor {
       case 'quickInputInput': {
         const state = this.#goto.quickInput;
         if (!state) return true;
-        state.value = event.value;
-        state.cursorAtEnd = true;
+        state.nav.typed(event.value);
         this.#quickInputValueChanged(state);
         return true;
       }
@@ -16195,7 +16103,7 @@ export class StandaloneEditor {
       }
       case 'quickInputHover': {
         const state = this.#goto.quickInput;
-        if (!state || state.active === event.row) return true;
+        if (!state || state.nav.active === event.row) return true;
         this.#quickInputSetActive(state, event.row, false);
         this.#gotoSyncWidget();
         return true;
@@ -16205,10 +16113,9 @@ export class StandaloneEditor {
         const row = state?.rows[event.row];
         if (!row) return true;
         if (state.provider === 'commands' && row.item.recentlyUsed) {
-          this.#goto.commandsHistory.delete(row.item.commandId);
+          this.#goto.commandsHistory.remove(row.item.commandId);
           state.rows.splice(event.row, 1);
-          state.active = -1;
-          state.hideActiveDescendant = true;
+          state.nav.removeRow(event.row);
           this.#gotoSyncWidget();
           this.#rustView?.focusOutlineInput();
         }

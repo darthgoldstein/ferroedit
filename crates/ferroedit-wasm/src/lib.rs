@@ -11,6 +11,7 @@ mod color_session;
 mod goto_session;
 mod find_session;
 mod hints_session;
+mod quick_input_session;
 mod hover_session;
 mod rename_session;
 mod inline_session;
@@ -4545,40 +4546,6 @@ pub fn quick_access_find_match_index(value: JsValue, count: JsValue) -> JsValue 
         Some(index) => JsValue::from_f64(index as f64),
         None => JsValue::NULL,
     }
-}
-
-/// List focus navigation.
-#[wasm_bindgen(js_name = quickAccessFocusIndex)]
-pub fn quick_access_focus_index(input: JsValue) -> JsValue {
-    let input = js_to_json(&input).unwrap_or(serde_json::Value::Null);
-    let separators: Vec<bool> = input
-        .get("separators")
-        .and_then(serde_json::Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|value| value.as_bool().unwrap_or(false))
-                .collect()
-        })
-        .unwrap_or_default();
-    JsValue::from_f64(qa::focus_index(
-        input
-            .get("count")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as usize,
-        input
-            .get("active")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(-1),
-        input
-            .get("what")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default(),
-        &separators,
-        input
-            .get("pageSize")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(10) as usize,
-    ) as f64)
 }
 
 /// A keybinding's label parts, or null.

@@ -129,6 +129,9 @@ const cases = [
   { name: 'commands separator navigation', ...base,
     steps: [{ key: 'F1' }, { key: 'Alt+ArrowDown' },
       { key: 'Alt+ArrowUp' }, { key: 'Escape' }] },
+  { name: 'palette control home and end', ...base,
+    steps: [{ key: 'F1' }, { key: 'Control+End' }, { key: 'Control+Home' },
+      { key: 'ArrowDown' }, { key: 'Control+Home' }] },
 ];
 
 function diff(a, b, where, out) {

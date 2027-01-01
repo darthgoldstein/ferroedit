@@ -66,6 +66,7 @@ mod shared_model;
 pub mod goto;
 pub mod goto_session;
 pub mod quick_access;
+pub mod quick_input_session;
 pub mod suggest;
 pub mod suggest_session;
 mod text_change;

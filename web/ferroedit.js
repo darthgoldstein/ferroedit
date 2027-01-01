@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -19691,30 +19691,19 @@ export class StandaloneEditor {
       outsidePosition,
       outsideDistance,
     });
-    if (relY < 0) {
-      const outsideDistance = -relY;
-      const offset = Math.max(this.#scroller.scrollTop - outsideDistance, 0);
-      return make(new Position(this.#lineAtVerticalOffset(offset), 1),
-        'above', outsideDistance);
-    }
-    if (relY > rect.height) {
-      const outsideDistance = relY - rect.height;
-      const line = this.#lineAtVerticalOffset(this.#scroller.scrollTop + relY);
-      return make(new Position(line, this.#core.getLineMaxColumn(line)),
-        'below', outsideDistance);
-    }
-    const possibleLine = this.#lineAtVerticalOffset(this.#scroller.scrollTop + relY);
-    if (relX <= layout.contentLeft) {
-      return make(new Position(possibleLine, 1), 'left', layout.contentLeft - relX);
-    }
     const contentRight = layout.minimap.minimapLeft === 0
       ? layout.width - layout.verticalScrollbarWidth
       : layout.minimap.minimapLeft;
-    if (relX >= contentRight) {
-      return make(new Position(possibleLine,
-        this.#core.getLineMaxColumn(possibleLine)), 'right', relX - contentRight);
+    const past = mouseOutside(relX, relY, rect.height, layout.contentLeft, contentRight);
+    if (!past) return null;
+    const { side, distance } = past;
+    if (side === 'above') {
+      const offset = Math.max(this.#scroller.scrollTop - distance, 0);
+      return make(new Position(this.#lineAtVerticalOffset(offset), 1), side, distance);
     }
-    return null;
+    const line = this.#lineAtVerticalOffset(this.#scroller.scrollTop + relY);
+    const column = side === 'left' ? 1 : this.#core.getLineMaxColumn(line);
+    return make(new Position(line, column), side, distance);
   }
 
   /**
@@ -19822,14 +19811,8 @@ export class StandaloneEditor {
       const lineHeight = this.#lineHeight();
       const layout = this.getLayoutInfo();
       if (t.outsidePosition === 'above' || t.outsidePosition === 'below') {
-        const viewportInLines = layout.height / lineHeight;
-        const outsideInLines = t.outsideDistance / lineHeight;
-        const speed = outsideInLines <= 1.5
-          ? Math.max(30, viewportInLines * (1 + outsideInLines))
-          : outsideInLines <= 3
-            ? Math.max(60, viewportInLines * (2 + outsideInLines))
-            : Math.max(200, viewportInLines * (7 + outsideInLines));
-        const pixels = speed * (elapsed / 1000) * lineHeight;
+        const pixels = mouseDragScroll(
+          t.outsideDistance, lineHeight, layout.height, elapsed, 1);
         this.setScrollTop(this.getScrollTop()
           + (t.outsidePosition === 'above' ? -pixels : pixels));
         const scrollTop = this.getScrollTop();
@@ -19852,14 +19835,8 @@ export class StandaloneEditor {
       } else {
         const charWidth = Math.max(1,
           this.getFontInfo().typicalFullwidthCharacterWidth);
-        const viewportInChars = layout.contentWidth / charWidth;
-        const outsideInChars = t.outsideDistance / charWidth;
-        const speed = outsideInChars <= 1.5
-          ? Math.max(30, viewportInChars * (1 + outsideInChars))
-          : outsideInChars <= 3
-            ? Math.max(60, viewportInChars * (2 + outsideInChars))
-            : Math.max(200, viewportInChars * (7 + outsideInChars));
-        const pixels = speed * (elapsed / 1000) * charWidth * 0.5;
+        const pixels = mouseDragScroll(
+          t.outsideDistance, charWidth, layout.contentWidth, elapsed, 0.5);
         this.setScrollLeft(this.getScrollLeft()
           + (t.outsidePosition === 'left' ? -pixels : pixels));
         const line = t.position.lineNumber;
@@ -19876,47 +19853,22 @@ export class StandaloneEditor {
   /** Selection dispatch for a drag (`ViewController.dispatchMouse`). */
   #dispatchMouseSelect(op, pos) {
     if (!this.#model || !pos) return;
-    const count = this.#core.getLineCount();
-    if (op.count >= 4) {
-      this.#select(1, 1, count, this.#core.getLineMaxColumn(count));
-      return;
-    }
-    if (op.startedOnLineNumbers || op.count === 3) {
-      const anchorLine = op.anchorLine ?? op.anchor.lineNumber;
-      if (pos.lineNumber >= anchorLine) {
-        const end = Math.min(count, pos.lineNumber + 1);
-        this.#select(anchorLine, 1, end,
-          end === pos.lineNumber ? this.#core.getLineMaxColumn(end) : 1);
-      } else {
-        const start = Math.min(count, anchorLine + 1);
-        this.#select(start, start === anchorLine
-          ? this.#core.getLineMaxColumn(start) : 1, pos.lineNumber, 1);
-      }
-      return;
-    }
-    if (op.count === 2 && op.wordAnchor) {
-      const word = this.#model.getWordAtPosition(pos);
-      const range = word
-        ? [pos.lineNumber, word.startColumn, word.endColumn]
-        : [pos.lineNumber, pos.column, pos.column];
-      const [aLine, aStart, aEnd] = op.wordAnchor;
-      if (range[0] > aLine || (range[0] === aLine && range[1] >= aStart)) {
-        this.#select(aLine, aStart, range[0], range[2]);
-      } else {
-        this.#select(aLine, aEnd, range[0], range[1]);
-      }
-      return;
-    }
-    if (op.multi) {
+    const word = op.count === 2 && op.wordAnchor ? this.#model.getWordAtPosition(pos) : null;
+    const anchorLine = op.startedOnLineNumbers || op.count === 3
+      ? op.anchorLine ?? op.anchor.lineNumber : 0;
+    const selection = mouseDragSelection(
+      this.#core, op.count, anchorLine, [op.anchor.lineNumber, op.anchor.column],
+      op.wordAnchor ?? [], !!op.multi, [pos.lineNumber, pos.column],
+      word ? [word.startColumn, word.endColumn] : []);
+    if (op.multi && op.count < 2 && !anchorLine) {
       const sels = this.getSelections() ?? [];
       if (sels.length) {
-        sels[sels.length - 1] = new Selection(
-          op.anchor.lineNumber, op.anchor.column, pos.lineNumber, pos.column);
+        sels[sels.length - 1] = new Selection(...selection);
         this.setSelections(sels, 'mouse', CursorChangeReason.Explicit);
         return;
       }
     }
-    this.#select(op.anchor.lineNumber, op.anchor.column, pos.lineNumber, pos.column);
+    this.#select(...selection);
   }
 
   #startMouseOp(op) {
@@ -20045,43 +19997,12 @@ export class StandaloneEditor {
       } else {
         const copy = (IS_MAC ? event.alt : event.ctrl) || dnd.modifierPressed;
         const sel = dnd.dragSelection;
-        const beside = sel.getEndPosition().equals(drop)
-          || sel.getStartPosition().equals(drop);
-        if (!sel.containsPosition(drop) || (copy && beside)) {
+        const landed = mouseDropped(
+          [sel.startLineNumber, sel.startColumn, sel.endLineNumber, sel.endColumn],
+          drop.lineNumber, drop.column, !!copy);
+        if (landed) {
           const text = this.#model.getValueInRange(sel);
-          let targetSelection;
-          if (sel.containsPosition(drop) && !(copy && beside)) {
-            targetSelection = sel;
-          } else if (copy) {
-            targetSelection = new Selection(drop.lineNumber, drop.column,
-              sel.endLineNumber - sel.startLineNumber + drop.lineNumber,
-              sel.startLineNumber === sel.endLineNumber
-                ? drop.column + sel.endColumn - sel.startColumn
-                : sel.endColumn);
-          } else if (drop.lineNumber > sel.endLineNumber) {
-            targetSelection = new Selection(
-              drop.lineNumber - sel.endLineNumber + sel.startLineNumber, drop.column,
-              drop.lineNumber,
-              sel.startLineNumber === sel.endLineNumber
-                ? drop.column + sel.endColumn - sel.startColumn
-                : sel.endColumn);
-          } else if (drop.lineNumber < sel.endLineNumber) {
-            targetSelection = new Selection(drop.lineNumber, drop.column,
-              drop.lineNumber + sel.endLineNumber - sel.startLineNumber,
-              sel.startLineNumber === sel.endLineNumber
-                ? drop.column + sel.endColumn - sel.startColumn
-                : sel.endColumn);
-          } else if (sel.endColumn <= drop.column) {
-            targetSelection = new Selection(
-              drop.lineNumber - sel.endLineNumber + sel.startLineNumber,
-              drop.column - sel.endColumn + sel.startColumn,
-              drop.lineNumber,
-              sel.startLineNumber === sel.endLineNumber ? drop.column : sel.endColumn);
-          } else {
-            targetSelection = new Selection(
-              drop.lineNumber - sel.endLineNumber + sel.startLineNumber, drop.column,
-              drop.lineNumber, drop.column + sel.endColumn - sel.startColumn);
-          }
+          const targetSelection = new Selection(...landed);
           const edits = [];
           if (!copy) edits.push({ range: sel, text: null });
           edits.push({
@@ -20123,95 +20044,79 @@ export class StandaloneEditor {
     const pos = this.#positionFromPoint(e.x, e.y);
     if (!pos) return undefined;
     this.#foldingMouseDown(e, pos);
-    if (pos.target === 'gutterLineDecorations') return true;
-    if (pos.target === 'margin') {
-      if (pos.marginKind === 'glyph'
-        || this.getOption('selectOnLineNumbers') === false) {
-        // Glyph margin (or line numbers with selection off): Monaco
-        // starts no operation and does not steal the selection.
-        return true;
-      }
-      const op = {
-        kind: 'select', anchor: { lineNumber: pos.lineNumber, column: 1 },
-        anchorLine: pos.lineNumber, startedOnLineNumbers: true,
-        count: e.detail || 1, lastEvent: e, scroll: null,
-      };
-      this.#startMouseOp(op);
-      if (e.shift) {
-        const cur = this.#primary();
-        op.anchorLine = cur.selectionStartLineNumber;
-        op.anchor = { lineNumber: op.anchorLine, column: 1 };
-      }
-      this.#dispatchMouseSelect(op, pos);
-      return true;
-    }
     const multiModifier = this.#multiCursorModifier();
-    const hasMultiModifier = multiModifier === 'altKey' ? e.alt
-      : multiModifier === 'metaKey' ? e.meta : e.ctrl;
     // Monaco's drag-and-drop of a selection: a single click on a
     // non-empty selection (not read-only, no column selection, no
     // Alt) starts it instead of collapsing the cursor.
     const current = this.getSelection();
-    if (!this.#options.readOnly && this.getOption('dragAndDrop') !== false
-      && !this.getOption('columnSelection') && !e.alt && (e.detail || 1) < 2
-      && !this.#mouseOp && current && !current.isEmpty()
-      && pos.target === 'contentText' && current.containsPosition(pos)) {
-      this.#startMouseOp({ kind: 'dnd', anchor: pos, count: 1, lastEvent: e, scroll: null });
-      return true;
-    }
-    if (e.detail >= 4) {
-      const op = {
-        kind: 'select', anchor: pos, count: e.detail, lastEvent: e, scroll: null,
-      };
-      this.#startMouseOp(op);
-      this.#dispatchMouseSelect(op, pos);
-      return true;
-    }
-    if (e.detail === 3) {
-      const op = {
-        kind: 'select', anchor: { lineNumber: pos.lineNumber, column: 1 },
-        anchorLine: pos.lineNumber, count: 3, lastEvent: e, scroll: null,
-      };
-      this.#startMouseOp(op);
-      this.#dispatchMouseSelect(op, pos);
-      return true;
-    }
-    if (e.detail === 2) {
-      const word = this.#model.getWordAtPosition(pos);
-      const op = {
-        kind: 'select', anchor: pos, count: 2, lastEvent: e, scroll: null,
-        wordAnchor: word
-          ? [pos.lineNumber, word.startColumn, word.endColumn]
-          : [pos.lineNumber, pos.column, pos.column],
-      };
-      this.#startMouseOp(op);
-      this.#dispatchMouseSelect(op, pos);
-      return true;
-    }
-    if (hasMultiModifier && !e.shift) {
-      // Multi-cursor modifier (Alt by default): add a cursor.
-      const sels = this.getSelections();
-      sels.push(new Selection(pos.lineNumber, pos.column, pos.lineNumber, pos.column));
-      this.setSelections(sels, 'mouse', CursorChangeReason.Explicit);
-      this.#startMouseOp({
-        kind: 'select', anchor: pos, count: 1, multi: true, lastEvent: e, scroll: null,
-      });
-      return true;
-    }
-    const anchor = e.shift
-      ? (() => {
-        const cur = this.#primary();
-        return {
-          lineNumber: cur.selectionStartLineNumber,
-          column: cur.selectionStartColumn,
-        };
-      })()
-      : pos;
-    const op = {
-      kind: 'select', anchor, count: 1, lastEvent: e, scroll: null,
+    const press = mousePress({
+      target: pos.target ?? '',
+      glyphMargin: pos.marginKind === 'glyph',
+      selectOnLineNumbers: this.getOption('selectOnLineNumbers') !== false,
+      detail: e.detail || 1,
+      shift: !!e.shift,
+      multi: !!(multiModifier === 'altKey' ? e.alt
+        : multiModifier === 'metaKey' ? e.meta : e.ctrl),
+      canDragText: !this.#options.readOnly && this.getOption('dragAndDrop') !== false
+        && !this.getOption('columnSelection') && !e.alt
+        && !this.#mouseOp && !!current && !current.isEmpty()
+        && current.containsPosition(pos),
+    });
+    const drag = (op) => {
+      this.#startMouseOp({ kind: 'select', lastEvent: e, scroll: null, ...op });
+      return this.#mouseOp;
     };
-    this.#startMouseOp(op);
-    this.#dispatchMouseSelect(op, pos);
+    const lineStart = { lineNumber: pos.lineNumber, column: 1 };
+    switch (press.kind) {
+      case 'lines': {
+        // The glyph margin, or line numbers with selection off,
+        // start no operation and do not steal the selection.
+        const op = drag({
+          anchor: lineStart, anchorLine: pos.lineNumber, startedOnLineNumbers: true,
+          count: e.detail || 1,
+        });
+        if (e.shift) {
+          op.anchorLine = this.#primary().selectionStartLineNumber;
+          op.anchor = { lineNumber: op.anchorLine, column: 1 };
+        }
+        this.#dispatchMouseSelect(op, pos);
+        break;
+      }
+      case 'dragText':
+        this.#startMouseOp({ kind: 'dnd', anchor: pos, count: 1, lastEvent: e, scroll: null });
+        break;
+      case 'clicks': {
+        const op = { anchor: pos, count: press.count };
+        if (press.count === 3) {
+          Object.assign(op, { anchor: lineStart, anchorLine: pos.lineNumber });
+        } else if (press.count === 2) {
+          const word = this.#model.getWordAtPosition(pos);
+          op.wordAnchor = word
+            ? [pos.lineNumber, word.startColumn, word.endColumn]
+            : [pos.lineNumber, pos.column, pos.column];
+        }
+        this.#dispatchMouseSelect(drag(op), pos);
+        break;
+      }
+      case 'addCursor': {
+        // Multi-cursor modifier (Alt by default): add a cursor.
+        const sels = this.getSelections();
+        sels.push(new Selection(pos.lineNumber, pos.column, pos.lineNumber, pos.column));
+        this.setSelections(sels, 'mouse', CursorChangeReason.Explicit);
+        drag({ anchor: pos, count: 1, multi: true });
+        break;
+      }
+      case 'select': {
+        const from = press.extend ? this.#primary() : null;
+        const anchor = from
+          ? { lineNumber: from.selectionStartLineNumber, column: from.selectionStartColumn }
+          : pos;
+        this.#dispatchMouseSelect(drag({ anchor, count: 1 }), pos);
+        break;
+      }
+      default:
+        break;
+    }
     return true;
   }
 

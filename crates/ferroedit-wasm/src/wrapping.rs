@@ -1,6 +1,8 @@
 //! The view's soft wrapping for JavaScript.
 
 use ferroedit_core::line_breaks as lb;
+use ferroedit_core::TextModel;
+use ferroedit_core::view_model::Projection;
 use ferroedit_core::wrapping as wr;
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
@@ -98,5 +100,82 @@ impl LineBreaker {
             indent: previous[0],
         };
         flat(lb::recompute(&self.0, &previous, &js_units(text)))
+    }
+}
+
+#[wasm_bindgen(js_class = FerroeditEditor)]
+impl FerroeditEditor {
+    /// The wrapping settings the view lines follow; a column of -1 turns
+    /// wrapping off.
+    #[wasm_bindgen(js_name = setWrapping)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_wrapping(
+        &self,
+        column: f64,
+        tab_size: f64,
+        halfwidth: f64,
+        fullwidth: f64,
+        font_size: f64,
+        indent: &str,
+        word_break: &str,
+        wrap_escaped_line_feeds: bool,
+        break_before: &str,
+        break_after: &str,
+    ) {
+        let breaker = LineBreaker::new(
+            column, tab_size, halfwidth, fullwidth, font_size, indent, word_break,
+            wrap_escaped_line_feeds, break_before, break_after,
+        );
+        self.view_lines.borrow_mut().1 = breaker.0;
+    }
+
+    /// The view lines as the model, the folding and the settings are now.
+    fn projected<R>(&self, with: impl FnOnce(&Projection, &TextModel) -> R) -> R {
+        let editor = self.ed();
+        let hidden = editor.view_hidden_ranges();
+        let mut view = self.view_lines.borrow_mut();
+        let (projection, options) = &mut *view;
+        projection.update(editor.model(), options, &hidden);
+        with(projection, editor.model())
+    }
+
+    #[wasm_bindgen(js_name = viewLineCount)]
+    pub fn view_line_count(&self) -> usize {
+        self.projected(|view, _| view.view_line_count())
+    }
+
+    /// How many view lines come before a model line.
+    #[wasm_bindgen(js_name = viewLinesBefore)]
+    pub fn view_lines_before(&self, line: usize) -> usize {
+        self.projected(|view, _| view.view_lines_before(line))
+    }
+
+    /// `[viewLine, viewColumn]` of a model position.
+    #[wasm_bindgen(js_name = viewPosition)]
+    pub fn view_position(&self, line: usize, column: usize) -> Vec<u32> {
+        self.projected(|view, _| {
+            let (line, column) = view.view_position(line, column);
+            vec![line as u32, column.min(u32::MAX as usize) as u32]
+        })
+    }
+
+    /// `[line, column]` of a view position.
+    #[wasm_bindgen(js_name = modelPosition)]
+    pub fn model_position(&self, view_line: usize, column: usize) -> Vec<u32> {
+        self.projected(|view, _| {
+            let (line, column) = view.model_position(view_line, column);
+            vec![line as u32, column as u32]
+        })
+    }
+
+    /// `[line, index, start, end, indent]` of a view line.
+    #[wasm_bindgen(js_name = viewSegment)]
+    pub fn view_segment(&self, view_line: usize) -> Vec<u32> {
+        self.projected(|view, model| {
+            let s = view.segment(view_line, |line| {
+                model.line_content_units(line).map_or(0, |text| text.len())
+            });
+            [s.line, s.index, s.start, s.end, s.indent].iter().map(|&n| n as u32).collect()
+        })
     }
 }

@@ -75,6 +75,13 @@ impl Edit {
     }
 }
 
+/// Line stamps no model has used yet.
+fn new_stamps(count: usize) -> std::ops::Range<u64> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let from = NEXT.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+    from..from + count as u64
+}
+
 /// A single applied change, shaped like Monaco's `IModelContentChange`, plus
 /// `inserted_end` which cursor mapping needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +208,9 @@ pub struct HistoryResult {
 #[derive(Debug, Clone)]
 pub struct TextModel {
     tree: PieceTree,
+    /// A stamp per line, new whenever the line's text is, so that views
+    /// can tell which lines to lay out again.
+    line_stamps: Vec<u64>,
     version_id: u64,
     /// Monaco's `getAlternativeVersionId`: undo and redo give back the id of the text they restore.
     alternative_version_id: u64,
@@ -255,6 +265,7 @@ impl TextModel {
     ) -> Self {
         let mut model = Self {
             tree: PieceTree::from_text(&builder_input(text)),
+            line_stamps: Vec::new(),
             version_id: 1,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -281,6 +292,7 @@ impl TextModel {
             ),
         };
         model.apply_default_eol(options.default_eol);
+        model.restamp_lines();
         model.options = model.resolve_creation_options(options);
         model
             .tokens
@@ -1061,6 +1073,10 @@ impl TextModel {
                 op.force_move_markers,
             );
             self.decorations.fire();
+            let from = op.range.start.line - 1;
+            let inserted = end_after(op.range.start, &op.text).line - op.range.start.line + 1;
+            let to = op.range.end.line.min(self.line_stamps.len());
+            self.line_stamps.splice(from.min(to)..to, new_stamps(inserted));
             changes.push(ContentChange {
                 range: op.range,
                 range_offset: op.range_offset,
@@ -1069,6 +1085,9 @@ impl TextModel {
                 inserted_end: end_after(op.range.start, &op.text),
             });
             forces.push(op.force_move_markers);
+        }
+        if self.line_stamps.len() != self.line_count() {
+            self.restamp_lines();
         }
         self.tokens.accept_changes(&changes);
         self.bracket_text_changed(&changes);
@@ -1152,6 +1171,7 @@ impl TextModel {
         let full = Range::new(Position::new(1, 1), end);
         let range_length = self.offset_at(end);
         self.tree = PieceTree::from_text(&text);
+        self.restamp_lines();
         self.might_contain_unusual_line_terminators = text
             .iter()
             .any(|&unit| unit == 0x2028 || unit == 0x2029);
@@ -1181,6 +1201,15 @@ impl TextModel {
                 self.tree.normalize_eol(eol);
             }
         }
+    }
+
+    fn restamp_lines(&mut self) {
+        self.line_stamps = new_stamps(self.line_count()).collect();
+    }
+
+    /// One stamp per line, which changes when the line's text does.
+    pub fn line_stamps(&self) -> &[u64] {
+        &self.line_stamps
     }
 
     /// `set_value_units` for a Rust string.

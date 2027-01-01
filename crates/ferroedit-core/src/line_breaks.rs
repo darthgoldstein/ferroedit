@@ -45,7 +45,7 @@ pub struct FixedWidth {
 }
 
 /// What breaking depends on, besides the text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     /// The wrapping column, or -1 without wrapping.
     pub column: i64,

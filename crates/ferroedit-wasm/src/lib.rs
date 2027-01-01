@@ -32,6 +32,7 @@ use std::cmp::Ordering;
 use std::ops::{Deref, DerefMut};
 
 use js_sys::{Array, JsString, Object, Reflect};
+use ferroedit_core::view_model::Projection;
 use ferroedit_core::markers::{MarkerInput, MarkerService};
 use ferroedit_core::model_options::{ModelOptions, ModelSettings};
 use ferroedit_core::{
@@ -987,6 +988,8 @@ pub struct FerroeditEditor {
     /// The model that `setModel` gave to the editor, which other editors may show too.
     shared: Option<SharedModel>,
     markers: MarkerService,
+    /// The view lines and the wrapping settings they follow.
+    view_lines: RefCell<(Projection, ferroedit_core::line_breaks::Options)>,
 }
 
 /// The editor for the time of one call, with the shared model in it.
@@ -1095,6 +1098,7 @@ impl FerroeditEditor {
             )),
             shared: None,
             markers: MarkerService::new(),
+            view_lines: Default::default(),
         })
     }
 

@@ -1,394 +1,212 @@
-//! View model and layout for milestone 6.
-//!
-//! Ports the parts of Monaco's `editor/common/viewModel/*`,
-//! `editor/common/viewLayout/*` and `editor/common/config/editorOptions.js`
-//! that decide geometry without touching the DOM: resolved view options,
-//! line wrapping breakpoints, visible ranges, scroll clamping and reveal
-//! arithmetic. The DOM itself lives in `ferroedit-wasm` (`view.rs`), built
-//! with `web-sys`, per the owner's ruling that the view is Rust.
+//! Which view lines a model's lines make (Monaco's
+//! `viewModel/viewModelLines.js` and `modelLineProjectionData.js`): soft
+//! wrapping and folded lines, and the positions of one in the other.
+//! Columns are 1-based UTF-16.
 
-/// Resolved view options (Monaco defaults from `editorOptions.js` and
-/// `EDITOR_FONT_DEFAULTS` in `fontInfo.js`: fontSize 14, lineHeight 0
-/// meaning 1.5 * fontSize rounded by the font measurement).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ViewOptions {
-    pub font_family: String,
-    pub font_size: f64,
-    /// 0 = derive from font size (Monaco: `Math.round(1.5 * fontSize)` when
-    /// no explicit line height, before font measurement refines it).
-    pub line_height: f64,
-    pub letter_spacing: f64,
-    pub word_wrap: WordWrap,
-    pub word_wrap_column: u32,
-    pub wrapping_indent: WrappingIndent,
-    pub line_numbers: LineNumbers,
-    pub glyph_margin: bool,
-    pub folding: bool,
-    pub minimap_enabled: bool,
-    pub scroll_beyond_last_line: bool,
-    pub scroll_beyond_last_column: u32,
-    pub smooth_scrolling: bool,
-    pub cursor_style: CursorStyle,
-    pub cursor_blinking: CursorBlinking,
-    pub cursor_width: u32,
-    pub render_whitespace: RenderWhitespace,
-    pub render_control_characters: bool,
-    pub render_line_highlight: RenderLineHighlight,
-    pub guides_indentation: bool,
-    pub bracket_pair_colorization: bool,
-    pub padding_top: u32,
-    pub padding_bottom: u32,
-    pub read_only: bool,
-    pub dom_read_only: bool,
-    pub aria_label: String,
-    pub tab_size: u32,
-    pub stop_rendering_line_after: i64,
-    pub large_file_optimizations: bool,
-    pub context_menu: bool,
-    pub mouse_wheel_scroll_sensitivity: f64,
-    pub fast_scroll_sensitivity: f64,
-    pub scroll_predominant_axis: bool,
-    pub overview_ruler_lanes: u32,
-    pub hide_cursor_in_overview_ruler: bool,
-    pub scrollbar_vertical: ScrollbarVisibility,
-    pub scrollbar_horizontal: ScrollbarVisibility,
-    pub scrollbar_vertical_scrollbar_size: u32,
-    pub scrollbar_horizontal_scrollbar_size: u32,
-    pub scrollbar_use_shadows: bool,
-    pub scrollbar_arrow_size: u32,
-    pub selection_highlight: bool,
-    pub occurrences_highlight: bool,
-    pub copy_with_syntax_highlighting: bool,
-    pub empty_selection_clipboard: bool,
-    pub multi_cursor_modifier: MultiCursorModifier,
-    pub word_based_suggestions: bool,
-    pub accessibility_support: AccessibilitySupport,
-    pub edit_context: bool,
-    pub sticky_scroll_enabled: bool,
-    pub drop_into_editor_enabled: bool,
-    pub paste_as_enabled: bool,
+use std::rc::Rc;
+
+use crate::line_breaks::{self, Breaks, Options};
+use crate::model::TextModel;
+
+/// One view line: a stretch of a model line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment {
+    pub line: usize,
+    /// Which of the line's view lines this is, from 0.
+    pub index: usize,
+    /// The offsets in the model line it holds.
+    pub start: usize,
+    pub end: usize,
+    /// The columns of indentation before it.
+    pub indent: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WordWrap { Off, On, WordWrapColumn, Bounded }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WrappingIndent { None, Same, Indent, DeepIndent }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineNumbers { On, Off, Relative, Interval }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorStyle { Line, Block, Underline, LineThin, BlockOutline, UnderlineThin }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorBlinking { Blink, Smooth, Phase, Expand, Solid }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RenderWhitespace { None, Boundary, Selection, Trailing, All }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RenderLineHighlight { None, Gutter, Line, All }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollbarVisibility { Auto, Visible, Hidden }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MultiCursorModifier { Alt, CtrlCmd }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccessibilitySupport { Auto, Off, On }
+/// The view lines of a model, kept up to date by [`Projection::update`].
+#[derive(Default)]
+pub struct Projection {
+    options: Options,
+    /// The model's line stamps as of the last update.
+    stamps: Vec<u64>,
+    /// How each model line wraps; `None` when it does not.
+    breaks: Vec<Option<Rc<Breaks>>>,
+    /// The view lines before each model line, and one past the last.
+    starts: Vec<usize>,
+    hidden: Vec<(usize, usize)>,
+}
 
-impl Default for ViewOptions {
-    fn default() -> Self {
-        Self {
-            font_family: "Consolas, 'Courier New', monospace".into(),
-            font_size: 14.0,
-            line_height: 0.0,
-            letter_spacing: 0.0,
-            word_wrap: WordWrap::Off,
-            word_wrap_column: 80,
-            wrapping_indent: WrappingIndent::Same,
-            line_numbers: LineNumbers::On,
-            glyph_margin: true,
-            folding: true,
-            minimap_enabled: true,
-            scroll_beyond_last_line: true,
-            scroll_beyond_last_column: 5,
-            smooth_scrolling: false,
-            cursor_style: CursorStyle::Line,
-            cursor_blinking: CursorBlinking::Blink,
-            cursor_width: 0,
-            render_whitespace: RenderWhitespace::Selection,
-            render_control_characters: true,
-            render_line_highlight: RenderLineHighlight::All,
-            guides_indentation: true,
-            bracket_pair_colorization: true,
-            padding_top: 0,
-            padding_bottom: 0,
-            read_only: false,
-            dom_read_only: false,
-            aria_label: "Editor content".into(),
-            tab_size: 4,
-            stop_rendering_line_after: 10_000,
-            large_file_optimizations: true,
-            context_menu: true,
-            mouse_wheel_scroll_sensitivity: 1.0,
-            fast_scroll_sensitivity: 5.0,
-            scroll_predominant_axis: true,
-            overview_ruler_lanes: 3,
-            hide_cursor_in_overview_ruler: false,
-            scrollbar_vertical: ScrollbarVisibility::Auto,
-            scrollbar_horizontal: ScrollbarVisibility::Auto,
-            scrollbar_vertical_scrollbar_size: 14,
-            scrollbar_horizontal_scrollbar_size: 12,
-            scrollbar_use_shadows: true,
-            scrollbar_arrow_size: 11,
-            selection_highlight: true,
-            occurrences_highlight: true,
-            copy_with_syntax_highlighting: true,
-            empty_selection_clipboard: true,
-            multi_cursor_modifier: MultiCursorModifier::Alt,
-            word_based_suggestions: true,
-            accessibility_support: AccessibilitySupport::Auto,
-            edit_context: true,
-            sticky_scroll_enabled: true,
-            drop_into_editor_enabled: true,
-            paste_as_enabled: true,
+impl Projection {
+    /// Whether any line wraps or is hidden; without either a view
+    /// position is the model position.
+    pub fn is_identity(&self) -> bool {
+        self.options.column == -1 && self.hidden.is_empty()
+    }
+
+    /// Brings the view lines up to date with the model, the wrapping
+    /// settings and the folded `hidden` line ranges (ascending).
+    pub fn update(&mut self, model: &TextModel, options: &Options, hidden: &[(usize, usize)]) {
+        let stamps = model.line_stamps();
+        let same_options = self.options == *options;
+        if same_options && self.hidden == hidden && self.stamps == stamps && !self.starts.is_empty() {
+            return;
         }
-    }
-}
-
-impl ViewOptions {
-    /// Monaco `EditorFontSize.validate`: 0 -> default, clamp 6..=100.
-    pub fn validate_font_size(v: f64) -> f64 {
-        if v == 0.0 || !v.is_finite() { 14.0 } else { v.clamp(6.0, 100.0) }
-    }
-    /// Effective line height in px. Monaco derives `1.5 * fontSize` and the
-    /// font measurement rounds; explicit values < 8 are ratios of fontSize
-    /// (`EditorLineHeight` in editorOptions.js).
-    pub fn effective_line_height(&self) -> f64 {
-        let lh = if self.line_height == 0.0 {
-            1.5 * self.font_size
-        } else if self.line_height < 8.0 {
-            self.line_height * self.font_size
-        } else {
-            self.line_height
+        // Monaco breaks lines again from their earlier breaks when only
+        // the wrapping column changed, which can differ from afresh.
+        let only_column = !same_options && {
+            let mut before = self.options.clone();
+            before.column = options.column;
+            before == *options
         };
-        lh.round().max(1.0)
+        // Lines before and after the changed stretch keep their stamps.
+        let prefix = self.stamps.iter().zip(stamps).take_while(|(a, b)| a == b).count();
+        let suffix = self.stamps[prefix..]
+            .iter()
+            .rev()
+            .zip(stamps[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old = std::mem::take(&mut self.breaks);
+        let mut breaks = Vec::with_capacity(stamps.len());
+        for i in 0..stamps.len() {
+            let kept = if i < prefix {
+                old.get(i)
+            } else if i >= stamps.len() - suffix {
+                old.get(i + old.len() - stamps.len())
+            } else {
+                None
+            };
+            breaks.push(match kept {
+                Some(kept) if same_options => kept.clone(),
+                _ if options.column == -1 => None,
+                kept => {
+                    let text = model.line_content_units(i + 1).unwrap_or_default();
+                    match kept {
+                        Some(Some(previous))
+                            if only_column
+                                && !(options.wrap_escaped_line_feeds
+                                    && line_breaks::wraps_at_line_feeds(&text)) =>
+                        {
+                            line_breaks::recompute(options, previous, &text).map(Rc::new)
+                        }
+                        _ => line_breaks::compute(options, &text, &[], false).map(Rc::new),
+                    }
+                }
+            });
+        }
+        self.breaks = breaks;
+        self.stamps = stamps.to_vec();
+        self.options = options.clone();
+        self.hidden = hidden.to_vec();
+        self.count();
     }
-}
 
-/// One wrapped segment of a model line. Columns are 1-based UTF-16.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViewLine {
-    pub model_line: u32,
-    pub start_column: u32,
-    pub end_column: u32,
-    /// Indent in columns applied to continuation lines (wrappingIndent).
-    pub indent_columns: u32,
-}
-
-/// Computes wrapping breakpoints for one line given a column budget.
-/// Monaco breaks at `WordBreakClassifier` opportunities; this port breaks
-/// after whitespace and at punctuation boundaries, never inside a grapheme
-/// surrogate pair, and always makes progress. Exact Monaco break
-/// opportunities are gated by the view conformance harness; divergences
-/// found there are recorded, not hidden.
-pub fn wrap_line(text: &[u16], budget: u32, indent: WrappingIndent) -> Vec<(u32, u32, u32)> {
-    let len = text.len() as u32;
-    if budget == 0 || len <= budget {
-        return vec![(1, len + 1, 0)];
-    }
-    let leading_ws = text.iter().take_while(|&&c| c == b' ' as u16 || c == b'\t' as u16).count() as u32;
-    let cont_indent = match indent {
-        WrappingIndent::None => 0,
-        WrappingIndent::Same => leading_ws,
-        WrappingIndent::Indent => leading_ws + 4,
-        WrappingIndent::DeepIndent => leading_ws + 8,
-    };
-    let mut out = Vec::new();
-    let mut start = 0u32; // 0-based offset
-    let mut first = true;
-    while len - start > budget.saturating_sub(if first { 0 } else { cont_indent }).max(1) {
-        let avail = budget.saturating_sub(if first { 0 } else { cont_indent }).max(1);
-        let hard = (start + avail).min(len);
-        // Find last break opportunity in (start, hard]: after space/tab or
-        // after one of ,.;:!?)]}
-        let mut brk = hard;
-        let mut i = hard;
-        while i > start + 1 {
-            let c = text[(i - 1) as usize];
-            if c == b' ' as u16 || c == b'\t' as u16 || b",.;:!?)]}/\\-".contains(&(c as u8)) && c < 128 {
-                brk = i;
-                break;
+    fn count(&mut self) {
+        let mut starts = Vec::with_capacity(self.breaks.len() + 1);
+        let mut total = 0;
+        let mut hidden = self.hidden.iter().peekable();
+        for (i, breaks) in self.breaks.iter().enumerate() {
+            let line = i + 1;
+            starts.push(total);
+            while hidden.peek().is_some_and(|&&(_, end)| end < line) {
+                hidden.next();
             }
-            i -= 1;
+            if !hidden.peek().is_some_and(|&&(start, _)| start <= line) {
+                total += breaks.as_ref().map_or(1, |b| b.offsets.len());
+            }
         }
-        // Never split a surrogate pair.
-        if brk < len && (0xD800..0xDC00).contains(&text[(brk - 1) as usize]) {
-            brk = brk.saturating_sub(1).max(start + 1);
+        // There is always a line to show.
+        if total == 0 && !self.breaks.is_empty() {
+            let shown = self.breaks[0].as_ref().map_or(1, |b| b.offsets.len());
+            for start in starts.iter_mut().skip(1) {
+                *start = shown;
+            }
+            total = shown;
         }
-        out.push((start + 1, brk + 1, if first { 0 } else { cont_indent }));
-        start = brk;
-        first = false;
+        starts.push(total);
+        self.starts = starts;
     }
-    out.push((start + 1, len + 1, if first { 0 } else { cont_indent }));
-    out
-}
 
-/// Layout of the editor surface (Monaco `EditorLayoutInfo`, simplified to
-/// the fields the view parts consume).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LayoutInfo {
-    pub width: f64,
-    pub height: f64,
-    pub glyph_margin_left: f64,
-    pub glyph_margin_width: f64,
-    pub line_numbers_left: f64,
-    pub line_numbers_width: f64,
-    pub decorations_left: f64,
-    pub decorations_width: f64,
-    pub content_left: f64,
-    pub content_width: f64,
-    pub minimap_left: f64,
-    pub minimap_width: f64,
-    pub vertical_scrollbar_width: f64,
-    pub horizontal_scrollbar_height: f64,
-    pub overview_ruler_width: f64,
-}
-
-/// Monaco margin sizing: line number width from digit count of the line
-/// count (`lineNumbersMinChars` default 5) times digit width, decorations
-/// width = lineHeight * 1.0 (default `lineDecorationsWidth` "1ch" approx),
-/// glyph margin = lineHeight when enabled.
-pub fn compute_layout(
-    width: f64,
-    height: f64,
-    opts: &ViewOptions,
-    line_count: u32,
-    digit_width: f64,
-    char_width: f64,
-) -> LayoutInfo {
-    let lh = opts.effective_line_height();
-    let glyph = if opts.glyph_margin { lh } else { 0.0 };
-    let digits = format!("{}", line_count.max(1)).len() as f64;
-    let min_chars = 5.0f64;
-    let line_numbers_width = if opts.line_numbers == LineNumbers::Off {
-        0.0
-    } else {
-        (digits.max(min_chars) * digit_width).ceil()
-    };
-    let decorations_width = char_width.ceil();
-    let minimap_width = if opts.minimap_enabled { 80.0 } else { 0.0 };
-    let vsb = opts.scrollbar_vertical_scrollbar_size as f64;
-    let content_left = glyph + line_numbers_width + decorations_width;
-    let content_width = (width - content_left - minimap_width - vsb).max(0.0);
-    LayoutInfo {
-        width,
-        height,
-        glyph_margin_left: 0.0,
-        glyph_margin_width: glyph,
-        line_numbers_left: glyph,
-        line_numbers_width,
-        decorations_left: glyph + line_numbers_width,
-        decorations_width,
-        content_left,
-        content_width,
-        minimap_left: width - minimap_width - vsb,
-        minimap_width,
-        vertical_scrollbar_width: vsb,
-        horizontal_scrollbar_height: opts.scrollbar_horizontal_scrollbar_size as f64,
-        overview_ruler_width: vsb,
+    pub fn view_line_count(&self) -> usize {
+        self.starts.last().copied().unwrap_or(1).max(1)
     }
-}
 
-/// Visible view-line range for a scroll position, with overscan.
-/// Returns 0-based inclusive range clamped to `total`.
-pub fn visible_range(scroll_top: f64, viewport_height: f64, line_height: f64, total: u32, overscan: u32) -> (u32, u32) {
-    if total == 0 { return (0, 0); }
-    let first = (scroll_top / line_height).floor().max(0.0) as u32;
-    let last = ((scroll_top + viewport_height) / line_height).ceil().max(0.0) as u32;
-    (
-        first.saturating_sub(overscan).min(total - 1),
-        (last + overscan).min(total - 1),
-    )
-}
+    /// How many view lines come before a model line.
+    pub fn view_lines_before(&self, line: usize) -> usize {
+        self.starts.get(line.saturating_sub(1)).copied().unwrap_or(0)
+    }
 
-/// Maximum scrollTop. Monaco: content height + heightBeyondLastLine -
-/// viewport, floored at 0. heightBeyondLastLine is viewport - lineHeight
-/// when scrollBeyondLastLine, else paddingBottom.
-pub fn max_scroll_top(content_height: f64, viewport_height: f64, opts: &ViewOptions) -> f64 {
-    let beyond = if opts.scroll_beyond_last_line {
-        (viewport_height - opts.effective_line_height()).max(0.0)
-    } else {
-        opts.padding_bottom as f64
-    };
-    (content_height + beyond - viewport_height).max(0.0)
-}
-
-pub fn clamp_scroll(v: f64, max: f64) -> f64 { v.clamp(0.0, max.max(0.0)) }
-
-/// Reveal arithmetic (Monaco `ViewModel.revealRange` vertical part).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RevealType { Default, Center, CenterIfOutsideViewport, NearTop, NearTopIfOutsideViewport }
-
-pub fn scroll_top_to_reveal(
-    line_top: f64,
-    line_height: f64,
-    scroll_top: f64,
-    viewport_height: f64,
-    reveal: RevealType,
-) -> f64 {
-    let line_bottom = line_top + line_height;
-    match reveal {
-        RevealType::Default => {
-            if line_top < scroll_top { line_top }
-            else if line_bottom > scroll_top + viewport_height { line_bottom - viewport_height }
-            else { scroll_top }
-        }
-        RevealType::Center => line_top - (viewport_height - line_height) / 2.0,
-        RevealType::CenterIfOutsideViewport => {
-            if line_top < scroll_top || line_bottom > scroll_top + viewport_height {
-                line_top - (viewport_height - line_height) / 2.0
-            } else { scroll_top }
-        }
-        RevealType::NearTop => line_top - viewport_height * 0.1,
-        RevealType::NearTopIfOutsideViewport => {
-            if line_top < scroll_top || line_bottom > scroll_top + viewport_height {
-                line_top - viewport_height * 0.1
-            } else { scroll_top }
+    /// How many view lines a model line makes; 0 when hidden.
+    pub fn view_lines_of(&self, line: usize) -> usize {
+        match (self.starts.get(line.saturating_sub(1)), self.starts.get(line)) {
+            (Some(&from), Some(&to)) => to - from,
+            _ => 0,
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn u(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
-    #[test]
-    fn defaults_match_monaco() {
-        let o = ViewOptions::default();
-        assert_eq!(o.font_size, 14.0);
-        assert_eq!(o.effective_line_height(), 21.0);
-        assert_eq!(o.word_wrap, WordWrap::Off);
-        assert_eq!(ViewOptions::validate_font_size(0.0), 14.0);
-        assert_eq!(ViewOptions::validate_font_size(200.0), 100.0);
-        assert_eq!(ViewOptions::validate_font_size(2.0), 6.0);
+    /// The model line a view line shows, and which of its view lines.
+    fn locate(&self, view_line: usize) -> (usize, usize) {
+        let at = view_line.clamp(1, self.view_line_count()) - 1;
+        // The last line starting at or before `at` that shows anything.
+        let line = self.starts.partition_point(|&start| start <= at);
+        let line = line.clamp(1, self.breaks.len().max(1));
+        (line, at - self.starts.get(line - 1).copied().unwrap_or(0))
     }
-    #[test]
-    fn wrap_breaks_and_indents() {
-        let segs = wrap_line(&u("    hello world foo bar"), 12, WrappingIndent::Same);
-        assert!(segs.len() >= 2);
-        assert_eq!(segs[0].0, 1);
-        assert_eq!(segs.last().unwrap().1, 24);
-        for w in segs.windows(2) { assert_eq!(w[0].1, w[1].0); }
-        assert_eq!(segs[1].2, 4);
+
+    fn breaks_of(&self, line: usize) -> Option<&Breaks> {
+        self.breaks.get(line - 1).and_then(|b| b.as_deref())
     }
-    #[test]
-    fn wrap_no_split_surrogate() {
-        let text = u("aaaaaaaaa😀bbbbbbbbbb");
-        let segs = wrap_line(&text, 10, WrappingIndent::None);
-        for w in segs.windows(2) { assert_eq!(w[0].1, w[1].0); }
+
+    /// The view line's stretch of its model line, `length` long.
+    pub fn segment(&self, view_line: usize, length: impl FnOnce(usize) -> usize) -> Segment {
+        let (line, index) = self.locate(view_line);
+        match self.breaks_of(line) {
+            Some(b) => Segment {
+                line,
+                index,
+                start: if index == 0 { 0 } else { b.offsets[index - 1] },
+                end: b.offsets[index],
+                indent: if index == 0 { 0 } else { b.indent as usize },
+            },
+            None => Segment { line, index: 0, start: 0, end: length(line), indent: 0 },
+        }
     }
-    #[test]
-    fn layout_and_scroll() {
-        let o = ViewOptions::default();
-        let l = compute_layout(900.0, 520.0, &o, 50_000, 8.0, 8.0);
-        assert!(l.content_left > 0.0 && l.content_width > 600.0);
-        assert_eq!(visible_range(0.0, 520.0, 21.0, 100, 5), (0, 30));
-        assert!(max_scroll_top(2100.0, 520.0, &o) > 1580.0);
-        assert_eq!(scroll_top_to_reveal(0.0, 21.0, 100.0, 520.0, RevealType::Default), 0.0);
+
+    /// The view position of a model position. A hidden line's position is
+    /// at the end of the view line before it.
+    pub fn view_position(&self, line: usize, column: usize) -> (usize, usize) {
+        let line = line.clamp(1, self.breaks.len().max(1));
+        let before = self.view_lines_before(line);
+        if self.view_lines_of(line) == 0 {
+            let view_line = before.max(1);
+            let (above, index) = self.locate(view_line);
+            let column = match self.breaks_of(above) {
+                Some(b) => {
+                    let start = if index == 0 { 0 } else { b.offsets[index - 1] };
+                    b.offsets[index] - start + if index == 0 { 0 } else { b.indent as usize } + 1
+                }
+                None => usize::MAX,
+            };
+            return (view_line, column);
+        }
+        let offset = column.saturating_sub(1);
+        match self.breaks_of(line) {
+            Some(b) => {
+                // A position at a break is on the line after it.
+                let index = b.offsets.partition_point(|&end| end <= offset).min(b.offsets.len() - 1);
+                let start = if index == 0 { 0 } else { b.offsets[index - 1] };
+                let indent = if index == 0 { 0 } else { b.indent as usize };
+                (before + index + 1, offset - start + indent + 1)
+            }
+            None => (before + 1, column),
+        }
+    }
+
+    /// The model position of a view position.
+    pub fn model_position(&self, view_line: usize, column: usize) -> (usize, usize) {
+        let (line, index) = self.locate(view_line);
+        let offset = column.saturating_sub(1);
+        match self.breaks_of(line) {
+            Some(b) if index > 0 => (line, b.offsets[index - 1] + offset.saturating_sub(b.indent as usize) + 1),
+            _ => (line, offset + 1),
+        }
     }
 }

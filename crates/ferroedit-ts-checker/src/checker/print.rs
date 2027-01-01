@@ -174,7 +174,16 @@ fn concat(parts: &[&[u16]]) -> Vec<u16> {
 /// `{ a; b; }`, or with each member indented on its own line.
 fn object_literal(members: Vec<Vec<u16>>, multiline: bool) -> Vec<u16> {
     if !multiline {
-        return concat(&[&utf16("{ "), &join(members, " "), &utf16(" }")]);
+        let mut text = utf16("{ ");
+        for (i, member) in members.into_iter().enumerate() {
+            // Nothing separates a member from the line a comment before it ended.
+            if i > 0 && text.last() != Some(&10) {
+                text.push(u16::from(b' '));
+            }
+            text.extend(member);
+        }
+        text.extend(utf16(" }"));
+        return text;
     }
     let mut text = utf16("{");
     for member in members {
@@ -292,7 +301,10 @@ impl<'p> Checker<'p> {
 
     /// [`Checker::type_to_node_string`], naming symbols as `enclosing` sees them.
     pub(crate) fn type_to_node_string_in(&mut self, t: TypeId, enclosing: Node) -> Vec<u16> {
-        self.type_to_string_ex(t, enclosing, flags::NO_TRUNCATION)
+        let before = std::mem::replace(&mut self.fix_comments, true);
+        let printed = self.type_to_string_ex(t, enclosing, flags::NO_TRUNCATION);
+        self.fix_comments = before;
+        printed
     }
 
     /// `typeToTypeNode` printed on one line: cut off as a node, not as a string.
@@ -1164,7 +1176,7 @@ impl<'p> Checker<'p> {
             builder.scope,
             t,
             builder.flags | if self.external_aliases_only { crate::generated::flags::node_builder_flags::USE_ONLY_EXTERNAL_ALIASING } else { 0 },
-            (builder.multiline, self.keep_source_lines, self.writing_fix || builder.mark),
+            (builder.multiline, self.keep_source_lines, self.writing_fix || builder.mark, self.fix_comments),
         ));
         let kept = key.filter(|_| self.tracked_symbols.is_none());
         if let Some((printed, truncating, added)) = kept.and_then(|key| self.serialized_types.get(&key)) {
@@ -1679,7 +1691,10 @@ impl<'p> Checker<'p> {
     /// declaration it comes from (`preserveCommentsOn`).
     fn with_comments(&mut self, declaration: Node, member: Vec<u16>, builder: &Builder) -> Vec<u16> {
         // What a comment's `@property` says of a member is written above it.
-        if builder.flags & WRITE_CLASS_AS_LITERAL != 0 && declaration.is_some() && self.kind(declaration) == k::JS_DOC_PROPERTY_TAG {
+        // A declaration file and a fix keep them; what is only shown does not.
+        let fix = self.writing_fix || self.fix_comments;
+        let kept = self.fix_comments || builder.flags & WRITE_CLASS_AS_LITERAL != 0;
+        if kept && declaration.is_some() && self.kind(declaration) == k::JS_DOC_PROPERTY_TAG {
             if let Some(comment) = self.js_doc_comment_text(declaration).filter(|c| !c.is_empty()) {
                 let mut out = utf16("/**\n * ");
                 for unit in comment {
@@ -1693,11 +1708,11 @@ impl<'p> Checker<'p> {
                 return out;
             }
         }
-        if builder.flags & WRITE_CLASS_AS_LITERAL == 0
+        if !kept
             || declaration.is_none()
             || builder.enclosing.is_none()
             || declaration.file != builder.enclosing.file
-            || !self.writing_fix && self.program.options.written.get("removeComments").is_some_and(|v| v == "true")
+            || !fix && self.program.options.written.get("removeComments").is_some_and(|v| v == "true")
         {
             return member;
         }
@@ -1711,11 +1726,17 @@ impl<'p> Checker<'p> {
         for range in leading_comment_ranges(text, self.pos(declaration) as usize) {
             let p = range.pos;
             // A declaration file takes documentation comments alone.
-            if !self.writing_fix && !(is(p, b'/') && is(p + 1, b'*') && (is(p + 2, b'*') && !is(p + 3, b'/') || is(p + 2, b'!'))) {
+            if !fix && !(is(p, b'/') && is(p + 1, b'*') && (is(p + 2, b'*') && !is(p + 3, b'/') || is(p + 2, b'!'))) {
                 continue;
             }
             let line_start = text[..p].iter().rposition(|&c| c == 10).map_or(0, |i| i + 1);
             let first = columns(line_start, text.len());
+            // `emitNewLineBeforeLeadingCommentOfPosition`: a comment written on a later line
+            // than the member starts on goes on one of its own.
+            // (The isolated declarations fix writes its members one to a line already.)
+            if !self.writing_fix && fix && out.is_empty() && text[self.pos(declaration) as usize..p].contains(&10) {
+                out.push(10);
+            }
             let noted = builder.mark && self.declaring == Some(declaration.file);
             if noted {
                 out.extend(reuse::place_mark(p));
@@ -1742,7 +1763,7 @@ impl<'p> Checker<'p> {
             out.push(if broken { 10 } else { 32 });
         }
         out.extend(member);
-        if self.writing_fix {
+        if fix {
             let end = self.end(declaration) as usize;
             let text = &self.program.files[declaration.file as usize].text;
             let trailing = super::isolated_fixes::comments_end(text, end);
@@ -1753,7 +1774,12 @@ impl<'p> Checker<'p> {
                 && text.get(ferroedit_ts_syntax::chars::skip_trivia(text, trailing + 1)) != Some(&u16::from(b'}'))
             {
                 let after = trailing + 1;
-                out.extend_from_slice(&text[after..super::isolated_fixes::comments_end(text, after)]);
+                let stop = super::isolated_fixes::comments_end(text, after);
+                out.extend_from_slice(&text[after..stop]);
+                // A comment that ends its line ends the line it is written on.
+                if !self.writing_fix && stop > after && text[stop..].iter().find(|&&c| !matches!(c, 9 | 13 | 32)) == Some(&10) {
+                    out.push(10);
+                }
             }
         }
         out

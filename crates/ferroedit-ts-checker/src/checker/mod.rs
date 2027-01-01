@@ -203,7 +203,7 @@ pub struct Checker<'p> {
     /// The call whose candidates are asked for, and the candidates found for it.
     pub(crate) candidates_wanted: Node,
     /// The types already written at a place: the text, whether it was cut off, and its length.
-    pub(crate) serialized_types: HashMap<(Node, u32, TypeId, u32, (bool, bool, bool)), (print::Printed, bool, usize)>,
+    pub(crate) serialized_types: HashMap<(Node, u32, TypeId, u32, (bool, bool, bool, bool)), (print::Printed, bool, usize)>,
     /// The file whose declaration file is being written.
     pub(crate) declaring: Option<u32>,
     /// A quick fix is writing types: a type copied from the source keeps its lines, as the
@@ -212,6 +212,8 @@ pub struct Checker<'p> {
     /// A quick fix is writing types: members keep the comments of their declarations, all of
     /// which the change tracker's printer writes.
     writing_fix: bool,
+    /// Whether the type being printed goes into a fix's text, which keeps its members' comments.
+    fix_comments: bool,
     /// How many signature scopes have been made.
     pub(crate) signature_scopes: u32,
     /// The approximate length a symbol's display is cut off at.
@@ -405,6 +407,7 @@ impl<'p> Checker<'p> {
             declaring: None,
             keep_source_lines: false,
             writing_fix: false,
+            fix_comments: false,
             signature_scopes: 0,
             tables: vec![SymbolTable::default()],
             symbol_base: Vec::new(),

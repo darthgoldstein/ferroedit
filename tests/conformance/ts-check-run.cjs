@@ -209,7 +209,7 @@ const FEATURES = {
   },
   diagnostics: {
     // With the errors of the declaration files, where one is asked for.
-    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')(), ...require('./ts-check-declarations.cjs')().filter((c) => /error-|import-type/.test(c.name))],
+    cases: () => [...cases(), ...require('./ts-check-snippets.cjs')(), ...require('./ts-check-stress.cjs')(), ...require('./ts-check-generics.cjs')(), ...require('./ts-check-real.cjs')(), ...require('./ts-check-js.cjs')(), ...require('./ts-check-gaps.cjs')(), ...require('./ts-check-regex.cjs')(), ...require('./ts-check-declarations.cjs')().filter((c) => /error-|import-type/.test(c.name))],
     expected: (ts, c) => {
       const s = service(ts, c);
       return JSON.stringify(c.files.map(([name]) => s.getSemanticDiagnostics(name).map((d) => diagnostic(ts, d))));
@@ -468,8 +468,8 @@ function corpus() {
   ];
 }
 FEATURES.corpus = { onDemand: true, cases: corpus, expected: FEATURES.diagnostics.expected };
-// Declaration files are being ported: this shows what is left.
-FEATURES.declarations = { onDemand: true, cases: () => [...require('./ts-check-declarations.cjs')(), ...require('./ts-check-js-declarations.cjs')()], expected: FEATURES.emit.expected };
+// Declaration files, their maps and the errors they report.
+FEATURES.declarations = { cases: () => [...require('./ts-check-declarations.cjs')(), ...require('./ts-check-js-declarations.cjs')()], expected: FEATURES.emit.expected };
 
 function cases() {
   return require('./ts-check-cases.cjs')();

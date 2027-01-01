@@ -1,6 +1,5 @@
 //! `fixClassIncorrectlyImplementsInterface` and `fixClassDoesntImplementInheritedAbstractMember`:
-//! the members a class lacks. An overloaded method, whose implementation TypeScript composes from
-//! its signatures, is not ported.
+//! the members a class lacks.
 
 use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
@@ -10,7 +9,8 @@ use super::code_fixes::{description, units, CodeFix, Fixes, Tracker};
 use super::data::*;
 use super::member_fixes::{Line, MISSING_NAME};
 use super::Checker;
-use crate::generated::flags::{modifier_flags as mf, symbol_flags as sf};
+use crate::generated::flags::{modifier_flags as mf, signature_flags as sg, symbol_flags as sf, type_flags as tf};
+use ferroedit_ts_syntax::ast::flags as node_flags;
 
 /// A new member: its lines.
 type Member = Vec<Line>;
@@ -200,6 +200,8 @@ impl<'p> Checker<'p> {
         let t = self.get_type_of_symbol_at_location(symbol, class);
         let t = self.get_widened_type(t);
         let optional = self.symbol(symbol).flags & sf::OPTIONAL != 0;
+        // A member of an ambient class has no body.
+        let ambient = self.node_flags(class) & node_flags::AMBIENT != 0;
         match kind {
             k::PROPERTY_SIGNATURE | k::PROPERTY_DECLARATION => {
                 let printed = self.type_to_node_string_in(t, class);
@@ -228,29 +230,121 @@ impl<'p> Checker<'p> {
                     } else {
                         continue;
                     };
-                    out.push(self.stub(fixes, header, "Method not implemented."));
+                    out.push(self.member_body(fixes, header, ambient));
                 }
             }
             k::METHOD_SIGNATURE | k::METHOD_DECLARATION => {
-                let signatures = self.get_signatures_of_type(t, false);
-                if signatures.is_empty() {
+                let mut signatures = Vec::new();
+                if self.ty(t).flags & tf::UNION != 0 {
+                    for part in self.types_of(t) {
+                        signatures.extend(self.get_signatures_of_type(part, false).iter().copied());
+                    }
+                } else {
+                    signatures.extend(self.get_signatures_of_type(t, false).iter().copied());
+                }
+                let Some(&first) = signatures.first() else { return true };
+                let mut named = modifiers;
+                named.extend(name);
+                if optional {
+                    named.push(u16::from(b'?'));
+                }
+                if declarations.len() == 1 {
+                    let header = [named, self.signature_header(first, class)].concat();
+                    out.push(self.member_body(fixes, header, ambient));
                     return true;
                 }
-                if declarations.len() > 1 {
-                    return false;
+                // Each overload written outside an ambient context, then the one that
+                // implements them.
+                for &signature in &signatures {
+                    let declared = self.signatures[signature as usize].declaration;
+                    if declared.is_some() && self.node_flags(declared) & node_flags::AMBIENT != 0 {
+                        continue;
+                    }
+                    let mut line = [named.clone(), self.signature_header(signature, class)].concat();
+                    line.push(u16::from(b';'));
+                    out.push(vec![(0, line)]);
                 }
-                let header = self.signature_header(signatures[0], class);
-                let mut line = modifiers;
-                line.extend(name);
-                if optional {
-                    line.push(u16::from(b'?'));
+                if !ambient {
+                    let header = if declarations.len() > signatures.len() {
+                        let last = declarations[declarations.len() - 1];
+                        let signature = self.get_signature_from_declaration(last);
+                        self.signature_header(signature, class)
+                    } else {
+                        self.implementing_header(&signatures, class)
+                    };
+                    out.push(self.stub(fixes, [named, header].concat(), "Method not implemented."));
                 }
-                line.extend(header);
-                out.push(self.stub(fixes, line, "Method not implemented."));
             }
             _ => {}
         }
         true
+    }
+
+    /// A member with a body that throws, or none in an ambient class.
+    fn member_body(&self, fixes: &Fixes, mut header: Vec<u16>, ambient: bool) -> Member {
+        if ambient {
+            header.push(u16::from(b';'));
+            vec![(0, header)]
+        } else {
+            self.stub(fixes, header, "Method not implemented.")
+        }
+    }
+
+    /// `createMethodImplementingSignatures`: one parameter list and return type that every
+    /// overload is assignable to.
+    fn implementing_header(&mut self, signatures: &[SignatureId], context: Node) -> Vec<u16> {
+        let has_rest = |c: &Self, s: SignatureId| c.signatures[s as usize].flags & sg::HAS_REST_PARAMETER != 0;
+        let mut longest = signatures[0];
+        let mut minimum = self.signatures[longest as usize].min_argument_count as usize;
+        let mut some_rest = false;
+        for &signature in signatures {
+            minimum = minimum.min(self.signatures[signature as usize].min_argument_count as usize);
+            some_rest |= has_rest(self, signature);
+            if self.signatures[signature as usize].parameters.len() >= self.signatures[longest as usize].parameters.len()
+                && (!has_rest(self, signature) || has_rest(self, longest))
+            {
+                longest = signature;
+            }
+        }
+        let parameters = self.signatures[longest as usize].parameters.clone();
+        let count = parameters.len() - usize::from(has_rest(self, longest));
+        let names: Vec<Vec<u16>> = parameters.iter().map(|&p| self.symbol_name(p)).collect();
+        let mut printed: Vec<Vec<u16>> = Vec::new();
+        for i in 0..count {
+            let name = match names.get(i) {
+                Some(n) if !n.is_empty() => n.clone(),
+                _ => units(&format!("arg{i}")),
+            };
+            let repeated = names[..i].iter().filter(|&n| *n == name).count();
+            let mut text = name;
+            if repeated > 0 {
+                text.extend(units(&repeated.to_string()));
+            }
+            if i >= minimum {
+                text.push(u16::from(b'?'));
+            }
+            text.extend(units(": unknown"));
+            printed.push(text);
+        }
+        if some_rest {
+            let name = match names.get(count) {
+                Some(n) if !n.is_empty() => n.clone(),
+                _ => units("rest"),
+            };
+            let mut text = [units("..."), name].concat();
+            if count >= minimum {
+                text.push(u16::from(b'?'));
+            }
+            text.extend(units(": unknown[]"));
+            printed.push(text);
+        }
+        let returned: Vec<TypeId> = signatures.iter().map(|&s| self.get_return_type_of_signature(s)).collect();
+        let returned = self.get_union_type(&returned);
+        let mut out = units("(");
+        out.extend(printed.join(&units(", ")[..]));
+        out.extend(units("): "));
+        out.extend(self.type_to_node_string_in(returned, context));
+        out
     }
 
     /// A type as a signature writes it: the annotation it was declared with when that still says

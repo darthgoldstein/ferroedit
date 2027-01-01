@@ -358,13 +358,19 @@ impl<'a> Printer<'a> {
             return 0;
         };
         let previous_end = self.tree.node(previous).end as usize;
-        let to_first = || self.lines(previous_end, self.next_written(previous_end)).min(1);
+        let to_first = || self.lines(previous_end, self.next_written(previous_end));
+        // `getEffectiveLines`: to the comment that comes next or, when that is on the same
+        // line, to what follows it. Blank lines are kept.
+        let effective = || match self.lines(previous_end, self.next_written(previous_end)) {
+            0 => self.lines(previous_end, child_start),
+            lines => lines,
+        };
         let between = || self.lines(previous_end, child_start);
         let to_child = || self.lines(previous_end, child_start).min(1);
         let is_block = self.tree.kind(child) == k::BLOCK;
         match kind {
-            k::BINARY_EXPRESSION | k::CONDITIONAL_EXPRESSION => to_child(),
-            k::PROPERTY_ACCESS_EXPRESSION if child == self.tree.child(id, F::QuestionDotToken) => to_child(),
+            k::BINARY_EXPRESSION | k::CONDITIONAL_EXPRESSION => effective(),
+            k::PROPERTY_ACCESS_EXPRESSION if child == self.tree.child(id, F::QuestionDotToken) => effective(),
             k::PROPERTY_ACCESS_EXPRESSION if child == self.tree.child(id, F::Name) => to_first(),
             k::IF_STATEMENT if child == self.tree.child(id, F::ElseStatement) => between(),
             k::IF_STATEMENT if child == self.tree.child(id, F::ThenStatement) && !is_block => to_child(),
@@ -493,7 +499,15 @@ impl<'a> Printer<'a> {
                 }
                 None => {
                     let breaks = self.construct_breaks(kind, id, child, previous.map(|(c, _)| c));
-                    let in_front = matches!(kind, k::PROPERTY_ACCESS_EXPRESSION | k::IF_STATEMENT | k::TRY_STATEMENT | k::DO_STATEMENT);
+                    let in_front = matches!(
+                        kind,
+                        k::BINARY_EXPRESSION
+                            | k::CONDITIONAL_EXPRESSION
+                            | k::PROPERTY_ACCESS_EXPRESSION
+                            | k::IF_STATEMENT
+                            | k::TRY_STATEMENT
+                            | k::DO_STATEMENT
+                    );
                     if in_front {
                         hint = hint.max(breaks);
                     } else {
@@ -502,12 +516,8 @@ impl<'a> Printer<'a> {
                 }
             }
             let written = self.next_written(cursor.max(child_pos));
-            if same_list {
-                // Kept blank lines come before the first comment on its own line.
-                self.gap(cursor, child_start, kind, drop_commas, hint);
-            } else {
-                self.gap(cursor, child_start, kind, drop_commas, hint);
-            }
+            // Kept blank lines come before the first comment on its own line.
+            self.gap(cursor, child_start, kind, drop_commas, hint);
             if written >= child_start || !same_list {
                 self.breaks = self.breaks.max(before_child);
             }

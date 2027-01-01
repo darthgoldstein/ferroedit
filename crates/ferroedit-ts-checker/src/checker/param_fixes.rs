@@ -1,6 +1,7 @@
 //! `addMissingParam` and `addOptionalParam`, for a call with more arguments than the function
 //! takes, and `annotateWithTypeFromJSDoc`.
 
+use ferroedit_ts_syntax::ast::bits;
 use ferroedit_ts_syntax::chars;
 use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
@@ -152,7 +153,7 @@ impl<'p> Checker<'p> {
                 text.push(u16::from(b'?'));
             }
             text.extend(units(": "));
-            text.extend(self.formatted_type(fixes, &new.type_text));
+            text.extend(self.formatted_type(fixes, &new.type_text, self.fix_start(declaration)));
             parameters.insert(position, (text, optional));
         }
         let parameters: Vec<Vec<u16>> = parameters.into_iter().map(|p| p.0).collect();
@@ -261,8 +262,8 @@ impl<'p> Checker<'p> {
 
     fn insert_annotation(&mut self, fixes: &mut Fixes<'p>, tracker: &mut Tracker, declaration: Node, annotation: Node) {
         let Some(text) = self.transformed_type(annotation) else { return };
-        let text = self.formatted_type(fixes, &text);
         let Some(at) = self.annotation_position(fixes, declaration) else { return };
+        let text = self.formatted_type(fixes, &text, at);
         tracker.changes.push((fixes.file, at, at, [units(": "), text].concat()));
     }
 
@@ -305,7 +306,7 @@ impl<'p> Checker<'p> {
             .collect()
     }
 
-    /// `transformJSDocType`, printed; `None` for a JSDoc type literal.
+    /// `transformJSDocType`, printed.
     fn transformed_type(&mut self, node: Node) -> Option<Vec<u16>> {
         let inner = |c: &Self| c.child(node, F::Type);
         Some(match self.kind(node) {
@@ -416,7 +417,29 @@ impl<'p> Checker<'p> {
                 }
                 [units("["), printed.join(&units(", ")[..]), units("]")].concat()
             }
-            k::JS_DOC_TYPE_LITERAL => return None,
+            k::JS_DOC_TYPE_LITERAL => {
+                let mut out = units("{");
+                for property in self.elements(node, F::JsDocPropertyTags) {
+                    let expression = self.child(property, F::TypeExpression);
+                    let written = if expression.is_some() { self.child(expression, F::Type) } else { Node::NONE };
+                    let mut name = self.name(property);
+                    if name.is_some() && self.kind(name) == k::QUALIFIED_NAME {
+                        name = self.child(name, F::Right);
+                    }
+                    out.push(u16::from(b' '));
+                    out.extend(self.node_text(name));
+                    let optional = self.tree(property).node(property.id).bits & bits::BRACKETED != 0
+                        || written.is_some() && self.kind(written) == k::JS_DOC_OPTIONAL_TYPE;
+                    if optional {
+                        out.push(u16::from(b'?'));
+                    }
+                    out.extend(units(": "));
+                    out.extend(if written.is_some() { self.transformed_type(written)? } else { units("any") });
+                    out.push(u16::from(b';'));
+                }
+                out.extend(units(" }"));
+                out
+            }
             _ => self.node_text(node),
         })
     }

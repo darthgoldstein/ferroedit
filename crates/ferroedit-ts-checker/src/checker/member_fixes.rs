@@ -3,6 +3,8 @@
 //! properties an object literal is missing. Missing JSX attributes, functions typed by their
 //! context and function-valued properties are not ported.
 
+use ferroedit_ts_services::cst::Cst;
+use ferroedit_ts_services::formatting::indentation_at;
 use ferroedit_ts_syntax::diagnostics as d;
 use ferroedit_ts_syntax::kind as k;
 use ferroedit_ts_syntax::schema::F;
@@ -899,8 +901,17 @@ impl<'p> Checker<'p> {
     }
 
     /// A printed type as the formatter leaves it.
-    pub(crate) fn formatted_type(&self, fixes: &Fixes, text: &[u16]) -> Vec<u16> {
-        let formatted = self.inserted(fixes, Wrapper::Type, &[], &[(0, text.to_vec())], 0, &[], false);
+    pub(crate) fn formatted_type(&self, fixes: &Fixes, text: &[u16], at: u32) -> Vec<u16> {
+        // A type on several lines is indented from the line it is written on.
+        let base = if text.contains(&10) {
+            let mut tree = fixes.tree.clone();
+            let at_line_start = line_start(fixes.text, at as usize) == at as usize;
+            let column = indentation_at(&mut Cst::new(&mut tree, fixes.text), at as usize, at_line_start, &fixes.options);
+            column
+        } else {
+            0
+        };
+        let formatted = self.inserted(fixes, Wrapper::Type, &[], &[(0, text.to_vec())], base, &[], false);
         formatted.strip_suffix(&[u16::from(b';')]).map(<[u16]>::to_vec).unwrap_or(formatted)
     }
 
@@ -988,8 +999,15 @@ impl<'p> Checker<'p> {
             }
             let written = line.iter().position(|&c| c != 9 && c != 32).unwrap_or(line.len());
             if (j > 0 || keep_indentation) && written < line.len() {
-                let level = levels.get(j).copied().unwrap_or(0);
-                out.extend(indentation_text(base + level * settings.indent_size, &settings));
+                if matches!(wrapper, Wrapper::Type) {
+                    // `formatNodeGivenIndentation`: the formatter's own, from `base`.
+                    let tab = settings.tab_size.max(1);
+                    let own = line[..written].iter().fold(0, |column, &c| if c == 9 { column + tab - column % tab } else { column + 1 });
+                    out.extend(indentation_text(base + own, &settings));
+                } else {
+                    let level = levels.get(j).copied().unwrap_or(0);
+                    out.extend(indentation_text(base + level * settings.indent_size, &settings));
+                }
             }
             out.extend_from_slice(&line[written..]);
         }

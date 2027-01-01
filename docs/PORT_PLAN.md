@@ -1482,9 +1482,9 @@ divergences.
     `pos < end && isIdentifierPart(char) || char === '-'`. The port
     stops at the comment's end; the two oracle runs leave such inputs
     out and count them.
-    Gaps: the regular-expression body validator
-    (`reScanSlashToken(reportErrors)`) is called by the checker and is
-    not ported; JSON parsing (`parseJsonText`) is not ported, as the
+    The checker reports a regular expression's syntax errors as TypeScript does
+    (`scanner/regular_expression.rs`, cases in `ts-check-regex.cjs`).
+    Gaps: JSON parsing (`parseJsonText`) is not ported, as the
     worker never gives a file the JSON script kind; JSDoc parsing modes
     other than `ParseAll` are not ported, as the worker uses only that;
     a private name's symbol carries the file's symbol index where
@@ -1498,12 +1498,13 @@ divergences.
     checker, suggestion diagnostics, quick info, definition, signature
     help, completions, references, rename, highlights and inlay hints.
     `tests/conformance/ts-check-run.cjs` compares each with the pinned
-    compiler. Cases that match, by `--feature` (2027-01-01): diagnostics 520 of 520,
+    compiler. Cases that match, by `--feature` (2027-01-01): diagnostics 753 of 753,
     suggestions and locations 485 of 485 each, files and globals 27 of 27 each, corpus 782 of
     782, quickinfo 493 of 493, definition 492 of 492 (1 skipped), signaturehelp 490 of 490,
     completions 500 of 500 (2 skipped), references, rename and highlights 507 of 507 each,
-    inlayhints 498 of 498, codefixes 608 of 608 (5 skipped) and options 44 of 44. That is 6,972
-    of 6,972 cases. All 779 broken-code quick fix cases (`WIDE=1`, 3 skipped) match too. A
+    inlayhints 498 of 498, codefixes 618 of 618 (5 skipped), options 44 of 44, emit 2,436 of 2,436
+    (6 skipped) and declarations 618 of 618. That is 10,269
+    of 10,269 cases. All 779 broken-code quick fix cases (`WIDE=1`, 3 skipped) match too. A
     skipped case is one where the pinned compiler itself throws.
     Slice 3, the worker (2026-12-27; figures of 2026-12-28, at
     b3496db). `web/rust-ts.worker.js` serves Monaco's worker methods
@@ -1543,10 +1544,8 @@ divergences.
     `Promise`, JSDoc types in TypeScript and missing constraints
     (`checker/misc_fixes.rs`), and the members a class lacks of an
     interface it implements or an abstract class it extends
-    (`checker/class_fixes.rs`; overloaded methods are not ported), missing
-    parameters and annotating from JSDoc (`checker/param_fixes.rs`; JSDoc
-    type literals are not
-    ported), `require` to `import`, a JSDoc typedef to a type and
+    (`checker/class_fixes.rs`), missing
+    parameters and annotating from JSDoc (`checker/param_fixes.rs`), `require` to `import`, a JSDoc typedef to a type and
     `undefined` on an optional property (`checker/conversion_fixes.rs`), and
     missing JSX attributes, wrapping in a JSX fragment, invalid JSX
     characters, converting to a default import and the type-only import
@@ -1559,12 +1558,8 @@ divergences.
     modules, and missing parameters of functions in other files.
     `ts-check-run.cjs --feature=codefixes` compares all of these; it
     also lists the pinned compiler's other fixes by how often it offered
-    them. The two differing cases are the formatting of one-line class
-    blocks without semicolons, and comments and JSDoc indentation that
-    the ES module conversion prints differently. On one real package
-    (ESLint's rules) two fixes of one case differ: a comment inside an
-    inferred type, and the ES module conversion's blank lines around a
-    comment inside an expression.
+    them. All of them match, also those offered in the 13 real packages given as extra cases
+    (`MORE_CASES`, 2027-01-01), with their 504 hover cases.
     Also ported: the return-value, implicit-`this`,
     literal-type-to-mapped-type and invalid-import-syntax fixes, and
     members added to a file other than the one with the error.
@@ -1597,8 +1592,9 @@ divergences.
     longer has, gets ES5 output as it does there. Declaration files of TypeScript sources are written, also as one file under
     `outFile`, with their maps and preserved `<reference>` comments, and the errors they report
     (names that cannot be used, and those of `isolatedDeclarations`) come with the output and with
-    the semantic errors (`ts-check-run.cjs --feature=declarations`: 378 of 378 cases match; not in
-    CI until declaration files of JavaScript sources are written, which is what is missing there).
+    the semantic errors (`ts-check-run.cjs --feature=declarations`: 618 of 618 cases match). Declaration files of
+    JavaScript sources are written from their symbols as TypeScript does
+    (`checker/js_declarations.rs`).
     The quick fix for the `isolatedDeclarations` errors (`fixMissingTypeAnnotationOnExports`) is
     ported and compared with the other quick fixes. Source maps are written beside the source or
     inline. Where

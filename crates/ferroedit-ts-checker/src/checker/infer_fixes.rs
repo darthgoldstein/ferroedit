@@ -351,11 +351,11 @@ impl<'p> Checker<'p> {
     }
 
     /// The text of a type as `getTypeNodeIfAccessible` would have it printed, formatted.
-    fn type_annotation(&mut self, fixes: &Fixes, declaration: Node, t: TypeId) -> Option<Vec<u16>> {
+    fn type_annotation(&mut self, fixes: &Fixes, declaration: Node, t: TypeId, at: u32) -> Option<Vec<u16>> {
         let mut symbols = Vec::new();
         let text = self.collecting_imports(&mut symbols, |c| c.type_to_node_string_in(t, declaration));
         self.pending_imports.extend(symbols);
-        Some(self.formatted_type(fixes, &text))
+        Some(self.formatted_type(fixes, &text, at))
     }
 
     /// `tryInsertTypeAnnotation`
@@ -374,7 +374,7 @@ impl<'p> Checker<'p> {
             return;
         }
         let Some(end) = self.annotation_position(fixes, declaration) else { return };
-        let Some(type_text) = self.type_annotation(fixes, declaration, t) else { return };
+        let Some(type_text) = self.type_annotation(fixes, declaration, t, end) else { return };
         tracker.changes.push((fixes.file, end, end, [units(": "), type_text].concat()));
     }
 
@@ -426,12 +426,12 @@ impl<'p> Checker<'p> {
             }
             return;
         }
-        let Some(type_text) = self.type_annotation(fixes, function, t) else { return };
         let parameters = self.elements(function, F::Parameters);
         let name = self.name(function);
         let from = if name.is_some() { self.end(name) } else { self.fix_start(function) };
         let Some(open) = fixes.text[from as usize..].iter().position(|&c| c == u16::from(b'(')) else { return };
         let at = from + open as u32 + 1;
+        let Some(type_text) = self.type_annotation(fixes, function, t, at) else { return };
         let mut added = units("this: ");
         added.extend(type_text);
         if !parameters.is_empty() {

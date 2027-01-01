@@ -890,7 +890,7 @@ impl<'p> Checker<'p> {
             promised = self.intrinsics.void;
         }
         let printed = self.type_to_node_string_in(promised, annotation);
-        let text = self.formatted_type(fixes, &[units("Promise<"), printed, units(">")].concat());
+        let text = self.formatted_type(fixes, &[units("Promise<"), printed, units(">")].concat(), self.fix_start(annotation));
         let mut tracker = Tracker::default();
         tracker.changes.push((fixes.file, self.fix_start(annotation), self.end(annotation), text));
         let (returned, promised) = (self.type_to_string(returned), self.type_to_string(promised));
@@ -1012,7 +1012,7 @@ impl<'p> Checker<'p> {
         }
         for t in types {
             let printed = self.type_to_node_string_in(t, annotation);
-            let text = self.formatted_type(fixes, &printed);
+            let text = self.formatted_type(fixes, &printed, self.fix_start(annotation));
             let mut tracker = Tracker::default();
             tracker.changes.push((fixes.file, self.fix_start(annotation), self.end(annotation), text));
             let name = self.type_to_string(t);
@@ -1049,7 +1049,7 @@ impl<'p> Checker<'p> {
                 let printed = self.type_to_node_string(constraint, 0);
                 let mut text = self.text_u16(name).to_vec();
                 text.extend(units(" extends "));
-                text.extend(self.formatted_type(fixes, &printed));
+                text.extend(self.formatted_type(fixes, &printed, self.fix_start(declaration)));
                 let default = self.child(declaration, F::Default);
                 if default.is_some() {
                     text.extend(units(" = "));

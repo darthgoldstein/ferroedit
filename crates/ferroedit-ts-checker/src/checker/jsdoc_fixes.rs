@@ -361,7 +361,14 @@ impl<'p> Checker<'p> {
                 comment.push(10);
                 comment.extend_from_slice(&inner);
                 comment.extend(units(" * "));
-                comment.extend(tag.text());
+                // A type printed over several lines goes on at the comment's indentation.
+                for (i, line) in tag.text().split(|&c| c == 10).enumerate() {
+                    if i > 0 {
+                        comment.push(10);
+                        comment.extend_from_slice(&inner);
+                    }
+                    comment.extend_from_slice(line);
+                }
                 for line in &tag.lines {
                     comment.push(10);
                     comment.extend_from_slice(&inner);

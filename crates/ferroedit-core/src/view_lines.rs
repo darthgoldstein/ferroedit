@@ -469,6 +469,128 @@ pub fn build(
     (out, max_len)
 }
 
+/// `WhitespaceOverlay._applyRenderWhitespace`: the offsets of a view
+/// line that show a mark, and whether each is a tab. `selected` holds
+/// the selections on the line when only those show; `indent` is a
+/// continuation line's indentation, and `continues` that the model line
+/// goes on in the next view line.
+pub fn whitespace_marks(
+    text: &[u16],
+    mode: &str,
+    selected: Option<&[(usize, usize)]>,
+    indent: usize,
+    continues: bool,
+) -> Vec<(usize, bool)> {
+    const TAB: u16 = 9;
+    const SPACE: u16 = 32;
+    if mode == "none"
+        || (mode == "selection" && selected.is_none_or(<[_]>::is_empty))
+        || (mode == "trailing" && continues)
+    {
+        return Vec::new();
+    }
+    let len = text.len();
+    let blank = |unit: u16| unit == TAB || unit == SPACE;
+    let first = text.iter().position(|&unit| !blank(unit));
+    let (first, last) = match first {
+        Some(first) => (first, text.iter().rposition(|&unit| !blank(unit)).unwrap_or(first)),
+        None => (len, len),
+    };
+    let mut current = 0;
+    let mut marks = Vec::new();
+    for index in indent..len {
+        let unit = text[index];
+        let mut selection = selected.and_then(|list| list.get(current));
+        if selection.is_some_and(|&(_, to)| to <= index) {
+            current += 1;
+            selection = selected.and_then(|list| list.get(current));
+        }
+        if !blank(unit) {
+            continue;
+        }
+        if mode == "trailing" && first != len && index <= last {
+            continue;
+        }
+        if mode == "boundary" {
+            let inside = index >= first && index <= last;
+            let space_at = |i: Option<usize>| i.and_then(|i| text.get(i)) == Some(&SPACE);
+            if inside && unit == SPACE && !space_at(index.checked_sub(1)) && !space_at(Some(index + 1)) {
+                continue;
+            }
+            // One space at the end of a wrapped view line stays plain.
+            let alone = index.checked_sub(1).is_none_or(|i| !blank(text[i]));
+            if continues && index == len - 1 && unit == SPACE && alone {
+                continue;
+            }
+        }
+        if selected.is_some() && !selection.is_some_and(|&(from, to)| from <= index && index < to) {
+            continue;
+        }
+        marks.push((index, unit == TAB));
+    }
+    marks
+}
+
+/// `_renderCircle` and `_renderArrow`: the SVG path of one mark whose
+/// character starts at `left`.
+pub fn whitespace_path(tab: bool, left: f64, space_width: f64, line_height: f64) -> String {
+    let middle = line_height / 2.0;
+    if !tab {
+        let radius = (space_width / 7.0 * 100.0).round() / 100.0;
+        let center = ((left + space_width / 2.0) * 100.0).round() / 100.0;
+        let diameter = radius * 2.0;
+        return format!(
+            "M {:.2} {middle:.2} a {radius} {radius} 0 1 0 {diameter:.2} 0 a {radius} {radius} 0 1 0 -{diameter:.2} 0 Z ",
+            center - radius
+        );
+    }
+    let stroke = space_width / 7.0;
+    let (y1, x2) = (stroke / 2.0, 100.0 / 125.0 * space_width);
+    let x3 = x2 - 0.2 * x2;
+    let y3 = y1 + 0.2 * x2;
+    let x4 = x3 + 0.1 * x2;
+    let y4 = y3 + 0.1 * x2;
+    let x5 = x4 + 0.35 * x2;
+    let y5 = y4 - 0.35 * x2;
+    let points = [
+        (0.0, y1), (x2, y1), (x3, y3), (x4, y4), (x5, y5),
+        (x5, -y5), (x4, -y4), (x3, -y3), (x2, -y1), (0.0, -y1),
+    ];
+    let path: Vec<String> = points
+        .iter()
+        .map(|&(x, y)| format!("{:.2} {:.2}", left + x, middle + y))
+        .collect();
+    format!("M {} Z ", path.join(" L "))
+}
+
+/// A character the view writes as another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// As this character, in the token's own span.
+    As(u16),
+    /// A control character in a span of its own, as this character with
+    /// a label drawn after it.
+    Control(u16, Option<String>),
+}
+
+/// `_renderLine` and `extractControlCharacters`: how a character that is
+/// not written as itself shows. `controls` is `renderControlCharacters`.
+/// The written text keeps one unit for one, so that offsets stay columns.
+pub fn shown_unit(unit: u16, controls: bool) -> Option<Shown> {
+    match unit {
+        0 if controls => Some(Shown::Control(0x2400, None)),
+        0 | 0xFEFF | 0x2028 | 0x2029 | 0x85 => Some(Shown::As(0xFFFD)),
+        9 => None,
+        1..=31 if controls => Some(Shown::Control(0x2400 + unit, None)),
+        127 if controls => Some(Shown::Control(0x2421, None)),
+        // The directional formatting characters.
+        0x202A..=0x202E | 0x2066..=0x2069 | 0x200E | 0x200F | 0x061C if controls => {
+            Some(Shown::Control(0x200C, Some(format!("[U+{unit:04X}]"))))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

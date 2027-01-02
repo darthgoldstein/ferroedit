@@ -108,7 +108,7 @@ fn inject_css() {
     }
     let style = el("style", "");
     style.set_id("ferroedit-monaco-css");
-    style.set_text_content(Some(&format!("{}\n{}\n.ferroedit-scroller{{scrollbar-width:none;}}.ferroedit-scroller::-webkit-scrollbar{{display:none;}}", MONACO_CSS, CODICON_CSS)));
+    style.set_text_content(Some(&format!("{}\n{}\n.ferroedit-scroller{{scrollbar-width:none;}}.ferroedit-scroller::-webkit-scrollbar{{display:none;}}.monaco-editor .mtkcontrol[data-control]::after{{content:attr(data-control);}}", MONACO_CSS, CODICON_CSS)));
     if let Some(head) = doc.head() {
         let _ = head.append_child(&style);
     }
@@ -319,6 +319,7 @@ struct RenderData {
     visible_first: u32,
     visible_last: u32,
     render_whitespace: String,
+    render_control_characters: bool,
     render_line_highlight: String,
     render_line_highlight_only_when_focus: bool,
     overview_cursor_top: f64,
@@ -1240,7 +1241,7 @@ impl FerroeditView {
             if is_fast_line(&inner, &text, line) {
                 let _ = line_el.set_attribute("data-fast", &data.tab_size.max(1).to_string());
             }
-            let injected = append_spans(&outer, &text, line, &data.render_whitespace);
+            let injected = append_spans(&outer, &text, line, data.render_control_characters);
             if line.continuation {
                 size_tabs(&outer, line, data.tab_size.max(1), inner.font.space_width);
             }
@@ -1480,7 +1481,7 @@ impl FerroeditView {
                     // Monaco's rendered line is a plain span wrapping
                     // the token spans.
                     let wrapper = el("span", "");
-                    append_spans(&wrapper, &text, &line.line, &data.render_whitespace);
+                    append_spans(&wrapper, &text, &line.line, data.render_control_characters);
                     let _ = content.append_child(&wrapper);
                     let _ = lines.append_child(&content);
                 }
@@ -2698,7 +2699,7 @@ fn append_spans(
     line_el: &HtmlElement,
     text: &JsString,
     line: &ViewLine,
-    render_whitespace: &str,
+    render_controls: bool,
 ) -> Vec<(HtmlElement, String, u32)> {
     // The injected-text spans rendered, for hit-testing.
     let mut injected_els: Vec<(HtmlElement, String, u32)> = Vec::new();
@@ -2729,7 +2730,8 @@ fn append_spans(
         }
         return injected_els;
     }
-    if line.spans.is_empty() && line.inline.is_empty() && line.injected.is_empty() {
+    let rewritten = (0..len).any(|i| view_lines::shown_unit(text.char_code_at(i) as u16, render_controls).is_some());
+    if !rewritten && line.spans.is_empty() && line.inline.is_empty() && line.injected.is_empty() {
         let _ = line_el.append_child(&text_node(text));
         return injected_els;
     }
@@ -2762,27 +2764,54 @@ fn append_spans(
                 break;
             }
         }
+        let mut decorated = String::new();
         for (a, b, cls) in &line.inline {
             if start >= *a && start < *b {
-                if !class.is_empty() { class.push(' '); }
-                class.push_str(cls);
+                decorated.push(' ');
+                decorated.push_str(cls);
             }
         }
-        let span = el("span", &class);
-        if !bg.is_empty() {
-            set_style(&span, &format!("background-color:{};", bg));
+        class.push_str(&decorated);
+        let style = (!bg.is_empty()).then(|| format!("background-color:{};", bg));
+        let add = |class: &str, slice: &JsString| {
+            let span = el("span", class.trim_start());
+            if let Some(style) = &style {
+                set_style(&span, style);
+            }
+            let _ = span.append_child(&text_node(slice));
+            let _ = line_el.append_child(&span);
+            span
+        };
+        if !rewritten {
+            add(&class, &js_slice(text, start, end));
+            continue;
         }
-        let slice = js_slice(text, start, end);
-        if render_whitespace == "all" || render_whitespace == "boundary" || render_whitespace == "trailing" {
-            // Whitespace rendering: spaces/tabs get Monaco's classes via a
-            // nested span per run. Simplified: mark the segment.
-            let text_str = String::from(&slice);
-            if text_str.chars().all(|c| c == ' ' || c == '\t') && !text_str.is_empty() {
-                let _ = span.class_list().add_1("mtkw");
+        // Controls get spans of their own.
+        let mut plain: Vec<u16> = Vec::new();
+        let flush = |plain: &mut Vec<u16>| {
+            if !plain.is_empty() {
+                add(&class, &JsString::from_char_code(plain));
+                plain.clear();
+            }
+        };
+        for i in start..end {
+            let unit = text.char_code_at(i) as u16;
+            match view_lines::shown_unit(unit, render_controls) {
+                Some(view_lines::Shown::Control(written, label)) => {
+                    flush(&mut plain);
+                    let span = add(
+                        &format!("mtkcontrol{decorated}"),
+                        &JsString::from_char_code(&[written]),
+                    );
+                    if let Some(label) = label {
+                        let _ = span.set_attribute("data-control", &label);
+                    }
+                }
+                Some(view_lines::Shown::As(written)) => plain.push(written),
+                None => plain.push(unit),
             }
         }
-        let _ = span.append_child(&text_node(&slice));
-        let _ = line_el.append_child(&span);
+        flush(&mut plain);
     }
     for (a, _, cls) in &zero {
         if *a >= len {
@@ -3062,6 +3091,69 @@ fn selection_boxes(inner: &Inner, el: &HtmlElement, from: u32, to: u32, continue
     }).collect()
 }
 
+/// `viewParts/whitespace`: a dot for each space and an arrow for each
+/// tab the `renderWhitespace` option shows, drawn over its view line.
+fn render_whitespace(inner: &Inner, data: &RenderData, lh: f64, frag: &web_sys::DocumentFragment) {
+    let mode = data.render_whitespace.as_str();
+    if mode == "none" {
+        return;
+    }
+    let Some(model) = inner.model.as_ref().and_then(|m| m.try_borrow().ok()) else { return };
+    let doc = document();
+    let width = inner.font.space_width;
+    for (line, el) in data.lines.iter().zip(&inner.line_els) {
+        let n = line.n as usize;
+        let text = model.line_content_units(n).unwrap_or_default();
+        let start = (line.start as usize).min(text.len());
+        let end = match line.wraps_at as usize {
+            0 => text.len(),
+            at => at.min(text.len()).max(start),
+        };
+        let pad = line.wrap_indent as usize;
+        // The selected offsets of this view line.
+        let selected: Vec<(usize, usize)> = data
+            .selections
+            .iter()
+            .filter_map(|&[sl, sc, el_line, ec, _, _]| {
+                if line.n < sl || line.n > el_line {
+                    return None;
+                }
+                let from = if line.n == sl { (sc as usize).saturating_sub(1) } else { 0 };
+                let to = if line.n == el_line { (ec as usize).saturating_sub(1) } else { text.len() };
+                let (from, to) = (from.max(start), to.min(end));
+                (from < to).then(|| (from - start + pad, to - start + pad))
+            })
+            .collect();
+        let selected = (mode == "selection").then_some(selected.as_slice());
+        let mut view_text = vec![u16::from(b' '); pad];
+        view_text.extend_from_slice(&text[start..end]);
+        let marks = view_lines::whitespace_marks(&view_text, mode, selected, pad, line.wraps_at > 0);
+        let mut path = String::new();
+        let mut max_left = 0.0f64;
+        let mut top = 0.0;
+        for (offset, tab) in marks {
+            let column = (start + offset - pad) as u32 + 1;
+            let Some((left, row_top)) = caret_in(inner, el, offset as u32 + 1, column) else { continue };
+            // Monaco's horizontal positions are whole pixels.
+            let left = left.round();
+            top = row_top;
+            max_left = max_left.max(left);
+            path.push_str(&view_lines::whitespace_path(tab, left, width, lh));
+        }
+        if path.is_empty() {
+            continue;
+        }
+        let Ok(svg) = doc.create_element_ns(Some("http://www.w3.org/2000/svg"), "svg") else { continue };
+        let svg_width = (max_left + width).round();
+        let _ = svg.set_attribute("style", &format!(
+            "position:absolute;left:0;top:{top}px;width:{svg_width}px;height:{lh}px"));
+        let _ = svg.set_attribute("viewBox", &format!("0 0 {svg_width} {lh}"));
+        let _ = svg.set_attribute("fill", "var(--vscode-editorWhitespace-foreground)");
+        svg.set_inner_html(&format!("<path d=\"{path}\"></path>"));
+        let _ = frag.append_child(&svg);
+    }
+}
+
 fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag: web_sys::DocumentFragment) {
     let doc = document();
     let cursor_frag = doc.create_document_fragment();
@@ -3218,62 +3310,6 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
                     "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;",
                     left, top, width, lh));
                 let _ = overlay_frag.append_child(&d);
-                // Whitespace dots inside the selection
-                // (`renderWhitespace: 'selection'`, the default).
-                if data.render_whitespace == "selection" {
-                    let ln = box_lines[index];
-                    let from = if ln == sl { sc } else { 1 };
-                    let to = if ln == el_line { ec } else { u32::MAX / 2 };
-                    // This box's view line, among its model line's.
-                    let part = box_lines[..index].iter().filter(|&&l| l == ln).count();
-                    let skipped = line_parts(inner, ln)
-                        .take_while(|el| {
-                            let (start, _) = line_part(el);
-                            start < from.saturating_sub(1)
-                        })
-                        .count()
-                        .saturating_sub(1);
-                    if let Some(line_element) = line_parts(inner, ln).nth(skipped + part) {
-                        let (start, indent) = line_part(line_element);
-                        let text = line_element.text_content().unwrap_or_default();
-                        let mut path = String::new();
-                        let mut svg_width = 8.0f64;
-                        for (offset, ch) in text.chars().enumerate() {
-                            // The indentation of a continuation line is not text.
-                            if (offset as u32) < indent {
-                                continue;
-                            }
-                            let column = start + (offset as u32 - indent) + 1;
-                            if ch != ' ' || column < from || column >= to {
-                                continue;
-                            }
-                            if let Some((space_left, _)) = caret_box(inner, ln, column) {
-                                let centre = space_left.round()
-                                    + inner.font.char_width / 2.0;
-                                path.push_str(&format!(
-                                    "M {:.2} {:.2} a 1.2 1.2 0 1 0 2.40 0 a 1.2 1.2 0 1 0 -2.40 0 Z ",
-                                    centre - 1.2, lh / 2.0));
-                                svg_width = svg_width.max(
-                                    (space_left + inner.font.char_width).floor());
-                            }
-                        }
-                        if !path.is_empty() {
-                            if let Ok(svg) = doc.create_element_ns(
-                                Some("http://www.w3.org/2000/svg"), "svg") {
-                                let _ = svg.set_attribute("style", &format!(
-                                    "position:absolute;left:0;top:{}px;width:{}px;height:{}px",
-                                    top, svg_width, lh));
-                                let _ = svg.set_attribute("viewBox", &format!(
-                                    "0 0 {} {}", svg_width, lh));
-                                let _ = svg.set_attribute("fill",
-                                    "var(--vscode-editorWhitespace-foreground)");
-                                svg.set_inner_html(&format!(
-                                    "<path d=\"{}\"></path>", path));
-                                let _ = overlay_frag.append_child(&svg);
-                            }
-                        }
-                    }
-                }
             }
         }
         // Monaco keeps the cursor elements without focus, hidden.
@@ -3336,6 +3372,8 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
             }
         }
     }
+    // Whitespace marks go over the selection.
+    render_whitespace(inner, data, lh, &overlay_frag);
     inner.view_overlays.replace_children_with_node_1(&overlay_frag);
     inner.cursors.replace_children_with_node_1(&cursor_frag);
 }

@@ -4347,7 +4347,8 @@ export class StandaloneEditor {
     const height = hidden ? 0 : this.#lineHeight();
     const root = this.#root.getBoundingClientRect();
     if (box) {
-      return { top: box.top - root.top, left: box.left - root.left, height };
+      // Horizontal positions are whole pixels, as Monaco rounds them.
+      return { top: box.top - root.top, left: Math.round(box.left - root.left), height };
     }
     // A line that is not drawn has no offset for its column, which
     // Monaco counts as one left of the text.
@@ -18857,7 +18858,7 @@ export class StandaloneEditor {
         this.hasTextFocus(), this.#themeVersion, this.#themeInfo?.base, this.#tabSize,
         JSON.stringify(selections), rowEnds.join(''),
         JSON.stringify([
-          o.fontSize, o.lineHeight, o.lineNumbers, o.wordWrap, o.wordWrapColumn, o.renderWhitespace,
+          o.fontSize, o.lineHeight, o.lineNumbers, o.wordWrap, o.wordWrapColumn, o.renderWhitespace, o.renderControlCharacters,
           o.wrappingIndent, o.wordBreak, o.wrapOnEscapedLineFeeds,
           o.wordWrapBreakBeforeCharacters, o.wordWrapBreakAfterCharacters,
           o.glyphMargin, o.minimap, o.scrollbar, o.lineNumbersMinChars,
@@ -18987,6 +18988,7 @@ export class StandaloneEditor {
       visibleFirst: firstModel,
       visibleLast: lastModel,
       renderWhitespace: o.renderWhitespace || 'selection',
+      renderControlCharacters: o.renderControlCharacters !== false,
       renderLineHighlight: o.renderLineHighlight || 'line',
       renderLineHighlightOnlyWhenFocus: !!o.renderLineHighlightOnlyWhenFocus,
       // The overview ruler's cursor marker: the primary cursor's

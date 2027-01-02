@@ -86,6 +86,7 @@ mod typing;
 pub mod view_model;
 mod unicode_props;
 mod word;
+pub mod view_events;
 pub mod view_lines;
 
 pub use actions::{ActionArgs, ContributionOptions, MatchMode, Reason};

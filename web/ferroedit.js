@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, mouseNearestColumn, mouseZonePosition, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, mouseNearestColumn, mouseZonePosition, viewEventRoute, zoomedFontSize, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -144,6 +144,14 @@ const CORE_OPTIONS = [
   'autoClosingOvertype', 'autoSurround', 'useTabStops', 'autoIndentOnPaste', 'autoIndentOnPasteWithinString',
   'wordSeparators', 'wordSegmenterLocales', 'multiCursorPaste', 'emptySelectionClipboard', 'stickyTabStops',
   'trimWhitespaceOnDelete', 'selectedTextMatchMode', 'selectionHighlight', 'occurrencesHighlight', 'selectionHighlightMultiline', 'selectionHighlightMaxLength',
+];
+
+/** Where a view event's pointer can be, as `view_events::route` reads it. */
+const VIEW_EVENT_PLACES = [
+  'inStickyWidget', 'inFloatingMenu', 'inInlineProgress', 'inStandaloneColorPicker',
+  'inFindWidget', 'inSuggestWidget', 'inCodeActionWidget', 'inRenameWidget',
+  'inParameterHintsWidget', 'inCodeLensWidget', 'inGotoWidget', 'inHoverWidget',
+  'inLightBulb', 'colorDecorator',
 ];
 
 const IS_WINDOWS = navigator.userAgent.includes('Windows');
@@ -18203,55 +18211,6 @@ export class StandaloneEditor {
         this.#emitters.blur?.fire?.();
         if (this.#composedLength !== null) this.#endComposition();
         return undefined;
-      case 'keydown':
-        this.#mouseOpKeyDown(event);
-        this.#middleCancel();
-        if ((this.#rustView?.focusedStickyLine() ?? -1) >= 0) {
-          if (event.key === 'ArrowDown') {
-            return this.#stickyCommand('editor.action.selectNextStickyScrollLine');
-          }
-          if (event.key === 'ArrowUp') {
-            return this.#stickyCommand('editor.action.selectPreviousStickyScrollLine');
-          }
-          if (event.key === 'Enter') {
-            return this.#stickyCommand('editor.action.goToFocusedStickyScrollLine');
-          }
-          if (event.key === 'Escape') {
-            return this.#stickyCommand('editor.action.selectEditor');
-          }
-        }
-        if (this.#color?.standalone?.rendered && event.key === 'Escape') {
-          this.#standaloneColorHide();
-          return true;
-        }
-        if (this.#color?.standalone?.focused && event.key === 'Enter') {
-          this.#standaloneColorInsert();
-          return true;
-        }
-        this.#core.contributionsReady();
-        this.#model?.flushEvents();
-        this.#linksKey(event, true);
-        this.#hoverEditorKeyDown(event);
-        return this.#onKeyDown(event);
-      case 'keyup':
-        this.#dndKey(event, false);
-        if (event.key === 'Shift' && this.#sticky.showEndForLine !== -1) {
-          this.#sticky.showEndForLine = -1;
-          this.#render();
-        }
-        this.#linksKey(event, false);
-        // Releasing the definition-link trigger key cancels the link.
-        if ((event.key === 'Control' && !IS_MAC)
-          || (event.key === 'Meta' && IS_MAC)) {
-          if (!this.#goto.link.keyboard) this.#clearDefinitionLink();
-        }
-        if (['Control', 'Meta', 'Alt'].includes(event.key)
-          && this.#inlayHints?.activePart) {
-          const line = this.#inlayHints.activePart.item.anchor.range.startLineNumber;
-          this.#inlayHints.activePart = null;
-          this.#inlayHintsRefreshLine(line);
-        }
-        return undefined;
       case 'input':
         return this.#onInput(event.text);
       case 'compositionStart':
@@ -18269,123 +18228,6 @@ export class StandaloneEditor {
       }
       case 'paste':
         return this.#onPaste(event);
-      case 'mousedown':
-        if (this.#middleMouseDown(event)) return true;
-        if (event.inStickyWidget || event.inFloatingMenu
-          || event.inInlineProgress) {
-          return true;
-        }
-        if (event.viewZoneId
-          && this.#viewZones.get(event.viewZoneId)?.zone.suppressMouseDown) {
-          return true;
-        }
-        if (event.inStandaloneColorPicker) return undefined;
-        this.#formatContributionsReady();
-        if (event.inFindWidget || event.inSuggestWidget) return undefined;
-        if (event.inCodeActionWidget) return undefined;
-        if (event.inRenameWidget) return undefined;
-        if (event.inParameterHintsWidget || event.inCodeLensWidget) return undefined;
-        this.#inlayHintsMouseDown(event);
-        this.#linksMouseDown(event);
-        if (event.inGotoWidget || this.#gotoWidgetContains(event.x, event.y)) {
-          return undefined;
-        }
-        if (this.#definitionLinkMouseDown(event)) return true;
-        if (this.#codeActionGutterMouseDown(event)) return true;
-        this.#hoverMouseDown(event);
-        this.#colorMouseDown(event);
-        if (event.inHoverWidget) return undefined;
-        this.#core.contributionsReady();
-        this.#model?.flushEvents();
-        // Monaco's mouse handler starts the mouse-down operation
-        // (placing the cursor / starting drag-and-drop) before it
-        // emits `onMouseDown`.
-        const handled = this.#onMouseDown(event);
-        this.#dnd.mouseDown = true;
-        this.#emitters.mouseDown?.fire?.(this.#mouseEvent(event));
-        return handled;
-      case 'click':
-        if (event.inInlineProgress) {
-          for (const manager of this.#contrib2.inlineProgress.values()) {
-            manager.current?.delegate?.cancel();
-          }
-          return true;
-        }
-        if (event.inStickyWidget) {
-          this.#stickyClick(event);
-          return true;
-        }
-        return undefined;
-      case 'mousemove': {
-        const middle = this.#contrib2?.middleSession;
-        if (middle) middle.current = { x: event.x, y: event.y };
-        const hoverIndex = event.inStickyWidget ? event.stickyLineIndex : -1;
-        const showEnd = event.inStickyWidget && event.shift
-          ? event.stickyLineIndex : -1;
-        if (hoverIndex !== this.#sticky.hoverIndex
-          || showEnd !== this.#sticky.showEndForLine) {
-          this.#sticky.hoverIndex = hoverIndex;
-          this.#sticky.showEndForLine = showEnd;
-          this.#render();
-        }
-        if (event.inLightBulb && (event.buttons & 1) === 1
-          && this.#codeActions?.session.bulbPlacement === 'content') {
-          this.#hideLightbulb();
-        }
-        this.#inlayHintsMouseMove(event);
-        this.#linksMouseMove(event);
-        if (event.colorDecorator && this.#color.standalone) {
-          this.#standaloneColorHide();
-        }
-        this.#hoverMouseMove(event);
-        this.#definitionLinkMouseMove(event);
-        // Monaco emits `onMouseMove` only for moves over the editor
-        // and never while a mouse-down operation (drag selection or
-        // drag-and-drop) is active; those moves go to the operation.
-        if (!this.#mouseOp && !this.#dragAnchor && this.#insideEditor(event.x, event.y)) {
-          this.#emitters.mouseMove?.fire?.(this.#mouseEvent(event));
-        }
-        return this.#onMouseMove(event);
-      }
-      case 'mouseup': {
-        if (this.#contrib2?.middleSession?.didScroll) this.#middleCancel();
-        const linkOpened = this.#linksMouseUp(event);
-        if (!linkOpened && this.#inlayHintsMouseUp(event)) return true;
-        this.#hoverMouseUp();
-        this.#foldingMouseUp(event);
-        if (!linkOpened && this.#definitionLinkMouseUp(event)) return true;
-        this.#onMouseUp(event);
-        return linkOpened ? true : undefined;
-      }
-      case 'contextmenu': {
-        this.#hideContentHover();
-        this.#hideGlyphHover();
-        this.#emitters.contextMenu?.fire?.(this.#mouseEvent(event));
-        // ContextMenuController: focus the editor and put the
-        // cursor at the click when it is outside every selection.
-        this.focus();
-        const pos = this.#positionFromPoint(event.x, event.y);
-        if (pos && !(this.getSelections() ?? [])
-          .some((selection) => selection.containsPosition(pos))) {
-          this.setPosition(pos);
-        }
-        if (this.#options.contextmenu !== false) {
-          void this.#inlayHintsContextMenu(event).then((shown) => {
-            if (!shown && !this.#disposed) this.#showContextMenu(event);
-          });
-        }
-        return true;
-      }
-      case 'wheel':
-        if (event.ctrl) {
-          // Ctrl+wheel zoom (Monaco mouseWheelZoom).
-          if (this.#options.mouseWheelZoom) {
-            const delta = event.deltaY < 0 ? 1 : -1;
-            this.updateOptions({ fontSize: Math.min(100, Math.max(6, (this.#options.fontSize || 14) + delta)) });
-            return true;
-          }
-        }
-        return undefined;
       case 'scroll': {
         const hover = this.#hover;
         const scrollTopChanged = !hover || hover.lastScrollTop !== event.scrollTop;
@@ -18431,16 +18273,16 @@ export class StandaloneEditor {
         this.#lastScrollLeft = event.scrollLeft;
         return undefined;
       }
+      case 'keydown':
+      case 'keyup':
+      case 'mousedown':
+      case 'click':
+      case 'mousemove':
+      case 'mouseup':
+      case 'contextmenu':
+      case 'wheel':
       case 'resize':
-        this.#hideCodeActionMenu(false);
-        this.#syncWindow(true);
-        this.#emitters.layout.fire(this.getLayoutInfo());
-        this.#codeActionRelayout();
-        this.#codeLensResolveSoon();
-        if (this.#parameterHints?.visible) this.#parameterHintsSyncWidget();
-        if (this.#codeLens?.lenses.length) this.#codeLensSyncWidget();
-        if (this.#inline?.ghost) this.#inlineUpdateGhost();
-        return undefined;
+        return this.#routeEvent(event);
       case 'dragover':
         return true;
       case 'drop':
@@ -18466,6 +18308,191 @@ export class StandaloneEditor {
         return undefined;
     }
   }
+
+  /** Takes an event the way Rust routes it (`view_events::route`). */
+  #routeEvent(event) {
+    const input = {
+      type: event.type,
+      key: event.key ?? '',
+      ctrl: !!event.ctrl,
+      shift: !!event.shift,
+      buttons: event.buttons ?? 0,
+      state: this.#routeState(event),
+    };
+    for (const flag of VIEW_EVENT_PLACES) input[flag] = !!event[flag];
+    if (Number.isInteger(event.stickyLineIndex)) {
+      input.stickyLineIndex = event.stickyLineIndex;
+    }
+    this.#linkReleased = false;
+    for (const step of viewEventRoute(input)) {
+      if (step.unlessLink && this.#linkReleased) continue;
+      const result = this.#viewSteps[step.name](event, ...step.values);
+      if (step.stop === 'always') return result;
+      if (step.stop === 'ifTaken' && result) return true;
+    }
+    return undefined;
+  }
+
+  /** The editor's side of an event's way. */
+  #routeState(event) {
+    const color = this.#color?.standalone;
+    const state = {
+      mac: IS_MAC,
+      stickyHover: this.#sticky.hoverIndex ?? -1,
+      stickyShowEnd: this.#sticky.showEndForLine ?? -1,
+      colorOpen: !!color,
+      colorRendered: !!color?.rendered,
+      colorFocused: !!color?.focused,
+    };
+    switch (event.type) {
+      case 'keydown':
+        state.stickyFocused = (this.#rustView?.focusedStickyLine() ?? -1) >= 0;
+        break;
+      case 'keyup':
+        state.linkKeyboard = !!this.#goto.link.keyboard;
+        state.inlayHintActive = !!this.#inlayHints?.activePart;
+        break;
+      case 'mousedown':
+        state.zoneSuppresses = !!(event.viewZoneId
+          && this.#viewZones.get(event.viewZoneId)?.zone.suppressMouseDown);
+        state.overGotoWidget = !!this.#gotoWidgetContains(event.x, event.y);
+        break;
+      case 'mousemove':
+        state.bulbInContent = this.#codeActions?.session.bulbPlacement === 'content';
+        state.mouseOperation = !!this.#mouseOp || !!this.#dragAnchor;
+        state.insideEditor = !state.mouseOperation && !!this.#insideEditor(event.x, event.y);
+        break;
+      case 'mouseup':
+        state.middleScrolled = !!this.#contrib2?.middleSession?.didScroll;
+        break;
+      case 'contextmenu':
+        state.contextMenu = this.#options.contextmenu !== false;
+        break;
+      case 'wheel':
+        state.wheelZoom = !!this.#options.mouseWheelZoom;
+        break;
+      default:
+    }
+    return state;
+  }
+
+  /** A link opened by the release in hand. */
+  #linkReleased = false;
+
+  /** What each step of an event's way does. */
+  #viewSteps = {
+    taken: () => true,
+    // Keys.
+    mouseOperationKeyDown: (event) => this.#mouseOpKeyDown(event),
+    middleCancel: () => this.#middleCancel(),
+    stickyNext: () => this.#stickyCommand('editor.action.selectNextStickyScrollLine'),
+    stickyPrevious: () => this.#stickyCommand('editor.action.selectPreviousStickyScrollLine'),
+    stickyGoTo: () => this.#stickyCommand('editor.action.goToFocusedStickyScrollLine'),
+    stickySelectEditor: () => this.#stickyCommand('editor.action.selectEditor'),
+    colorHide: () => this.#standaloneColorHide(),
+    colorInsert: () => this.#standaloneColorInsert(),
+    contributionsReady: () => this.#core.contributionsReady(),
+    flushModelEvents: () => this.#model?.flushEvents(),
+    linksKey: (event) => this.#linksKey(event, event.type === 'keydown'),
+    hoverKeyDown: (event) => this.#hoverEditorKeyDown(event),
+    keybindings: (event) => this.#onKeyDown(event),
+    dragKeyUp: (event) => this.#dndKey(event, false),
+    stickyHideEnd: () => {
+      this.#sticky.showEndForLine = -1;
+      this.#render();
+    },
+    clearDefinitionLink: () => this.#clearDefinitionLink(),
+    inlayHintDeactivate: () => {
+      const line = this.#inlayHints.activePart.item.anchor.range.startLineNumber;
+      this.#inlayHints.activePart = null;
+      this.#inlayHintsRefreshLine(line);
+    },
+    // Presses.
+    middleDown: (event) => this.#middleMouseDown(event),
+    formatContributionsReady: () => this.#formatContributionsReady(),
+    inlayHintsDown: (event) => this.#inlayHintsMouseDown(event),
+    linksDown: (event) => this.#linksMouseDown(event),
+    definitionLinkDown: (event) => this.#definitionLinkMouseDown(event),
+    codeActionGutterDown: (event) => this.#codeActionGutterMouseDown(event),
+    hoverDown: (event) => this.#hoverMouseDown(event),
+    colorDown: (event) => this.#colorMouseDown(event),
+    press: (event) => {
+      const handled = this.#onMouseDown(event);
+      this.#dnd.mouseDown = true;
+      this.#emitters.mouseDown?.fire?.(this.#mouseEvent(event));
+      return handled;
+    },
+    cancelInlineProgress: () => {
+      for (const manager of this.#contrib2.inlineProgress.values()) {
+        manager.current?.delegate?.cancel();
+      }
+    },
+    stickyClick: (event) => this.#stickyClick(event),
+    // Moves.
+    middleMove: (event) => {
+      const middle = this.#contrib2?.middleSession;
+      if (middle) middle.current = { x: event.x, y: event.y };
+    },
+    stickyHover: (event, hover, showEnd) => {
+      this.#sticky.hoverIndex = hover;
+      this.#sticky.showEndForLine = showEnd;
+      this.#render();
+    },
+    hideLightbulb: () => this.#hideLightbulb(),
+    inlayHintsMove: (event) => this.#inlayHintsMouseMove(event),
+    linksMove: (event) => this.#linksMouseMove(event),
+    hoverMove: (event) => this.#hoverMouseMove(event),
+    definitionLinkMove: (event) => this.#definitionLinkMouseMove(event),
+    fireMouseMove: (event) => this.#emitters.mouseMove?.fire?.(this.#mouseEvent(event)),
+    drag: (event) => this.#onMouseMove(event),
+    // Releases.
+    linksUp: (event) => { this.#linkReleased = !!this.#linksMouseUp(event); },
+    inlayHintsUp: (event) => this.#inlayHintsMouseUp(event),
+    hoverUp: () => this.#hoverMouseUp(),
+    foldingUp: (event) => this.#foldingMouseUp(event),
+    definitionLinkUp: (event) => this.#definitionLinkMouseUp(event),
+    release: (event) => this.#onMouseUp(event),
+    linkOpened: () => this.#linkReleased || undefined,
+    // The context menu: the editor takes the focus, and the cursor
+    // goes to a click outside every selection.
+    hideContentHover: () => this.#hideContentHover(),
+    hideGlyphHover: () => this.#hideGlyphHover(),
+    fireContextMenu: (event) => this.#emitters.contextMenu?.fire?.(this.#mouseEvent(event)),
+    cursorForMenu: (event) => {
+      this.focus();
+      const pos = this.#positionFromPoint(event.x, event.y);
+      if (pos && !(this.getSelections() ?? [])
+        .some((selection) => selection.containsPosition(pos))) {
+        this.setPosition(pos);
+      }
+    },
+    showContextMenu: (event) => {
+      void this.#inlayHintsContextMenu(event).then((shown) => {
+        if (!shown && !this.#disposed) this.#showContextMenu(event);
+      });
+    },
+    // Ctrl+wheel zoom (`mouseWheelZoom`).
+    zoom: (event) => {
+      this.updateOptions({
+        fontSize: zoomedFontSize(this.#options.fontSize || 14, event.deltaY),
+      });
+    },
+    // A new size.
+    hideCodeActionMenu: () => this.#hideCodeActionMenu(false),
+    syncWindow: () => this.#syncWindow(true),
+    fireLayout: () => this.#emitters.layout.fire(this.getLayoutInfo()),
+    codeActionRelayout: () => this.#codeActionRelayout(),
+    codeLensResolve: () => this.#codeLensResolveSoon(),
+    parameterHintsSync: () => {
+      if (this.#parameterHints?.visible) this.#parameterHintsSyncWidget();
+    },
+    codeLensSync: () => {
+      if (this.#codeLens?.lenses.length) this.#codeLensSyncWidget();
+    },
+    inlineGhostSync: () => {
+      if (this.#inline?.ghost) this.#inlineUpdateGhost();
+    },
+  };
 
   #mouseEvent(event) {
     const browserEvent = this.#lastMouseEvent

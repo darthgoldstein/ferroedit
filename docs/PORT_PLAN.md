@@ -1830,8 +1830,9 @@ divergences.
       wrapped line widths, mouse columns with tabs, and tabs on wrapped lines drawn with the wrong
       width (a wrapped `wrap-run.cjs` case holds that). Cursor elements are now in the page,
       hidden, without focus, as in Monaco.
-    - Left: the routing of the view's events. Timers stay in JavaScript (`setTimeout` calls whose
-      delays Rust computes).
+    - Event routing (2027-01-02): which features hear a key, press, move, release, wheel, context
+      menu or resize event, in what order, and what ends it there are Rust (`view_events.rs`).
+    - Timers stay in JavaScript (`setTimeout` calls whose delays Rust computes).
 13. **Recorded gaps.** Make the divergence register true (section 5). Started 2027-01-02: the gap list is
     in section 5.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30

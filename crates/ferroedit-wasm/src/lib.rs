@@ -26,6 +26,7 @@ mod inline_session;
 mod languages;
 mod model;
 mod view;
+mod view_events;
 mod wrapping;
 
 use std::cell::{RefCell, RefMut};

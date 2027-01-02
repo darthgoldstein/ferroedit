@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
-use crate::wrapping;
 
 /// Text a decoration injects before or after its range.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -87,6 +86,13 @@ pub struct ViewLine {
     /// Final-newline rendering: 1 dimmed number, 2 no number.
     pub final_newline: u32,
     pub continuation: bool,
+    /// The offset in the model line where this view line starts.
+    pub start: u32,
+    /// The columns of indentation a continuation line starts with.
+    pub wrap_indent: u32,
+    /// The offset where the line wraps on to the next view line; 0 on a
+    /// line's last view line.
+    pub wraps_at: u32,
     /// `[className, laneIndex]` per glyph-margin decoration.
     pub glyph_classes: Vec<(String, u32)>,
     pub lines_decorations_classes: Vec<String>,
@@ -116,7 +122,9 @@ pub struct Window {
     pub tab_size: usize,
     /// `renderFinalNewline`.
     pub final_newline: String,
-    pub wrap_budget: usize,
+    /// With wrapping, `[line, index, start, end, indent]` for each view
+    /// line of the window.
+    pub segments: Vec<[usize; 5]>,
     pub decorations: Vec<Decoration>,
     /// `[line, lanes]` for the lines with glyph decorations.
     pub glyph_lanes: Vec<(usize, Vec<u32>)>,
@@ -232,8 +240,14 @@ pub fn build(
     let first_model = window.model_line(window.first);
     let mut zone_offset = 0.0;
     let mut zone = window.zones.partition_point(|&(key, _)| key < first_model);
-    for view_line in window.first..=window.last {
-        let n = window.model_line(view_line);
+    // Without wrapping a view line is a whole model line.
+    let segments: Vec<[usize; 5]> = if window.segments.is_empty() {
+        (window.first..=window.last).map(|v| [window.model_line(v), 0, 0, usize::MAX, 0]).collect()
+    } else {
+        window.segments.clone()
+    };
+    for segments in segments.chunk_by(|a, b| a[0] == b[0]) {
+        let n = segments[0][0];
         let (text, tokens) = line(n);
         let len = text.len();
         max_len = max_len.max(len);
@@ -372,16 +386,33 @@ pub fn build(
             0
         };
 
-        let breaks = wrapping::breaks(&text, window.wrap_budget);
-        let mut start = 0;
-        for (index, end) in breaks.iter().copied().chain([len]).enumerate() {
+        for &[_, index, start, end, indent] in segments {
+            let end = end.min(len);
+            let start = start.min(end);
+            let last = end == len;
+            let pad = if index > 0 { indent } else { 0 };
             let mut piece = built.clone();
             piece.continuation = index > 0;
-            let shift = |offset: usize| offset.saturating_sub(start) as u32;
+            piece.start = start as u32;
+            piece.wrap_indent = pad as u32;
+            piece.wraps_at = if last { 0 } else { end as u32 };
+            // The column offset in the view line of one in the model line.
+            let shift = |offset: usize| {
+                if offset < start { 0 } else { (offset - start + pad) as u32 }
+            };
+            // An empty range belongs to one view line; others to each
+            // they reach into.
+            let here = |a: usize, b: usize| {
+                if a == b {
+                    a >= start && (a < end || (last && a >= end))
+                } else {
+                    b > start && (a < end || (last && a >= end))
+                }
+            };
             piece.injected = injected
                 .iter()
-                .filter(|(span, _)| (start..=end).contains(&(span.offset as usize)))
-                .map(|(span, _)| InjectedSpan { offset: span.offset - start as u32, ..span.clone() })
+                .filter(|(span, _)| here(span.offset as usize, span.offset as usize))
+                .map(|(span, _)| InjectedSpan { offset: shift(span.offset as usize), ..span.clone() })
                 .collect();
             piece.spans = spans
                 .iter()
@@ -392,24 +423,22 @@ pub fn build(
                 .collect();
             piece.inline = inline
                 .iter()
+                .filter(|&&(a, b, _)| here(a, b))
                 .map(|&(a, b, class)| (shift(a), shift(b), class.to_string()))
                 .collect();
             piece.overlays = overlays
                 .iter()
-                .filter(|(a, b, _, whole, _)| {
-                    *whole != 0 || (*b > start && *a < end) || (a == b && (start..=end).contains(a))
-                })
+                .filter(|(a, b, _, whole, _)| *whole != 0 || here(*a, *b))
                 .map(|(a, b, class, whole, z)| (shift(*a), shift(*b), class.clone(), *whole, *z))
                 .collect();
             piece.current = current_lines.contains_key(&n)
                 && (window.selections.iter().any(|selection| {
                     let offset = selection[5].saturating_sub(1);
-                    selection[4] == n
-                        && offset >= start
-                        && (offset < end || (offset == end && end == len))
+                    selection[4] == n && offset >= start && (offset < end || (offset >= end && last))
                 }) || (index == 0 && !window.selections.iter().any(|s| s[4] == n)));
-            out.push((piece, text[start..end].to_vec()));
-            start = end;
+            let mut piece_text = vec![u16::from(b' '); pad];
+            piece_text.extend_from_slice(&text[start..end]);
+            out.push((piece, piece_text));
         }
     }
     (out, max_len)
@@ -432,7 +461,7 @@ mod tests {
             hidden: vec![(2, 3)],
             zones: vec![(0, 10.0), (4, 20.0)],
             selections: vec![[3, 1, 3, 1, 3, 1]],
-            wrap_budget: 4,
+            segments: vec![[1, 0, 0, 3, 0], [1, 1, 3, 6, 0], [1, 2, 6, 8, 2], [4, 0, 0, 1, 0]],
             decorations: vec![
                 Decoration {
                     range: [1, 2, 1, 7],
@@ -459,7 +488,11 @@ mod tests {
         assert_eq!(lines[0].1, units("ab "));
         assert_eq!(first.spans, [(2, "mtk1".into(), String::new()), (3, "mtk2".into(), String::new())]);
         assert_eq!(first.overlays, [(1, 6, "cdr a".into(), 0, 0)]);
-        assert_eq!(first.inline, [(1, 6, "b".into()), (8, 8, "fold".into())]);
+        assert_eq!(first.inline, [(1, 6, "b".into())]);
+        // The ellipsis follows the last view line, which is indented.
+        assert_eq!(lines[2].1, units("  ef"));
+        assert_eq!(lines[2].0.inline, [(4, 4, "fold".into())]);
+        assert_eq!(lines[2].0.spans, [(4, "mtk2".into(), String::new())]);
         assert_eq!(first.top_offset, 0.0);
         // The hidden cursor line highlights line 4, without a number.
         let last = &lines[3].0;

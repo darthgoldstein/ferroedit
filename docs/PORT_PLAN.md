@@ -139,10 +139,10 @@ compared with the current build. Items that repeat across features are listed on
 
 | ID | Gap | Noted under | State |
 |---|---|---|---|
-| G-1 | Soft wrapping: the break points and wrapping column are approximations of Monaco's line breaks computer; continuation lines are not indented (`wrappingIndent`); line tops, carets and hit testing take a wrapped line as one row | 6, folding | Open. The line breaks computer is ported (`line_breaks.rs`, 128,000 of 128,000 random lines match, `linebreaks-run.cjs`); the view still uses the old one |
+| G-1 | Soft wrapping: break points, wrapping column, continuation indent and the positions of wrapped lines | 6, folding | Closed for what `wrap-run.cjs` (12 cases) and `linebreaks-run.cjs` compare: drawing, selections, clicks, positions, scrolling. Still open: injected text does not count towards breaks, `wrappingStrategy: 'advanced'`, view zones inside a wrapped line (G-3) |
 | G-2 | With wrapping on, cursor movement, Home/End and selections go by model lines, not view lines (found 2027-01-02) | none | Open |
 | G-3 | A view zone's `afterColumn` does not place it after a wrapped segment | 6, sticky | Check |
-| G-4 | Whitespace rendering marks whole segments, not each character; control characters are not rendered specially | 6 | Check |
+| G-4 | Whitespace rendering marks whole segments, not each character; control characters are not rendered specially; tabs are drawn as tab characters where Monaco writes spaces (same look) | 6 | Check |
 | G-5 | Content, overlay and glyph-margin widgets are positioned approximately; glyph lane count comes from the rendered window | 6 | Check |
 | G-6 | Smooth scrolling, the EditContext input path, touch input | 6 | Check |
 | G-7 | Screen-reader content, accessibility announcements, the accessibility help dialog and accessible views | 6, most of 7 | Check |

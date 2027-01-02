@@ -1,0 +1,157 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Word wrap conformance page</title>
+<div id="monaco" style="position:absolute;top:0;left:0;width:600px;height:400px"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:600px;height:400px;display:none"></div>
+<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script type="module">
+  // Soft wrapping: what is drawn and where positions are, Monaco
+  // against Ferroedit.
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
+  const loaded = new Promise((resolve) => {
+    require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
+    require(['vs/editor/editor.main'], () => resolve(window.monaco));
+  });
+  window.ready = Promise.all([ready(), loaded]);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const PROSE = [
+    'const short = 1;',
+    '    const message = "a rather long string that will certainly need to wrap, more than once, in a narrow editor; yes (indeed)";',
+    '\tif (message.length > 10) { console.log(message, message, message, message, message); }',
+    '',
+    'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz',
+    '  // comment: words words words words words words words words words words words words words',
+    '}',
+    'last line',
+  ].join('\n');
+  const WIDE = [
+    '中文内容很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长',
+    'mixed 𝕏 and 😀 emoji 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 end',
+  ].join('\n');
+
+  const CASES = {
+    'no wrapping': { text: PROSE, options: {} },
+    'viewport, same indent': { text: PROSE, options: { wordWrap: 'on' } },
+    'no indent': { text: PROSE, options: { wordWrap: 'on', wrappingIndent: 'none' } },
+    'indent': { text: PROSE, options: { wordWrap: 'on', wrappingIndent: 'indent' } },
+    'deep indent': { text: PROSE, options: { wordWrap: 'on', wrappingIndent: 'deepIndent' } },
+    'column 20': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 20 } },
+    'bounded': { text: PROSE, options: { wordWrap: 'bounded', wordWrapColumn: 40 } },
+    'hidden lines': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 24 }, hidden: [[3, 5]] },
+    'scrolled': { text: Array.from({ length: 12 }, () => PROSE).join('\n'), options: { wordWrap: 'on' }, scroll: 330 },
+    'wide characters': { text: WIDE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 30 } },
+    'narrowed': { text: PROSE, options: { wordWrap: 'on' }, width: 300 },
+    'typed into': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 24 }, type: true },
+  };
+  window.caseNames = Object.keys(CASES);
+
+  const round = (n) => Math.round(n);
+  function drawn(root, tabSize) {
+    const base = root.getBoundingClientRect();
+    const rows = [...root.querySelectorAll('.view-lines .view-line')]
+      .map((el) => [round(el.getBoundingClientRect().top - base.top), el.textContent.replace(/\u00a0/g, ' ')
+        .replace(/\t/g, ' '.repeat(tabSize))])
+      .filter(([top]) => top > -20 && top < base.height)
+      .sort((a, b) => a[0] - b[0]);
+    const numbers = [...root.querySelectorAll('.margin .line-numbers')]
+      .map((el) => [round(el.getBoundingClientRect().top - base.top), el.textContent])
+      .filter(([top]) => top > -20 && top < base.height)
+      .sort((a, b) => a[0] - b[0]);
+    const selected = [...root.querySelectorAll('.cslr.selected-text')]
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return [round(r.top - base.top), round(r.left - base.left), round(r.width)];
+      })
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    return { rows, numbers, selected };
+  }
+
+  window.runCase = async (side, name) => {
+    const { text, options, hidden, scroll, width, type } = CASES[name];
+    const api = side === 'monaco' ? window.monaco : ferroedit;
+    for (const id of ['monaco', 'ferroedit']) {
+      const node = document.getElementById(id);
+      node.style.display = id === side ? '' : 'none';
+      node.style.width = '600px';
+    }
+    const host = document.getElementById(side);
+    const model = api.editor.createModel(text, 'plaintext');
+    const editor = api.editor.create(host, {
+      model, fontFamily: 'monospace', fontSize: 14, lineHeight: 20, theme: 'vs',
+      minimap: { enabled: false }, occurrencesHighlight: 'off', matchBrackets: 'never',
+      guides: { indentation: false }, folding: false, stickyScroll: { enabled: false },
+      wordBasedSuggestions: 'off', renderLineHighlight: 'none',
+      unicodeHighlight: { ambiguousCharacters: false, invisibleCharacters: false, nonBasicASCII: false },
+      ...(side === 'monaco' ? { editContext: false } : {}),
+      ...options,
+    });
+    editor.focus();
+    if (hidden) {
+      editor.setHiddenAreas(hidden.map(([a, b]) => new api.Range(a, 1, b, 1)));
+    }
+    await sleep(120);
+    if (width) {
+      host.style.width = `${width}px`;
+      editor.layout();
+      await sleep(120);
+    }
+    if (type) {
+      editor.setPosition({ lineNumber: 1, column: 7 });
+      editor.trigger('keyboard', 'type', { text: 'a_much_longer_name_than_before, and more words ' });
+      editor.setPosition({ lineNumber: 2, column: 5 });
+      editor.trigger('keyboard', 'type', { text: '\n' });
+      await sleep(120);
+    }
+    if (scroll) editor.setScrollTop(scroll);
+    // A selection running over wrapped lines, and the cursor in one.
+    const count = model.getLineCount();
+    const clip = (line, column) => [line, Math.min(column, model.getLineMaxColumn(line))];
+    const [l1, c1] = clip(2, 30);
+    const [l2, c2] = clip(Math.min(count, 3), 50);
+    editor.setSelection(new api.Selection(l1, c1, l2, c2));
+    await sleep(150);
+
+    const result = { ...drawn(host, model.getOptions().tabSize) };
+    result.value = model.getValue();
+    result.selection = String(editor.getSelection());
+    result.layout = JSON.parse(JSON.stringify(editor.getLayoutInfo()));
+    result.font = editor.getOption(api.editor.EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
+    const info = editor.getOption(api.editor.EditorOption.wrappingInfo);
+    result.wrappingColumn = info.wrappingColumn;
+    result.contentHeight = editor.getContentHeight();
+    result.visibleRanges = editor.getVisibleRanges().map((r) => r.toString());
+    const positions = [];
+    for (let line = 1; line <= Math.min(count, 8); line++) {
+      for (const column of [1, 2, 20, 25, 41, 60, 200]) {
+        const [l, c] = clip(line, column);
+        const at = editor.getScrolledVisiblePosition({ lineNumber: l, column: c });
+        positions.push([l, c, at && round(at.top), at && round(at.left),
+          editor.getTopForPosition(l, c)]);
+      }
+    }
+    result.positions = positions;
+    result.lineTops = Array.from({ length: Math.min(count, 12) }, (_, i) => [
+      editor.getTopForLineNumber(i + 1), editor.getBottomForLineNumber(i + 1)]);
+    const rect = editor.getDomNode().getBoundingClientRect();
+    const hits = [];
+    for (let y = 10; y < 300; y += 20) {
+      for (const x of [20, 70, 160, 280, 590]) {
+        const target = editor.getTargetAtClientPoint(rect.left + x, rect.top + y);
+        hits.push([x, y, target?.position ? `${target.position.lineNumber},${target.position.column}` : null]);
+        if (window.debugHits && x === 590 && y === 30) {
+          console.log(JSON.stringify({ type: target?.type, detail: target?.detail, range: target?.range, el: target?.element?.className }));
+        }
+      }
+    }
+    result.hits = hits;
+    // Revealing a position far down a wrapped line.
+    editor.setScrollTop(0);
+    editor.revealPosition({ lineNumber: count, column: model.getLineMaxColumn(count) }, 1);
+    await sleep(60);
+    result.revealed = editor.getScrollTop();
+    editor.dispose();
+    model.dispose();
+    return result;
+  };
+</script>

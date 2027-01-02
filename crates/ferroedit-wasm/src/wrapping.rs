@@ -1,47 +1,12 @@
-//! The view's soft wrapping for JavaScript.
+//! The view's soft wrapping and view lines for JavaScript.
 
 use ferroedit_core::line_breaks as lb;
 use ferroedit_core::TextModel;
 use ferroedit_core::view_model::Projection;
-use ferroedit_core::wrapping as wr;
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
 use crate::{js_units, FerroeditEditor};
-
-/// The most characters a view line holds, or 0 without wrapping.
-#[wasm_bindgen(js_name = wrapBudget)]
-pub fn wrap_budget(mode: &str, column: f64, font_size: f64, viewport_width: f64) -> usize {
-    wr::budget(wr::Wrapping { mode, column, font_size, viewport_width })
-}
-
-/// Where each view line after the first starts.
-#[wasm_bindgen(js_name = wrapBreaks)]
-pub fn wrap_breaks(text: &JsString, budget: usize) -> Vec<u32> {
-    wr::breaks(&js_units(text), budget).iter().map(|&at| at as u32).collect()
-}
-
-/// The view lines wrapping adds over the model lines outside `hidden`
-/// (ascending `[start, end]` pairs).
-#[wasm_bindgen(js_name = wrappedExtraLines)]
-pub fn wrapped_extra_lines(editor: &FerroeditEditor, budget: usize, hidden: Vec<u32>) -> usize {
-    let editor = editor.ed();
-    let model = editor.model();
-    let mut hidden = hidden.chunks_exact(2).map(|r| (r[0] as usize, r[1] as usize)).peekable();
-    let mut extra = 0;
-    for line in 1..=model.line_count() {
-        while hidden.peek().is_some_and(|&(_, end)| end < line) {
-            hidden.next();
-        }
-        if hidden.peek().is_some_and(|&(start, _)| start <= line) {
-            continue;
-        }
-        if let Some(text) = model.line_content_units(line) {
-            extra += wr::breaks(&text, budget).len();
-        }
-    }
-    extra
-}
 
 /// Monaco's line breaks computer for one set of wrapping settings. A
 /// line's breaks cross to JavaScript as `[indent, end, column, ...]`.
@@ -71,8 +36,8 @@ impl LineBreaker {
         indent: &str,
         word_break: &str,
         wrap_escaped_line_feeds: bool,
-        break_before: &str,
-        break_after: &str,
+        break_before: Option<String>,
+        break_after: Option<String>,
     ) -> LineBreaker {
         let mut options = lb::Options::default();
         options.column = column as i64;
@@ -83,7 +48,10 @@ impl LineBreaker {
         options.indent = lb::Indent::parse(indent);
         options.keep_all = word_break == "keepAll";
         options.wrap_escaped_line_feeds = wrap_escaped_line_feeds;
-        options.set_break_characters(break_before, break_after);
+        options.set_break_characters(
+            break_before.as_deref().unwrap_or(lb::DEFAULT_BREAK_BEFORE),
+            break_after.as_deref().unwrap_or(lb::DEFAULT_BREAK_AFTER),
+        );
         LineBreaker(options)
     }
 
@@ -119,8 +87,8 @@ impl FerroeditEditor {
         indent: &str,
         word_break: &str,
         wrap_escaped_line_feeds: bool,
-        break_before: &str,
-        break_after: &str,
+        break_before: Option<String>,
+        break_after: Option<String>,
     ) {
         let breaker = LineBreaker::new(
             column, tab_size, halfwidth, fullwidth, font_size, indent, word_break,
@@ -165,6 +133,22 @@ impl FerroeditEditor {
         self.projected(|view, _| {
             let (line, column) = view.model_position(view_line, column);
             vec![line as u32, column as u32]
+        })
+    }
+
+    /// `[line, index, start, end, indent]` of each view line from `first`
+    /// to `last`.
+    #[wasm_bindgen(js_name = viewSegments)]
+    pub fn view_segments(&self, first: usize, last: usize) -> Vec<u32> {
+        self.projected(|view, model| {
+            let mut out = Vec::new();
+            for view_line in first..=last {
+                let s = view.segment(view_line, |line| {
+                    model.line_content_units(line).map_or(0, |text| text.len())
+                });
+                out.extend([s.line, s.index, s.start, s.end, s.indent].map(|n| n as u32));
+            }
+            out
         })
     }
 

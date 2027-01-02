@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, wrapBudget, wrapBreaks, wrappedExtraLines, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -3112,14 +3112,18 @@ export class StandaloneEditor {
     const bottom = top + this.#scroller.clientHeight;
     const lh = this.#lineHeight();
     let viewFirst = this.#firstViewLineBelow(top);
-    if (this.#lineTop(this.#viewToModelLine(viewFirst)) < top) viewFirst++;
+    if (this.#viewLineTop(viewFirst) < top) viewFirst++;
     let viewLast = this.#lastViewLineBefore(bottom);
     if (viewLast >= viewFirst
-      && this.#lineTop(this.#viewToModelLine(viewLast)) + lh > bottom) {
+      && this.#viewLineTop(viewLast) + lh > bottom) {
       viewLast--;
     }
     if (viewLast < viewFirst) viewLast = viewFirst;
-    return [this.#viewToModelLine(viewFirst), this.#viewToModelLine(viewLast)];
+    // With wrapping, a range can start and end within a line.
+    const columns = this.#wrapped
+      ? [this.#core.viewSegment(viewFirst)[2] + 1, this.#core.viewSegment(viewLast)[3] + 1]
+      : [];
+    return [this.#viewToModelLine(viewFirst), this.#viewToModelLine(viewLast), ...columns];
   }
 
   /** Has the lines tokenized that came into view, once the view has rested for a moment. */
@@ -4002,17 +4006,19 @@ export class StandaloneEditor {
     const scroller = this.#scroller;
     const viewport = { top: scroller.scrollTop, height: scroller.clientHeight };
     // The scroll computation is in view lines; hidden lines take no room.
-    const viewRequest = this.#hiddenRanges.length ? {
+    const viewPosition = (line, column) => (this.#wrapped
+      ? this.#core.viewPosition(line, column) : [this.#modelToViewLine(line), column]);
+    const viewRequest = this.#hiddenRanges.length || this.#wrapped ? {
       ...request,
       ranges: request.ranges.map((r) => new Range(
-        this.#modelToViewLine(r.startLineNumber), r.startColumn,
-        this.#modelToViewLine(r.endLineNumber), r.endColumn)),
+        ...viewPosition(r.startLineNumber, r.startColumn),
+        ...viewPosition(r.endLineNumber, r.endColumn))),
     } : request;
     const top = scrollTopToReveal(viewport, {
       ...this.#options,
       stickyScroll: validatedStickyScrollOptions(this.#options.stickyScroll),
       lineHeight: this.#lineHeight(),
-      lineTop: (viewLine) => this.#lineTop(this.#viewToModelLine(viewLine)),
+      lineTop: (viewLine) => this.#viewLineTop(viewLine),
     }, viewRequest);
     if (top === -1) return;
     this.#scrollTo(top);
@@ -4219,10 +4225,7 @@ export class StandaloneEditor {
       isDominatedByLongLines: false,
       isWordWrapMinified: false,
       isViewportWrapping: !!wrapping && o.wordWrap !== 'wordWrapColumn',
-      wrappingColumn: !wrapping ? -1
-        : o.wordWrap === 'wordWrapColumn' ? (o.wordWrapColumn ?? 80)
-          : Math.max(1, Math.floor(this.getLayoutInfo().contentWidth
-            / Math.max(1, this.getFontInfo().typicalHalfwidthCharacterWidth))),
+      wrappingColumn: !wrapping ? -1 : this.getLayoutInfo().wrappingColumn,
     };
   }
   getContentHeight() { return this.#contentHeight; }
@@ -4272,7 +4275,7 @@ export class StandaloneEditor {
       glyphMarginDecorationLaneCount: this.#glyphLaneModel().requiredLanes,
       wordWrap: o.wordWrap ?? 'off',
       wordWrapColumn: o.wordWrapColumn ?? 80,
-      wrapIndicator: (o.wordWrapIndicator ?? 'on') !== 'off',
+      wrapIndicator: !!o.wordWrapIndicator,
       // Monaco's long-lines helper, consulted with accessibility support
       // on, is not ported: no model counts as dominated by long lines.
       wordWrapMinified: false,
@@ -4295,7 +4298,7 @@ export class StandaloneEditor {
 
   getVisibleRanges() {
     if (!this.#model) return [];
-    const [first, last] = this.#visibleRange();
+    const [first, last, firstColumn = 1, lastColumn = 0] = this.#visibleRange();
     const ranges = [];
     let start = first;
     for (const [hs, he] of this.#hiddenRanges) {
@@ -4310,6 +4313,15 @@ export class StandaloneEditor {
     }
     if (start <= last) {
       ranges.push(new Range(start, 1, last, this.#core.getLineMaxColumn(last)));
+    }
+    if (ranges.length) {
+      const [head, tail] = [ranges[0], ranges.at(-1)];
+      ranges[0] = new Range(head.startLineNumber, firstColumn, head.endLineNumber, head.endColumn);
+      if (lastColumn) {
+        const end = ranges.length === 1 ? ranges[0] : tail;
+        ranges[ranges.length - 1] = new Range(
+          end.startLineNumber, end.startColumn, end.endLineNumber, lastColumn);
+      }
     }
     return ranges;
   }
@@ -4336,34 +4348,23 @@ export class StandaloneEditor {
     } else {
       column = Math.min(column, this.#model.getLineMaxColumn(line));
     }
-    const hidden = this.#hiddenRanges
-      .find(([start, end]) => start <= line && line <= end);
-    if (hidden) {
-      // Monaco reports a hidden line at the fold start's top, with
-      // zero height and the offset of the fold start line's end.
-      const layout = this.getLayoutInfo();
-      const startLine = Math.max(1, hidden[0] - 1);
-      return {
-        top: this.#lineTop(line) - this.#scroller.scrollTop,
-        left: layout.contentLeft
-          + (this.#model.getLineMaxColumn(startLine) - 1)
-            * (this.#options.fontSize || 14) * 0.6
-          - this.#scroller.scrollLeft,
-        height: 0,
-      };
-    }
-    const box = this.#caretBox(line, column);
+    // A hidden line's position shows at the end of the line before the
+    // fold, with no height.
+    const hidden = this.#isHiddenLine(line);
+    const [shownLine, shownColumn] = this.#shownPosition(line, column);
+    const box = this.#isViewLineDrawn(this.#viewLineOf(shownLine, shownColumn))
+      ? this.#caretBox(shownLine, shownColumn) : null;
+    const height = hidden ? 0 : this.#lineHeight();
     const root = this.#root.getBoundingClientRect();
     if (box) {
-      return { top: box.top - root.top, left: box.left - root.left, height: this.#lineHeight() };
+      return { top: box.top - root.top, left: box.left - root.left, height };
     }
-    const layout = this.getLayoutInfo();
+    // A line that is not drawn has no offset for its column, which
+    // Monaco counts as one left of the text.
     return {
-      top: this.#lineTop(line) - this.#scroller.scrollTop,
-      left: layout.contentLeft
-        + (column - 1) * (this.#options.fontSize || 14) * 0.6
-        - this.#scroller.scrollLeft,
-      height: this.#lineHeight(),
+      top: this.#viewLineTop(this.#viewLineOf(shownLine, shownColumn)) - this.#scroller.scrollTop,
+      left: this.getLayoutInfo().contentLeft - 1 - this.#scroller.scrollLeft,
+      height,
     };
   }
   saveViewState() {
@@ -4803,7 +4804,7 @@ export class StandaloneEditor {
     let answer = viewCount;
     while (low <= high) {
       const mid = (low + high) >> 1;
-      const bottom = this.#lineTop(this.#viewToModelLine(mid)) + lh;
+      const bottom = this.#viewLineTop(mid) + lh;
       if (bottom > y) {
         answer = mid;
         high = mid - 1;
@@ -4823,7 +4824,7 @@ export class StandaloneEditor {
     let answer = 1;
     while (low <= high) {
       const mid = (low + high) >> 1;
-      if (this.#lineTop(this.#viewToModelLine(mid)) < y) {
+      if (this.#viewLineTop(mid) < y) {
         answer = mid;
         low = mid + 1;
       } else {
@@ -4840,7 +4841,10 @@ export class StandaloneEditor {
     // Monaco converts to a view line first; with `includeViewZones`
     // the whitespace above that view line is excluded, so the
     // result is the top of the zone area above the line.
-    const view = this.#modelToViewLine(line);
+    return this.#topOfViewLine(this.#modelToViewLine(line), includeViewZones);
+  }
+
+  #topOfViewLine(view, includeViewZones) {
     const before = view - (includeViewZones ? 1 : 0);
     let whitespace = 0;
     for (const entry of this.#zoneLayout().entries) {
@@ -4863,7 +4867,9 @@ export class StandaloneEditor {
   getBottomForLineNumber(lineNumber, includeViewZones = false) {
     if (!this.#model) return 0;
     const line = Math.max(1, Math.min(lineNumber | 0, this.#core.getLineCount()));
-    let bottom = this.getTopForLineNumber(line) + this.#lineHeight();
+    // A wrapped line ends after its last view line.
+    const rows = this.#wrapped ? Math.max(1, this._modelLineViewLineCount(line)) : 1;
+    let bottom = this.getTopForLineNumber(line) + rows * this.#lineHeight();
     if (includeViewZones) {
       for (const entry of this.#zoneLayout().entries) {
         if (entry.key === line + 1) bottom += entry.height;
@@ -5100,7 +5106,7 @@ export class StandaloneEditor {
       lineHeight: this.#lineHeight(), letterSpacing: this.#options.letterSpacing || 0,
       isMonospace: metrics.isMonospace,
       typicalHalfwidthCharacterWidth: metrics.charWidth,
-      typicalFullwidthCharacterWidth: metrics.charWidth * 2,
+      typicalFullwidthCharacterWidth: metrics.fullWidth,
       canUseHalfwidthRightwardsArrow: false,
       spaceWidth: metrics.spaceWidth, middotWidth: metrics.charWidth,
       wsmiddotWidth: metrics.charWidth, maxDigitWidth: metrics.digitWidth,
@@ -5160,8 +5166,13 @@ export class StandaloneEditor {
     const inScrollbar = layout.verticalScrollbarWidth > 0
       && x >= rect.width - layout.verticalScrollbarWidth;
     if (inMinimap || inScrollbar) {
-      const maxColumn = this.#model
+      let maxColumn = this.#model
         ? this.#model.getLineMaxColumn(pos.lineNumber) : 1;
+      if (this.#wrapped) {
+        // The end of the view line at this height.
+        const viewLine = this.#firstViewLineBelow(this.#scroller.scrollTop + clientY - rect.top);
+        maxColumn = this.#core.viewSegment(viewLine)[3] + 1;
+      }
       const scrollbarPosition = new Position(pos.lineNumber, maxColumn);
       return {
         type: T.SCROLLBAR, element,
@@ -5284,7 +5295,9 @@ export class StandaloneEditor {
   }
 
   getTopForPosition(lineNumber, column) {
-    return this.getTopForLineNumber(lineNumber);
+    if (!this.#wrapped) return this.getTopForLineNumber(lineNumber);
+    const line = Math.max(1, Math.min(lineNumber | 0, this.#core.getLineCount()));
+    return this.#topOfViewLine(this.#viewLineOf(line, column), false);
   }
 
   getLineHeightForPosition(position) {
@@ -5300,7 +5313,8 @@ export class StandaloneEditor {
   }
 
   getOffsetForColumn(lineNumber, column) {
-    const box = this.#caretBox(lineNumber, column);
+    const box = this.#isViewLineDrawn(this.#viewLineOf(lineNumber, column))
+      ? this.#caretBox(lineNumber, column) : null;
     if (!box) return -1;
     const content = this.#root.querySelector('.lines-content')
       ?.getBoundingClientRect();
@@ -5518,15 +5532,35 @@ export class StandaloneEditor {
   /** View lines a model line wraps to (the diff alignment's wrapping heights). */
   _modelLineViewLineCount(lineNumber) {
     if (!this.#model) return 1;
-    return this.#wrapSegments(this.#model.getLineContent(lineNumber)).length;
+    return this.#wrapped
+      ? this.#core.viewLinesBefore(lineNumber + 1) - this.#core.viewLinesBefore(lineNumber) : 1;
+  }
+
+  /** Whether a view line is on screen, which is what Monaco draws; the
+   * view here draws some beyond it. */
+  #isViewLineDrawn(viewLine) {
+    const top = this.#viewLineTop(viewLine) - this.#scroller.scrollTop;
+    return top < this.#scroller.clientHeight && top + this.#lineHeight() > 0;
+  }
+
+  /** A position as it shows: one on a hidden line is at the end of the
+   * line before the hidden range. */
+  #shownPosition(line, column) {
+    for (const [start, end] of this.#hiddenRanges) {
+      if (start <= line && line <= end && start > 1) {
+        return [start - 1, this.#core.getLineMaxColumn(start - 1)];
+      }
+    }
+    return [line, column];
   }
 
   #isHiddenLine(line) {
     return this.#hiddenRanges.some(([s, e]) => s <= line && line <= e);
   }
 
-  /** The view line a model line is on; a hidden line is on its collapsed line. */
+  /** The first view line of a model line; a hidden line is on its collapsed line. */
   #modelToViewLine(line) {
+    if (this.#wrapped) return this.#core.viewPosition(line, 1)[0];
     let view = line;
     for (const [s, e] of this.#hiddenRanges) {
       if (e < line) view -= e - s + 1;
@@ -5538,6 +5572,7 @@ export class StandaloneEditor {
 
   /** The model line on a view line. */
   #viewToModelLine(viewLine) {
+    if (this.#wrapped) return this.#core.viewSegment(viewLine)[0];
     let model = viewLine;
     for (const [s, e] of this.#hiddenRanges) {
       if (s - 1 < model) model += e - s + 1;
@@ -5546,7 +5581,9 @@ export class StandaloneEditor {
     return model;
   }
 
+  /** The number of view lines; `count` is the model's line count. */
   #visibleLineCount(count) {
+    if (this.#wrapped) return this.#core.viewLineCount();
     let hidden = 0;
     for (const [s, e] of this.#hiddenRanges) {
       if (s > count) break;
@@ -18726,22 +18763,41 @@ export class StandaloneEditor {
     return Math.round((lh < 8 ? lh * (o.fontSize || 14) : lh) * zoom);
   }
 
-  /** The most characters a view line holds, or 0 without wrapping. */
-  #wrapBudget() {
+  /** Whether the view lines differ from the model's by wrapping. */
+  #wrapped = false;
+
+  /** `[line, index, start, end, indent]` for each view line in a range. */
+  #viewSegments(first, last) {
+    const flat = this.#core.viewSegments(first, last);
+    return Array.from({ length: flat.length / 5 }, (_, i) => Array.from(flat.subarray(i * 5, i * 5 + 5)));
+  }
+
+  /** Gives the core the wrapping settings the view lines follow. */
+  #syncWrapping() {
     const o = this.#options;
-    if (!o.wordWrap) return 0;
-    return wrapBudget(o.wordWrap, o.wordWrapColumn || 80, o.fontSize || 14,
-      this.#scroller?.clientWidth || 600);
+    const wrapping = !!this.#model && !!o.wordWrap && o.wordWrap !== 'off';
+    if (!wrapping && !this.#wrapped) return;
+    const font = wrapping ? this.getFontInfo() : null;
+    // `wrappingColumn` is -1 without wrapping.
+    const column = wrapping ? this.getLayoutInfo().wrappingColumn : -1;
+    this.#core.setWrapping(column, this.#tabSize || 4,
+      font?.typicalHalfwidthCharacterWidth || 1, font?.typicalFullwidthCharacterWidth || 2,
+      font?.fontSize || 14, o.wrappingIndent ?? 'same', o.wordBreak ?? 'normal',
+      !!o.wrapOnEscapedLineFeeds, o.wordWrapBreakBeforeCharacters,
+      o.wordWrapBreakAfterCharacters);
+    this.#wrapped = column !== -1;
   }
 
-  /** Wrapped segments of a line: [startOffset, endOffset] pairs. */
-  #wrapSegments(text) {
-    const budget = this.#wrapBudget();
-    if (!budget || text.length <= budget) return [[0, text.length]];
-    const starts = [0, ...wrapBreaks(text, budget)];
-    return starts.map((start, i) => [start, starts[i + 1] ?? text.length]);
+  /** The view line a model position is on. */
+  #viewLineOf(line, column) {
+    return this.#wrapped ? this.#core.viewPosition(line, column)[0] : this.#modelToViewLine(line);
   }
 
+  /** The absolute top of a view line, view zones included. */
+  #viewLineTop(viewLine) {
+    const line = this.#viewToModelLine(viewLine);
+    return (viewLine - 1) * this.#lineHeight() + this.#zoneHeightAbove(line);
+  }
 
   /** Minimap + overview ruler paint data: the decorations and colours,
    * cached by model/theme/decorations version. The minimap's text the
@@ -18892,6 +18948,7 @@ export class StandaloneEditor {
     if (this.#disposed || !this.#rustView) return;
     const selections = this.#model ? this.#core.getSelections() : [];
     if (this.#model) this.#refreshHiddenRanges();
+    this.#syncWrapping();
     if (this.#model && !bypass) {
       // One edit typically requests several renders (content, selections, reveal), and the frame after it one
       // more for the decorations and tokens: skip a render whose observable state is identical to the last.
@@ -18910,6 +18967,8 @@ export class StandaloneEditor {
         JSON.stringify(selections),
         JSON.stringify([
           o.fontSize, o.lineHeight, o.lineNumbers, o.wordWrap, o.wordWrapColumn, o.renderWhitespace,
+          o.wrappingIndent, o.wordBreak, o.wrapOnEscapedLineFeeds,
+          o.wordWrapBreakBeforeCharacters, o.wordWrapBreakAfterCharacters,
           o.glyphMargin, o.minimap, o.scrollbar, o.lineNumbersMinChars,
           o.lineDecorationsWidth, o.padding, o.folding, o.showFoldingControls, o.cursorStyle, o.cursorBlinking,
           o.fontFamily, o.letterSpacing, o.ariaLabel, o.readOnly, o.domReadOnly, o.stickyScroll,
@@ -18939,12 +18998,7 @@ export class StandaloneEditor {
     const viewCount = this.#visibleLineCount(count);
     const zoneLayout = this.#zoneLayout();
     const totalZoneHeight = zoneLayout.total;
-    let wrapExtraHeight = 0;
-    const budget = this.#model ? this.#wrapBudget() : 0;
-    if (budget) {
-      wrapExtraHeight = lh * wrappedExtraLines(this.#core, budget, this.#hiddenRanges.flat());
-    }
-    const height = viewCount * lh + wrapExtraHeight + totalZoneHeight
+    const height = viewCount * lh + totalZoneHeight
       + heightBeyondLastLine({ ...this.#options, lineHeight: lh }, viewportHeight);
     if (height !== this.#contentHeight) {
       this.#contentHeight = height;
@@ -18988,7 +19042,7 @@ export class StandaloneEditor {
           s.endLineNumber, s.endColumn, s.positionLineNumber, s.positionColumn]),
         tabSize: this.#tabSize || 4,
         finalNewline: this.#options.renderFinalNewline ?? '',
-        wrapBudget: this.#wrapBudget(),
+        segments: this.#wrapped ? this.#viewSegments(first, last) : [],
         decorations: decorations.map((d) => this.#viewDecoration(d)),
         glyphLanes: this.#glyphLanes(decorations, firstModel, lastModel),
         colorMap: currentThemeInfo().colorMap,
@@ -19013,7 +19067,10 @@ export class StandaloneEditor {
         maxWidth * (o.fontSize || 14) * 0.6 + 50, zoneMinWidth)),
       scrollTop: this.#scroller.scrollTop,
       scrollLeft: this.#scroller.scrollLeft,
-      selections: selections.map((s) => [s.startLineNumber, s.startColumn, s.endLineNumber, s.endColumn, s.positionLineNumber, s.positionColumn]),
+      // A selection end in a folded line is drawn at the end of the line
+      // before it, where it is on screen.
+      selections: selections.map((s) => [...this.#shownPosition(s.startLineNumber, s.startColumn),
+        ...this.#shownPosition(s.endLineNumber, s.endColumn), s.positionLineNumber, s.positionColumn]),
       focused: this.hasTextFocus(),
       lineNumbers: typeof o.lineNumbers === 'string' ? o.lineNumbers : 'on',
       glyphMargin: o.glyphMargin !== false,
@@ -19039,9 +19096,10 @@ export class StandaloneEditor {
       // line top in content coordinates and its colour (Monaco
       // paints it at 70% opacity across the ruler).
       overviewCursorTop: selections.length
-        ? this.#lineTop(selections[0].positionLineNumber) : -1,
-      overviewCursorTops: selections.map(
-        (s) => this.#lineTop(s.positionLineNumber)),
+        ? this.#viewLineTop(this.#viewLineOf(
+          selections[0].positionLineNumber, selections[0].positionColumn)) : -1,
+      overviewCursorTops: selections.map((s) => this.#viewLineTop(
+        this.#viewLineOf(s.positionLineNumber, s.positionColumn))),
       overviewCursorColor: (() => {
         const rgba = (info.colorRgba || []).find(([id]) => id === 'editorCursor.foreground');
         return rgba ? `rgba(${rgba[1]}, ${rgba[2]}, ${rgba[3]}, ${rgba[4]})`
@@ -19782,6 +19840,10 @@ export class StandaloneEditor {
     }
     const lineNumber = Math.min(count, Math.max(1, line));
     let column = Math.min(this.#core.getLineMaxColumn(lineNumber), Math.max(1, pos.column));
+    // The margin answers column 1, which is where its view line starts.
+    if (this.#wrapped && pos.viewLine !== undefined) {
+      column = Math.max(column, this.#core.viewSegment(pos.viewLine)[2] + 1);
+    }
     // The view's caret hit test fails over the horizontal
     // scrollbar strip at the bottom edge, answering column 1;
     // Monaco's hit test is geometric there and keeps the column
@@ -19795,6 +19857,11 @@ export class StandaloneEditor {
         < count * this.#lineHeight()) {
       column = Math.min(this.#mouseColumnAt(x),
         this.#core.getLineMaxColumn(lineNumber));
+      if (this.#wrapped && pos.viewLine !== undefined) {
+        // The column under the mouse is of the view line.
+        const [, , start, end, indent] = this.#core.viewSegment(pos.viewLine);
+        column = Math.min(end + 1, Math.max(start + 1, start + this.#mouseColumnAt(x) - indent));
+      }
       if (column < this.#core.getLineMaxColumn(lineNumber)) {
         pos = { ...pos, target: 'contentText' };
       }

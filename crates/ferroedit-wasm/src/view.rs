@@ -132,6 +132,8 @@ pub(crate) fn inject_lazy_codicons() {
 struct FontMetrics {
     font_size: f64,
     char_width: f64,
+    /// The width of a full-width character, by which lines wrap.
+    full_width: f64,
     digit_width: f64,
     space_width: f64,
     is_monospace: bool,
@@ -162,10 +164,12 @@ fn measure_font(font_family: &str, font_size: f64, letter_spacing: f64) -> FontM
         .map(|d| width_of(&d.to_string()))
         .fold(0.0f64, f64::max);
     let space_width = width_of("          ") / 10.0;
+    let full_width = (width_of("ｍｍｍｍｍｍｍｍｍｍ") / 10.0).max(5.0);
     let _ = body.remove_child(&probe);
     FontMetrics {
         font_size,
         char_width,
+        full_width,
         digit_width,
         space_width,
         is_monospace: (char_width - narrow).abs() < 0.01,
@@ -1219,8 +1223,18 @@ impl FerroeditView {
             for c in &line.line_classes { classes.push(' '); classes.push_str(c); }
             let line_el = el("div", &classes);
             let _ = line_el.set_attribute("data-line", &line.n.to_string());
+            if line.continuation {
+                let _ = line_el.set_attribute("data-start", &line.start.to_string());
+                let _ = line_el.set_attribute("data-indent", &line.wrap_indent.to_string());
+            }
+            if line.wraps_at > 0 {
+                let _ = line_el.set_attribute("data-end", &line.wraps_at.to_string());
+            }
             set_style(&line_el, &format!("top:{}px;height:{}px;line-height:{}px;", (data.first_line.saturating_sub(1) as f64 + idx as f64) * lh + data.zone_before + line.top_offset, lh, lh));
             let outer = el("span", "");
+            if is_fast_line(&inner, &text, line) {
+                let _ = line_el.set_attribute("data-fast", &data.tab_size.max(1).to_string());
+            }
             let injected = append_spans(&outer, &text, line, &data.render_whitespace);
             inner.injected_els.extend(injected);
             let _ = line_el.append_child(&outer);
@@ -1517,23 +1531,24 @@ impl FerroeditView {
                         set_style(&d, "left:0;width:100%;");
                         let _ = wrap.append_child(&d);
                     } else if *whole == 2 {
-                        let left = caret_box(&inner, line.n, start + 1)
+                        let left = inner.line_els.get(idx).and_then(|el| caret_in(&inner, el, start + 1, 0))
                             .map(|(left, _)| left).unwrap_or(0.0);
                         let d = el("div", class);
                         set_style(&d, &format!("left:{}px;width:100%;", left.round()));
                         let _ = wrap.append_child(&d);
                     } else {
                         let mut boxes = if start == end {
-                            caret_box(&inner, line.n, start + 1)
+                            inner.line_els.get(idx).and_then(|el| caret_in(&inner, el, start + 1, 0))
                                 .map(|(left, _)| vec![(left, top, 0.0)])
                                 .unwrap_or_default()
                         } else {
-                            selection_boxes(
-                                &inner, line.n, start + 1, end + 1, false, lh)
+                            inner.line_els.get(idx).map(|el| {
+                                selection_boxes(&inner, el, start + 1, end + 1, false)
+                            }).unwrap_or_default()
                         };
                         if boxes.is_empty() {
                             if let Some((left, _)) =
-                                caret_box(&inner, line.n, start + 1)
+                                inner.line_els.get(idx).and_then(|el| caret_in(&inner, el, start + 1, 0))
                             {
                                 boxes.push((left, top, 0.0));
                             }
@@ -1550,11 +1565,13 @@ impl FerroeditView {
                     continue;
                 }
                 let mut boxes =
-                    selection_boxes(&inner, line.n, start + 1, end + 1, false, lh);
+                    inner.line_els.get(idx).map(|el| {
+                        selection_boxes(&inner, el, start + 1, end + 1, false)
+                    }).unwrap_or_default();
                 if boxes.is_empty() {
                     // A zero-width range (an invisible character) still
                     // gets its overlay box, as `showIfCollapsed` does.
-                    if let Some((left, top)) = caret_box(&inner, line.n, start + 1) {
+                    if let Some((left, top)) = inner.line_els.get(idx).and_then(|el| caret_in(&inner, el, start + 1, 0)) {
                         boxes.push((left, top, 0.0));
                     }
                 }
@@ -1679,8 +1696,9 @@ impl FerroeditView {
         inner.font = measure_font(font_family, font_size, letter_spacing);
         inner.font_key = format!("{}|{}|{}", font_family, font_size, letter_spacing);
         format!(
-            "{{\"charWidth\":{},\"digitWidth\":{},\"spaceWidth\":{},\"isMonospace\":{}}}",
-            inner.font.char_width, inner.font.digit_width, inner.font.space_width, inner.font.is_monospace
+            "{{\"charWidth\":{},\"fullWidth\":{},\"digitWidth\":{},\"spaceWidth\":{},\"isMonospace\":{}}}",
+            inner.font.char_width, inner.font.full_width, inner.font.digit_width,
+            inner.font.space_width, inner.font.is_monospace
         )
     }
     /// Caret box for a position, JSON {left,top,height} relative to the
@@ -2767,13 +2785,61 @@ fn append_spans(
     injected_els
 }
 
-fn line_el(inner: &Inner, line: u32) -> Option<&HtmlElement> {
-    // Rendered lines are the visible model lines, which hidden (folded)
-    // lines and wrapped continuations make non-contiguous.
+/// Whether Monaco would place columns in a line by counting them
+/// (`FastRenderedViewLine`): short plain ASCII in a monospace font.
+fn is_fast_line(inner: &Inner, text: &JsString, line: &ViewLine) -> bool {
+    inner.font.is_monospace
+        && text.length() < 300
+        && line.inline.is_empty()
+        && line.injected.is_empty()
+        && (0..text.length()).all(|i| {
+            let unit = text.char_code_at(i) as u32;
+            unit == 9 || (32..127).contains(&unit)
+        })
+}
+
+/// Where a column of such a line is, in pixels from the line's start.
+fn fast_column_offset(inner: &Inner, el: &HtmlElement, column: u32) -> Option<f64> {
+    let tab: u32 = el.get_attribute("data-fast")?.parse().ok()?;
+    let text = el.text_content()?;
+    let mut visible = 0;
+    for ch in text.chars().take(column.saturating_sub(1) as usize) {
+        visible += if ch == '\t' { tab - visible % tab } else { 1 };
+    }
+    Some((inner.font.space_width * f64::from(visible)).round())
+}
+
+/// A view line's offset into its model line and its indentation.
+fn line_part(el: &HtmlElement) -> (u32, u32) {
+    let number = |name: &str| el.get_attribute(name).and_then(|v| v.parse().ok()).unwrap_or(0);
+    (number("data-start"), number("data-indent"))
+}
+
+/// The rendered view lines of a model line, in order. Folded lines and
+/// wrapping make them other than one per line.
+fn line_parts(inner: &Inner, line: u32) -> impl Iterator<Item = &HtmlElement> {
     inner
         .line_els
         .iter()
-        .find(|el| el.get_attribute("data-line").and_then(|v| v.parse().ok()) == Some(line))
+        .filter(move |el| el.get_attribute("data-line").and_then(|v| v.parse().ok()) == Some(line))
+}
+
+/// The view line a model position is on and its column there. A position
+/// at a wrapping point is on the view line after it.
+fn line_el(inner: &Inner, line: u32, column: u32) -> Option<(&HtmlElement, u32)> {
+    let offset = column.saturating_sub(1);
+    let mut found = None;
+    for el in line_parts(inner, line) {
+        let (start, indent) = line_part(el);
+        if start > offset {
+            break;
+        }
+        // Not drawn when it is on a later view line than this one.
+        let end = el.get_attribute("data-end").and_then(|v| v.parse::<u32>().ok());
+        found = end.is_none_or(|end| offset < end)
+            .then_some((el, (offset - start).saturating_add(indent).saturating_add(1)));
+    }
+    found
 }
 
 /// Text node + offset for a 1-based column in a rendered line.
@@ -2811,11 +2877,20 @@ fn text_position(
 }
 
 fn caret_box(inner: &Inner, line: u32, column: u32) -> Option<(f64, f64)> {
-    let el = line_el(inner, line)?;
+    let (el, view_column) = line_el(inner, line, column)?;
+    caret_in(inner, el, view_column, column)
+}
+
+/// The caret's place in a view line; `column` is the model column, by
+/// which a colour decorator before it is found.
+fn caret_in(inner: &Inner, el: &HtmlElement, view_column: u32, column: u32) -> Option<(f64, f64)> {
     let base = inner.lines_content.get_bounding_client_rect();
     let line_rect = el.get_bounding_client_rect();
+    if let Some(offset) = fast_column_offset(inner, el, view_column) {
+        return Some((line_rect.left() - base.left() + offset, line_rect.top() - base.top()));
+    }
     let mut left = line_rect.left();
-    if let Some((node, offset)) = text_position(el, column, &inner.injected_els) {
+    if let Some((node, offset)) = text_position(el, view_column, &inner.injected_els) {
         if let Ok(range) = document().create_range() {
             let _ = range.set_start(&node, offset);
             let _ = range.collapse_with_to_start(true);
@@ -2840,33 +2915,73 @@ fn caret_box(inner: &Inner, line: u32, column: u32) -> Option<(f64, f64)> {
     Some((left - base.left(), line_rect.top() - base.top()))
 }
 
-fn selection_boxes(inner: &Inner, line: u32, from: u32, to: u32, continues: bool, lh: f64) -> Vec<(f64, f64, f64)> {
-    let Some(el) = line_el(inner, line) else { return Vec::new() };
+/// The boxes a selection covers on each rendered view line of a model
+/// line, from one model column to another.
+fn selection_rows(inner: &Inner, line: u32, from: u32, to: u32, continues: bool) -> Vec<Vec<(f64, f64, f64)>> {
+    let parts: Vec<&HtmlElement> = line_parts(inner, line).collect();
+    let mut rows = Vec::new();
+    for (index, el) in parts.iter().enumerate() {
+        let (start, indent) = line_part(el);
+        let next = parts.get(index + 1).map(|el| line_part(el).0);
+        // Columns past this view line, and before it.
+        if next.is_some_and(|next| from.saturating_sub(1) >= next) {
+            continue;
+        }
+        // A range ending at a wrapping point covers the next view line's
+        // indentation.
+        if index > 0 && to.saturating_sub(1) < start {
+            break;
+        }
+        let view = |column: u32| column.saturating_sub(1).saturating_sub(start).saturating_add(indent).saturating_add(1);
+        let from_column = if from.saturating_sub(1) < start { 1 } else { view(from) };
+        let to_column = match next {
+            Some(next) if to.saturating_sub(1) > next => view(next + 1),
+            _ => view(to),
+        };
+        // Only a line break is drawn past the text, not a wrapping point.
+        rows.push(selection_boxes(inner, el, from_column, to_column, next.is_none() && continues));
+    }
+    rows
+}
+
+fn selection_boxes(inner: &Inner, el: &HtmlElement, from: u32, to: u32, continues: bool) -> Vec<(f64, f64, f64)> {
     let base = inner.lines_content.get_bounding_client_rect();
     let line_rect = el.get_bounding_client_rect();
     let top = line_rect.top() - base.top();
+    let fast = fast_column_offset(inner, el, from).map(|start| {
+        let length = el.text_content().map_or(0, |text| text.encode_utf16().count() as u32);
+        let end = fast_column_offset(inner, el, to.max(from).min(length + 1)).unwrap_or(start);
+        (line_rect.left() - base.left() + start, end - start)
+    });
     let Some((from_node, from_off)) = text_position(el, from, &inner.injected_els) else {
         return vec![(line_rect.left() - base.left(), top, 6.0)];
     };
     let (to_node, to_off) = text_position(el, to.max(from), &inner.injected_els).unwrap_or((from_node.clone(), from_off));
     let mut boxes = Vec::new();
+    // Where the range starts, if it covers no text.
+    let mut from_left = None;
     if let Ok(range) = document().create_range() {
         let _ = range.set_start(&from_node, from_off);
         let _ = range.set_end(&to_node, to_off);
         if let Some(rects) = range.get_client_rects() {
             for i in 0..rects.length() {
                 let r = rects.item(i).unwrap();
+                from_left.get_or_insert(r.left() - base.left());
                 if r.width() > 0.0 {
                     boxes.push((r.left() - base.left(), top, r.width()));
                 }
             }
         }
     }
+    if let Some((left, width)) = fast {
+        from_left = Some(left);
+        boxes = if width > 0.0 { vec![(left, top, width)] } else { Vec::new() };
+    }
     if continues {
-        let end_left = boxes.last().map(|(l, _, w)| l + w).unwrap_or(line_rect.left() - base.left());
+        let end_left = boxes.last().map(|(l, _, w)| l + w).or(from_left)
+            .unwrap_or(line_rect.left() - base.left());
         boxes.push((end_left, top, inner.font.char_width.max(1.0)));
     }
-    let _ = lh;
     // Monaco's overlay geometry is integral: left and right edges
     // are rounded to whole pixels.
     boxes.iter().map(|(left, top, width)| {
@@ -2944,46 +3059,75 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
             // (selection box under a background box) rounds the
             // concave step where a neighbour is wider.
             let mut line_boxes: Vec<(f64, f64, f64)> = Vec::new();
+            // The model line of each box.
+            let mut box_lines: Vec<u32> = Vec::new();
             for ln in sl..=el_line {
                 let from = if ln == sl { sc } else { 1 };
                 let to = if ln == el_line { ec } else { u32::MAX / 2 };
-                let boxes = selection_boxes(inner, ln, from, to, ln < el_line, lh);
-                if boxes.is_empty() {
-                    line_boxes.push((0.0, (ln - sl) as f64 * lh, 0.0));
-                } else {
-                    let left = boxes.iter().map(|b| b.0).fold(f64::INFINITY, f64::min);
-                    let right = boxes.iter().map(|b| b.0 + b.2).fold(0.0, f64::max);
-                    line_boxes.push((left, boxes[0].1, right - left));
+                if line_parts(inner, ln).next().is_none() {
+                    continue;
+                }
+                let mut rows = selection_rows(inner, ln, from, to, ln < el_line);
+                if rows.is_empty() {
+                    rows.push(Vec::new());
+                }
+                for boxes in rows {
+                    if boxes.is_empty() {
+                        line_boxes.push((0.0, (ln - sl) as f64 * lh, 0.0));
+                    } else {
+                        let left = boxes.iter().map(|b| b.0).fold(f64::INFINITY, f64::min);
+                        let right = boxes.iter().map(|b| b.0 + b.2).fold(0.0, f64::max);
+                        line_boxes.push((left, boxes[0].1, right - left));
+                    }
+                    box_lines.push(ln);
                 }
             }
+            // Monaco's corner styles: flat where a neighbouring line's
+            // edge is within a quarter character, cut out on the inside
+            // of a wider neighbour, round otherwise.
+            let epsilon = inner.font.char_width / 4.0;
+            let flat = |a: f64, b: f64| (a - b).abs() < epsilon;
             for (index, (left, top, width)) in line_boxes.iter().enumerate() {
                 let (left, top, width) = (*left, *top, *width);
                 let right = left + width;
                 let prev = if index > 0 { Some(line_boxes[index - 1]) } else { None };
                 let next = line_boxes.get(index + 1).copied();
+                // (flat, cut out) for each corner.
+                let top_left = prev.map_or((false, false), |p| (flat(left, p.0), left > p.0));
+                let top_right = prev.map_or((false, false), |p| {
+                    (flat(right, p.0 + p.2), p.0 < right && right < p.0 + p.2)
+                });
+                let bottom_left = next.map_or((false, false), |n| {
+                    (flat(left, n.0), n.0 < left && left < n.0 + n.2)
+                });
+                let bottom_right = next.map_or((false, false), |n| {
+                    (flat(right, n.0 + n.2), right < n.0 + n.2)
+                });
                 let mut radius = String::new();
-                if prev.map(|p| p.0 > left).unwrap_or(true) {
-                    radius.push_str(" top-left-radius");
+                for (corner, class) in [
+                    (top_left, " top-left-radius"),
+                    (bottom_left, " bottom-left-radius"),
+                    (top_right, " top-right-radius"),
+                    (bottom_right, " bottom-right-radius"),
+                ] {
+                    if corner == (false, false) {
+                        radius.push_str(class);
+                    }
                 }
-                if prev.map(|p| p.0 + p.2 < right).unwrap_or(true)
-                    || (next.is_none() && width == 0.0) {
-                    radius.push_str(" top-right-radius");
-                }
-                if next.map(|n| n.0 > left).unwrap_or(true) {
-                    radius.push_str(" bottom-left-radius");
-                }
-                if next.map(|n| n.0 + n.2 < right).unwrap_or(true) {
-                    radius.push_str(" bottom-right-radius");
-                }
-                // Concave cut-outs where a neighbour is wider.
-                let mut cutouts: Vec<(f64, &str)> = Vec::new();
-                if let Some(n) = next {
-                    if n.0 < left { cutouts.push((left - 10.0, "bottom-right-radius")); }
-                    if n.0 + n.2 > right { cutouts.push((right, "bottom-left-radius")); }
-                }
-                if let Some(p) = prev {
-                    if p.0 < left { cutouts.push((left - 10.0, "top-right-radius")); }
-                    if p.0 + p.2 > right { cutouts.push((right, "top-left-radius")); }
+                // The cut-outs, one per side.
+                let mut cutouts: Vec<(f64, String)> = Vec::new();
+                for (at, above, below) in [
+                    (left - 10.0, (top_left, "top-right-radius"), (bottom_left, "bottom-right-radius")),
+                    (right, (top_right, "top-left-radius"), (bottom_right, "bottom-left-radius")),
+                ] {
+                    let corners: Vec<&str> = [above, below]
+                        .into_iter()
+                        .filter(|&((flat, cut), _)| cut && !flat)
+                        .map(|(_, class)| class)
+                        .collect();
+                    if !corners.is_empty() {
+                        cutouts.push((at, corners.join(" ")));
+                    }
                 }
                 for (cut_left, cut_radius) in cutouts {
                     let d = el("div", "cslr selected-text");
@@ -3005,15 +3149,29 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
                 // Whitespace dots inside the selection
                 // (`renderWhitespace: 'selection'`, the default).
                 if data.render_whitespace == "selection" {
-                    let ln = sl + index as u32;
+                    let ln = box_lines[index];
                     let from = if ln == sl { sc } else { 1 };
                     let to = if ln == el_line { ec } else { u32::MAX / 2 };
-                    if let Some(line_element) = line_el(inner, ln) {
+                    // This box's view line, among its model line's.
+                    let part = box_lines[..index].iter().filter(|&&l| l == ln).count();
+                    let skipped = line_parts(inner, ln)
+                        .take_while(|el| {
+                            let (start, _) = line_part(el);
+                            start < from.saturating_sub(1)
+                        })
+                        .count()
+                        .saturating_sub(1);
+                    if let Some(line_element) = line_parts(inner, ln).nth(skipped + part) {
+                        let (start, indent) = line_part(line_element);
                         let text = line_element.text_content().unwrap_or_default();
                         let mut path = String::new();
                         let mut svg_width = 8.0f64;
                         for (offset, ch) in text.chars().enumerate() {
-                            let column = offset as u32 + 1;
+                            // The indentation of a continuation line is not text.
+                            if (offset as u32) < indent {
+                                continue;
+                            }
+                            let column = start + (offset as u32 - indent) + 1;
                             if ch != ' ' || column < from || column >= to {
                                 continue;
                             }
@@ -3209,7 +3367,20 @@ fn position_from_point(inner: &Inner, x: f64, y: f64) -> JsValue {
                     } else {
                         column = u32::MAX / 2; // shell clamps to line max
                     }
+                    // On a continuation line the column is of that view
+                    // line, and its indentation is not text.
+                    let (start, indent) = line_part(&line_el.clone().unchecked_into());
+                    if injected_hit.is_none() && line_el.has_attribute("data-start") {
+                        column = start + column.saturating_sub(indent).max(1);
+                    }
                     let past_text = node.node_type() != 3 && offset > 0;
+                    // Past a view line that wraps is its end, not the line's.
+                    if past_text && line_el.has_attribute("data-end") {
+                        column = line_part(&line_el.clone().unchecked_into()).0;
+                        column = line_el.get_attribute("data-end")
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .map_or(column, |end| end + 1);
+                    }
                     return obj(&[
                         ("lineNumber", n(line_number as f64)), ("column", n(column as f64)),
                         ("target", s(if past_text { "contentEmpty" } else { "contentText" })),
@@ -3232,6 +3403,8 @@ fn position_from_point(inner: &Inner, x: f64, y: f64) -> JsValue {
                 break;
             }
         }
+        // Below the text is the end of the last line.
+        let below = found.is_none();
         if found.is_none() {
             if let Some(el) = inner.line_els.last() {
                 found = Some((
@@ -3258,7 +3431,7 @@ fn position_from_point(inner: &Inner, x: f64, y: f64) -> JsValue {
             };
             return obj(&[
                 ("lineNumber", n(line_number as f64)),
-                ("column", n(1.0)),
+                ("column", n(if below { f64::from(u32::MAX / 2) } else { 1.0 })),
                 (
                     "target",
                     s(if in_decorations {
@@ -3283,14 +3456,18 @@ fn position_from_point(inner: &Inner, x: f64, y: f64) -> JsValue {
     // to a model line through the hidden ranges.
     let base = inner.lines_content.get_bounding_client_rect();
     let mut line = (((y - base.top()) / inner.line_height).floor() as i64 + 1).max(1) as u32;
+    let mut below = !inner.line_els.is_empty();
     for (idx, el) in inner.line_els.iter().enumerate() {
         if y < el.get_bounding_client_rect().bottom() {
             line = inner.first_line + idx as u32;
+            below = false;
             break;
         }
     }
+    // Below the text is the end of the last line; the shell clamps.
+    let column = if below { f64::from(u32::MAX / 2) } else { 1.0 };
     obj(&[
-        ("lineNumber", n(line as f64)), ("column", n(1.0)),
+        ("lineNumber", n(line as f64)), ("column", n(column)),
         ("target", s(if in_margin { "margin" } else { "contentEmpty" })),
         ("viewLine", n(line as f64)),
     ]).into()

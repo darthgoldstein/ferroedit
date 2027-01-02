@@ -358,7 +358,19 @@ const modelSettings = (options) => ({ ...options, defaultEOL: IS_WINDOWS ? 2 : 1
 
 const { CursorChangeReason, TrackedRangeStickiness } = enums;
 
+/** The decoration of a snippet tabstop (`OneSnippet._decor`). */
+function snippetMarkOptions(active, finish) {
+  return {
+    description: `snippet-placeholder-${finish ? (active ? 3 : 4) : (active ? 1 : 2)}`,
+    className: finish ? 'finish-snippet-placeholder' : 'snippet-placeholder',
+    // 0 AlwaysGrowsWhenTypingAtEdges, 1 NeverGrowsWhenTypingAtEdges.
+    stickiness: active && !finish ? 0 : 1,
+  };
+}
+
 let editorCount = 0;
+/** Counts `editor.remeasureFonts()`, which makes every editor read its font again. */
+let fontEpoch = 0;
 const editors = new Set();
 const editorAdded = new Emitter();
 
@@ -5375,14 +5387,28 @@ export class StandaloneEditor {
     if (options.ariaLabel) this.updateOptions({ ariaLabel: options.ariaLabel });
   }
   applyFontInfo(target) { applyFontInfoTo(target, this.getFontInfo()); }
+  /** The font the view draws with (`BareFontInfo`). */
+  #fontSettings() {
+    const ligatures = this.#options.fontLigatures;
+    return {
+      fontFamily: this.#options.fontFamily,
+      defaultFontFamily: EDITOR_FONT_DEFAULTS.fontFamily,
+      fontWeight: String(this.#options.fontWeight ?? 'normal'),
+      fontSize: this.#zoomedFontSize(),
+      fontFeatureSettings: typeof ligatures === 'string' ? ligatures
+        : ligatures ? '"liga" on, "calt" on' : '"liga" off, "calt" off',
+      fontVariationSettings: typeof this.#options.fontVariations === 'string'
+        ? this.#options.fontVariations : 'normal',
+      letterSpacing: this.#options.letterSpacing || 0,
+      lineHeight: this.#lineHeight(),
+    };
+  }
   #fontMetrics() {
-    const key = `${this.#options.fontFamily}|${this.#options.fontSize || 14}|${this.#options.letterSpacing || 0}`;
+    const settings = JSON.stringify(this.#fontSettings());
+    const key = `${fontEpoch}|${settings}`;
     if (this.#fontMetricsCache?.key !== key) {
       this.#fontMetricsCache = {
-        key,
-        metrics: JSON.parse(this.#rustView.remeasureFonts(
-          this.#options.fontFamily, this.#options.fontSize || 14,
-          this.#options.letterSpacing || 0)),
+        key, metrics: JSON.parse(this.#rustView.remeasureFonts(settings, fontEpoch)),
       };
     }
     return this.#fontMetricsCache.metrics;
@@ -5391,23 +5417,16 @@ export class StandaloneEditor {
 
   getFontInfo() {
     const metrics = this.#fontMetrics();
-    const ligatures = this.#options.fontLigatures;
+    const { defaultFontFamily, ...settings } = this.#fontSettings();
     return new FontInfo({
       pixelRatio: window.devicePixelRatio || 1,
-      fontFamily: this.#options.fontFamily,
-      fontWeight: String(this.#options.fontWeight ?? 'normal'),
-      fontSize: this.#zoomedFontSize(),
-      fontFeatureSettings: typeof ligatures === 'string' ? ligatures
-        : ligatures ? '"liga" on, "calt" on' : '"liga" off, "calt" off',
-      fontVariationSettings: typeof this.#options.fontVariations === 'string'
-        ? this.#options.fontVariations : 'normal',
-      lineHeight: this.#lineHeight(), letterSpacing: this.#options.letterSpacing || 0,
+      ...settings,
       isMonospace: metrics.isMonospace,
       typicalHalfwidthCharacterWidth: metrics.charWidth,
       typicalFullwidthCharacterWidth: metrics.fullWidth,
-      canUseHalfwidthRightwardsArrow: false,
-      spaceWidth: metrics.spaceWidth, middotWidth: metrics.charWidth,
-      wsmiddotWidth: metrics.charWidth, maxDigitWidth: metrics.digitWidth,
+      canUseHalfwidthRightwardsArrow: metrics.halfwidthArrow,
+      spaceWidth: metrics.spaceWidth, middotWidth: metrics.middotWidth,
+      wsmiddotWidth: metrics.wsmiddotWidth, maxDigitWidth: metrics.digitWidth,
     }, true);
   }
   writeScreenReaderContent(reason) { return undefined; }
@@ -7378,8 +7397,10 @@ export class StandaloneEditor {
     const now = new Date();
     const overwriteAfter = options.overwriteAfter ?? 0;
     const session = new SnippetSession(model.core, template, {
-      path: model.uri.path || '',
-      clipboard: options.clipboard ?? '',
+      path: (model.uri.scheme === 'file' ? model.uri.fsPath : model.uri.path) || '',
+      fsPath: model.uri.fsPath || '',
+      clipboard: options.clipboard ?? options.clipboardText ?? '',
+      spread: (this.#options.multiCursorPaste ?? 'spread') === 'spread',
       now: {
         year: now.getFullYear(),
         month: now.getMonth() + 1,
@@ -7390,6 +7411,8 @@ export class StandaloneEditor {
         second: now.getSeconds(),
         millisecond: now.getMilliseconds(),
         unixMillis: now.getTime(),
+        timezoneOffset: now.getTimezoneOffset(),
+        timezoneName: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
       overwriteBefore: options.overwriteBefore ?? 0,
       overwriteAfter,
@@ -7407,6 +7430,8 @@ export class StandaloneEditor {
           randomHex: Array.from(
             { length: 6 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join(''),
           uuid: crypto.randomUUID?.() ?? '',
+          startLine: selection.selectionStartLineNumber,
+          startColumn: selection.selectionStartColumn,
         };
       }),
     });
@@ -7422,15 +7447,10 @@ export class StandaloneEditor {
     // under way goes on (choice accept).
     if (session.tabstops === 0) return;
     const ids = this.deltaDecorations([], plan.marks.map((mark) => ({
-      range: new Range(...mark.range),
-      options: {
-        description: `snippet-placeholder-${mark.level}`,
-        className: mark.finish ? 'finish-snippet-placeholder' : 'snippet-placeholder',
-        stickiness: 0, // AlwaysGrowsWhenTypingAtEdges
-      },
+      range: new Range(...mark.range), options: snippetMarkOptions(false, mark.finish),
     })));
     session.startAt(model.getVersionId());
-    this.#snippet = { session, ids, moving: false };
+    this.#snippet = { session, ids, finish: plan.marks.map((mark) => mark.finish), moving: false };
     this.#snippetMove(1);
   }
 
@@ -7452,6 +7472,10 @@ export class StandaloneEditor {
       return false;
     }
     const ranges = this.#snippetGroupRanges(snippet, move.group);
+    // Only the tabstops the cursors are at grow with what is typed at their edges.
+    const active = new Set(snippet.session.activeMarks(move.group));
+    this.changeDecorations((accessor) => snippet.ids.forEach((id, mark) => accessor
+      .changeDecorationOptions(id, snippetMarkOptions(active.has(mark), snippet.finish[mark]))));
     snippet.moving = true;
     this.setSelections(ranges.length ? ranges : [this.getSelection()], 'api');
     snippet.moving = false;
@@ -14692,11 +14716,12 @@ export class StandaloneEditor {
         void this.#pasteAs({ providerId: 'text' });
         return true;
       case 'editor.action.clipboardCopyWithSyntaxHighlightingAction':
+        this.#copyWithSyntaxHighlighting();
+        return true;
       case 'editor.action.inspectTokens':
       case 'editor.action.forceRetokenize':
       case 'editor.action.debugEditorGpuRenderer':
-        // Registered as Monaco registers them; copy-with-syntax
-        // needs the clipboard HTML path, and the developer actions
+        // Registered as Monaco registers them; the developer actions
         // need the token inspector / GPU renderer (recorded gaps).
         return true;
       default:
@@ -19301,9 +19326,8 @@ export class StandaloneEditor {
       themeBase: info.base,
       background: colors.get('editor.background') || '',
       foreground: colors.get('editor.foreground') || '',
-      fontFamily: o.fontFamily,
-      fontSize: this.#zoomedFontSize(),
-      letterSpacing: o.letterSpacing || 0,
+      font: this.#fontSettings(),
+      fontEpoch,
       tabSize: this.#tabSize || o.tabSize || 4,
       ariaLabel: o.ariaLabel === undefined ? 'Editor content' : o.ariaLabel,
       readOnly: !!o.readOnly,
@@ -20349,10 +20373,8 @@ export class StandaloneEditor {
     const { text, ...copied } = this.#core.getCopyData(IS_WINDOWS);
     const metadata = { version: 1, id: crypto.randomUUID?.() ?? String(Math.random()), ...copied, mode: null };
     lastCopy = { text: IS_FIREFOX ? text.replace(/\r\n/g, '\n') : text, metadata };
-    let html = '';
-    if (this.#options.copyWithSyntaxHighlighting !== false && this.#model) {
-      html = this.#copyHtml(text);
-    }
+    const html = this.#copyHtml(text);
+    if (html) metadata.mode = this.#model.getLanguageId();
     const copyMetadata = this.#pasteAsEnabled() ? JSON.stringify({
       defaultPastePayload: {
         multicursorText: copied.multicursorText ?? null,
@@ -20364,20 +20386,32 @@ export class StandaloneEditor {
     return { text, html, metadata: JSON.stringify(metadata), copyMetadata };
   }
 
-  /** `copyWithSyntaxHighlighting`: Monaco's HTML copy format. */
+  /** The HTML beside a copied text, as `copyWithSyntaxHighlighting` asks for. */
   #copyHtml(text) {
-    const info = currentThemeInfo();
-    const colors = new Map(info.colors);
-    const fg = colors.get('editor.foreground') || '#d4d4d4';
-    const bg = colors.get('editor.background') || '#1e1e1e';
-    const o = this.#options;
-    const sel = this.getSelection();
-    const lines = [];
-    for (let ln = sel.startLineNumber; ln <= sel.endLineNumber; ln++) {
-      lines.push(colorizeModelLine(this.#model, ln, { tabSize: this.#tabSize || 4 }));
-    }
-    const body = lines.length ? lines.join('<br>') : escapeHtml(text).replace(/\n/g, '<br>');
-    return `<div style="color: ${fg};background-color: ${bg};font-family: ${o.fontFamily};font-weight: normal;font-size: ${o.fontSize || 14}px;line-height: ${this.#lineHeight()}px;white-space: pre;">${body}</div>`;
+    const wanted = this.#forceRichCopy
+      || (this.#options.copyWithSyntaxHighlighting !== false && text.length < 65536);
+    const selections = this.#model ? this.getSelections() : null;
+    if (!wanted || selections?.length !== 1) return '';
+    const [s] = selections;
+    registerEditorContainer(document.body);
+    return this.#model.core.copyHtml(s.startLineNumber, s.startColumn, s.endLineNumber, s.endColumn,
+      this.#options.emptySelectionClipboard !== false, IS_WINDOWS, JSON.stringify({
+        family: this.#options.fontFamily,
+        defaultFamily: EDITOR_FONT_DEFAULTS.fontFamily,
+        weight: String(this.#options.fontWeight ?? 'normal'),
+        size: this.#options.fontSize || 14,
+        lineHeight: this.#lineHeight(),
+      })) ?? '';
+  }
+
+  /** Set while "Copy with Syntax Highlighting" copies, whatever the option says. */
+  #forceRichCopy = false;
+  #copyWithSyntaxHighlighting() {
+    if (!this.#model || (this.#options.emptySelectionClipboard === false && this.getSelection().isEmpty())) return;
+    this.#forceRichCopy = true;
+    this.focus();
+    document.execCommand('copy');
+    this.#forceRichCopy = false;
   }
 
   // -- dropOrPasteInto (`copyPasteController.js`,
@@ -20879,7 +20913,10 @@ export const monaco = {
       initializeServices({});
       return setTheme(themeName);
     },
-    remeasureFonts: () => { for (const editor of editors) editor.render(true); },
+    remeasureFonts: () => {
+      fontEpoch++;
+      for (const editor of editors) editor.render(true);
+    },
     addCommand: (descriptor) => registerCommandService(descriptor.id, descriptor),
     addEditorAction: (descriptor) => { globalActions.push(descriptor); for (const editor of editors) editor.addAction(descriptor); return { dispose: () => { const i = globalActions.indexOf(descriptor); if (i >= 0) globalActions.splice(i, 1); } }; },
     addKeybindingRule: (rule) => addKeybindingRuleService(rule),

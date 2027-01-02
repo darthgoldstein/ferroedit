@@ -47,9 +47,17 @@ pub enum AutoScope {
     Multiline,
 }
 
+/// `TextModel._MODEL_SYNC_LIMIT`: past this length Monaco leaves the shared find text alone.
+const SYNC_LIMIT: usize = 50 * 1024 * 1024;
+
+thread_local! {
+    /// The find text that editors with `find.globalFindClipboard` share, as the standalone clipboard
+    /// service keeps it (`readFindText`, `writeFindText`).
+    static FIND_CLIPBOARD: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The editor's `find` option (`EditorFind` in `editorOptions.js`), as far as
-/// the contribution reads it. `globalFindClipboard` is macOS-only and needs
-/// the clipboard service, so it is not kept.
+/// the contribution reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FindOptions {
     pub cursor_move_on_type: bool,
@@ -59,6 +67,7 @@ pub struct FindOptions {
     pub add_extra_space_on_top: bool,
     pub loop_: bool,
     pub close_on_result: bool,
+    pub global_find_clipboard: bool,
     pub history: bool,
     pub replace_history: bool,
 }
@@ -73,6 +82,7 @@ impl Default for FindOptions {
             add_extra_space_on_top: true,
             loop_: true,
             close_on_result: false,
+            global_find_clipboard: false,
             history: true,
             replace_history: true,
         }
@@ -1112,6 +1122,7 @@ impl Editor {
         seed: Option<bool>, // Some(multiple)
         seed_from_non_empty_only: bool,
         update_scope: bool,
+        from_clipboard: bool,
         new_state: FindChange,
         outcome: &mut FindOutcome,
     ) {
@@ -1125,6 +1136,16 @@ impl Editor {
                 } else {
                     change.search = Some(text);
                 }
+            }
+        }
+        if from_clipboard
+            && self.contrib.options.find.global_find_clipboard
+            && self.model.length() <= SYNC_LIMIT
+            && change.search.as_ref().map_or(true, |text| text.is_empty())
+        {
+            let shared = FIND_CLIPBOARD.with(|text| text.borrow().clone());
+            if !shared.is_empty() {
+                change.search = Some(shared);
             }
         }
         if force_replace || change.replace_revealed == Some(true) {
@@ -1152,6 +1173,13 @@ impl Editor {
         // The new find model researches on creation, with the state's scope.
         let scope = self.contrib.find.search_scope.clone();
         self.find_research(false, Some(scope), outcome);
+    }
+
+    /// `setGlobalBufferTerm`.
+    fn write_find_clipboard(&self) {
+        if self.contrib.options.find.global_find_clipboard && self.model.length() <= SYNC_LIMIT {
+            FIND_CLIPBOARD.with(|text| text.borrow_mut().clone_from(&self.contrib.find.search));
+        }
     }
 
     fn dispose_find_model(&mut self) {
@@ -1188,6 +1216,11 @@ impl Editor {
             if state.search != *search {
                 state.search = search.clone();
                 search_changed = true;
+                if self.contrib.options.find.global_find_clipboard
+                    && self.model.length() <= SYNC_LIMIT
+                {
+                    FIND_CLIPBOARD.with(|text| text.borrow_mut().clone_from(search));
+                }
             }
         }
         if let Some(replace) = &change.replace {
@@ -1432,6 +1465,7 @@ impl Editor {
                 self.contrib.options.find.seed_search_string_from_selection
                     == SeedMode::Selection,
                 update_scope,
+                true,
                 FindChange::default(),
                 outcome,
             );
@@ -1458,6 +1492,7 @@ impl Editor {
                             .then_some(false),
                         options.seed_search_string_from_selection == SeedMode::Selection,
                         update_scope,
+                        true,
                         FindChange::default(),
                         &mut outcome,
                     );
@@ -1483,9 +1518,11 @@ impl Editor {
                         seed.then_some(false),
                         options.seed_search_string_from_selection == SeedMode::Selection,
                         update_scope,
+                        args.search_string.is_none(),
                         change,
                         &mut outcome,
                     );
+                    self.write_find_clipboard();
                     outcome.focus = FindFocus::FindInput;
                 }
                 "actions.findWithSelection" => {
@@ -1495,9 +1532,11 @@ impl Editor {
                         Some(true),
                         false,
                         update_scope,
+                        false,
                         FindChange::default(),
                         &mut outcome,
                     );
+                    self.write_find_clipboard();
                 }
                 "editor.action.startFindReplaceAction" => {
                     if self.ensure_writable().is_err() {
@@ -1519,6 +1558,7 @@ impl Editor {
                         seed.then_some(false),
                         options.seed_search_string_from_selection == SeedMode::Selection,
                         update_scope,
+                        options.seed_search_string_from_selection != SeedMode::Never,
                         FindChange::default(),
                         &mut outcome,
                     );
@@ -1567,6 +1607,7 @@ impl Editor {
                             None,
                             false,
                             update_scope,
+                            false,
                             FindChange::default(),
                             &mut outcome,
                         );

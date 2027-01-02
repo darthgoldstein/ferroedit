@@ -67,6 +67,7 @@ mod piece_tree;
 mod position;
 pub mod rename;
 pub mod rename_session;
+pub mod rich_copy;
 pub mod semantic_tokens;
 mod shared_model;
 pub mod goto;

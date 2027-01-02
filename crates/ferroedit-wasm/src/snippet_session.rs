@@ -56,6 +56,26 @@ pub struct SnippetSession {
     tabstops: usize,
 }
 
+/// The comment tokens a language's configuration names.
+fn comments(language: &str) -> ss::Comments {
+    let registry = ferroedit_core::monarch::bundled_registry();
+    registry.request_basic_language(language);
+    let config = registry.conf(language);
+    let comments = config.as_ref().and_then(|c| c.get("comments"));
+    let units = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(|text| text.encode_utf16().collect::<Vec<u16>>())
+    };
+    let line = comments.and_then(|c| c.get("lineComment"));
+    let block = comments.and_then(|c| c.get("blockComment"));
+    ss::Comments {
+        line: units(line.and_then(|l| l.get("comment")).or(line)),
+        block_start: units(block.and_then(|b| b.get(0))),
+        block_end: units(block.and_then(|b| b.get(1))),
+    }
+}
+
 #[wasm_bindgen(js_class = SnippetSession)]
 impl SnippetSession {
     /// `input` is `{ cursors, path, clipboard, now, overwriteBefore,
@@ -66,7 +86,11 @@ impl SnippetSession {
         let now = field(input, "now");
         let around = ss::Surroundings {
             path: string(input, "path"),
+            fs_path: string(input, "fsPath"),
             clipboard: units(input, "clipboard"),
+            spread_clipboard: field(input, "spread").is_truthy(),
+            timezone_offset: number(&now, "timezoneOffset") as i64,
+            timezone_name: string(&now, "timezoneName"),
             clock: ss::Clock {
                 year: number(&now, "year") as i64,
                 month: number(&now, "month") as u32,
@@ -95,6 +119,11 @@ impl SnippetSession {
                     random: string(&cursor, "random"),
                     random_hex: string(&cursor, "randomHex"),
                     uuid: string(&cursor, "uuid"),
+                    // `selectionStart`: where the selection was begun.
+                    comments: comments(&model.language_at(
+                        number(&cursor, "startLine") as usize,
+                        number(&cursor, "startColumn") as usize,
+                    )),
                 }
             })
             .collect();
@@ -118,7 +147,7 @@ impl SnippetSession {
     }
 
     /// `{ edits: [{range, text}], selections, trivial, marks:
-    /// [{range, level, finish}] }`, ranges as four numbers.
+    /// [{range, finish}] }`, ranges as four numbers.
     pub fn plan(&self) -> JsValue {
         let edits: Array = self
             .plan
@@ -136,7 +165,6 @@ impl SnippetSession {
             .map(|mark| {
                 object(&[
                     ("range", range(mark.range)),
-                    ("level", mark.level.into()),
                     ("finish", mark.finish.into()),
                 ])
             })
@@ -158,6 +186,16 @@ impl SnippetSession {
     #[wasm_bindgen(js_name = startAt)]
     pub fn start_at(&mut self, version: f64) {
         self.walk.set_version(version as i64);
+    }
+
+    /// The marks that are active with the group at `place`: its own, and those they are nested in.
+    #[wasm_bindgen(js_name = activeMarks)]
+    pub fn active_marks(&self, place: usize) -> Vec<u32> {
+        let own = self.walk.group(place).map_or(&[][..], |group| &group.marks);
+        own.iter()
+            .chain(own.iter().flat_map(|&mark| &self.plan.marks[mark].enclosing))
+            .map(|&mark| mark as u32)
+            .collect()
     }
 
     /// The marks of the group at `place` (`undefined` for the current

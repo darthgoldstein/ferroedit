@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::suggest::{expand_snippet, SnippetPlaceholder};
+use crate::suggest::{expand_snippet_at, Insertion};
 
 /// `[startLine, startColumn, endLine, endColumn]`.
 pub type Range4 = [i64; 4];
@@ -28,9 +28,25 @@ pub struct Clock {
 /// What a snippet's variables resolve from, apart from the cursor.
 #[derive(Debug, Default)]
 pub struct Surroundings {
+    /// The model URI's label: its file system path for a `file` URI, its path otherwise.
     pub path: String,
+    /// The URI's `fsPath`.
+    pub fs_path: String,
     pub clipboard: Vec<u16>,
+    /// `multiCursorPaste: 'spread'`.
+    pub spread_clipboard: bool,
     pub clock: Clock,
+    /// `Date.getTimezoneOffset`: the minutes UTC is ahead of the local time.
+    pub timezone_offset: i64,
+    pub timezone_name: String,
+}
+
+/// The comment tokens of the language at a cursor.
+#[derive(Debug, Default)]
+pub struct Comments {
+    pub line: Option<Vec<u16>>,
+    pub block_start: Option<Vec<u16>>,
+    pub block_end: Option<Vec<u16>>,
 }
 
 /// One cursor the snippet is inserted at.
@@ -45,6 +61,7 @@ pub struct Cursor {
     pub random: String,
     pub random_hex: String,
     pub uuid: String,
+    pub comments: Comments,
 }
 
 const DAYS: [&str; 7] =
@@ -54,40 +71,69 @@ const MONTHS: [&str; 12] = [
     "October", "November", "December",
 ];
 
+/// `dirname` of a POSIX path.
+fn dirname(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(0) => "/",
+        Some(slash) => &trimmed[..slash],
+        None if path.starts_with('/') => "/",
+        None => ".",
+    }
+}
+
+/// `basename` of a POSIX path.
+fn basename(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    trimmed.rfind('/').map_or(trimmed, |slash| &trimmed[slash + 1..])
+}
+
+/// The variables that have a value at a cursor (`snippetVariables.js`). A name that is left out keeps
+/// its default.
 fn variables(
     around: &Surroundings,
     cursor: &Cursor,
     index: usize,
+    count: usize,
     line: &[u16],
 ) -> HashMap<String, Vec<u16>> {
     let clock = around.clock;
-    let path = around.path.as_str();
-    let segments: Vec<&str> = path.split('/').collect();
-    let filename = segments.last().copied().unwrap_or("");
-    let base = filename.rfind('.').map_or(filename, |dot| &filename[..dot]);
-    let directory = segments[..segments.len() - 1].join("/");
-    let directory_base =
-        segments.len().checked_sub(2).map_or("", |parent| segments[parent]);
+    let filename = basename(&around.fs_path);
+    let base = match filename.rfind('.') {
+        Some(dot) if dot > 0 => &filename[..dot],
+        _ => filename,
+    };
+    let (directory, directory_base) = if dirname(&around.fs_path) == "." {
+        ("", "")
+    } else {
+        (dirname(&around.path), basename(dirname(&around.fs_path)))
+    };
     let day = DAYS[clock.weekday as usize % 7];
     let month = MONTHS[(clock.month.max(1) as usize - 1) % 12];
     let text = |value: &str| value.encode_utf16().collect::<Vec<u16>>();
     let two = |value: u32| text(&format!("{value:02}"));
     let line_number = cursor.position.0;
+    let offset = around.timezone_offset.unsigned_abs();
+    let timezone = format!(
+        "{}{:02}:{:02}",
+        if around.timezone_offset > 0 { '-' } else { '+' },
+        offset / 60,
+        offset % 60
+    );
     let mut out = HashMap::new();
     for (name, value) in [
-        ("SELECTION", cursor.selected.clone()),
-        ("TM_SELECTED_TEXT", cursor.selected.clone()),
         ("TM_CURRENT_LINE", line.to_vec()),
-        ("TM_CURRENT_WORD", cursor.word.clone()),
         ("TM_LINE_INDEX", text(&(line_number - 1).to_string())),
         ("TM_LINE_NUMBER", text(&line_number.to_string())),
         ("TM_FILENAME", text(filename)),
         ("TM_FILENAME_BASE", text(base)),
-        ("TM_DIRECTORY", text(&directory)),
+        ("TM_DIRECTORY", text(directory)),
         ("TM_DIRECTORY_BASE", text(directory_base)),
-        ("TM_FILEPATH", text(path)),
-        ("RELATIVE_FILEPATH", text(path.strip_prefix('/').unwrap_or(path))),
-        ("CLIPBOARD", around.clipboard.clone()),
+        ("TM_FILEPATH", text(&around.path)),
+        ("RELATIVE_FILEPATH", text(&around.path)),
+        // The standalone editor's workspace is one folder without a name.
+        ("WORKSPACE_NAME", Vec::new()),
+        ("WORKSPACE_FOLDER", text("/")),
         ("CURRENT_YEAR", text(&clock.year.to_string())),
         ("CURRENT_YEAR_SHORT", two((clock.year % 100) as u32)),
         ("CURRENT_MONTH", two(clock.month)),
@@ -102,6 +148,8 @@ fn variables(
         ("CURRENT_MONTH_NAME_SHORT", text(&month[..3])),
         ("CURRENT_SECONDS_UNIX", text(&clock.unix_millis.div_euclid(1000).to_string())),
         ("CURRENT_MILLISECONDS_UNIX", text(&clock.unix_millis.to_string())),
+        ("CURRENT_TIMEZONE_OFFSET", text(&timezone)),
+        ("CURRENT_TIMEZONE_NAME", text(&around.timezone_name)),
         ("RANDOM", text(&cursor.random)),
         ("RANDOM_HEX", text(&cursor.random_hex)),
         ("UUID", text(&cursor.uuid)),
@@ -110,7 +158,40 @@ fn variables(
     ] {
         out.insert(name.to_string(), value);
     }
+    // These have no value where there is nothing to give.
+    let clipboard = clipboard_for(around, index, count);
+    for (name, value) in [
+        ("SELECTION", Some(cursor.selected.clone())),
+        ("TM_SELECTED_TEXT", Some(cursor.selected.clone())),
+        ("TM_CURRENT_WORD", Some(cursor.word.clone())),
+        ("CLIPBOARD", clipboard),
+        ("LINE_COMMENT", cursor.comments.line.clone()),
+        ("BLOCK_COMMENT_START", cursor.comments.block_start.clone()),
+        ("BLOCK_COMMENT_END", cursor.comments.block_end.clone()),
+    ] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            out.insert(name.to_string(), value);
+        }
+    }
     out
+}
+
+/// The clipboard text one cursor gets: with `spread`, a line each when there are as many as cursors.
+fn clipboard_for(around: &Surroundings, index: usize, count: usize) -> Option<Vec<u16>> {
+    let text = &around.clipboard;
+    if text.is_empty() {
+        return None;
+    }
+    if around.spread_clipboard {
+        let lines: Vec<&[u16]> = text
+            .split(|&unit| unit == 10 || unit == 13)
+            .filter(|line| !line.iter().all(|&unit| is_space(unit)))
+            .collect();
+        if lines.len() == count {
+            return Some(lines[index].to_vec());
+        }
+    }
+    Some(text.clone())
 }
 
 /// `\s` in a JavaScript pattern.
@@ -127,59 +208,6 @@ fn leading_space(text: &[u16]) -> usize {
 
 fn lines(text: &[u16]) -> Vec<&[u16]> {
     text.split(|&unit| unit == u16::from(b'\n')).collect()
-}
-
-/// `adjustWhitespace`: every line's indentation normalized, the lines
-/// after the first also indented like the line they go into, and the
-/// placeholders moved to match.
-fn indent(
-    text: &[u16],
-    leading: &[u16],
-    normalize: &impl Fn(&[u16]) -> Vec<u16>,
-    placeholders: &mut [SnippetPlaceholder],
-) -> Vec<u16> {
-    let original = lines(text);
-    let adjusted: Vec<Vec<u16>> = original
-        .iter()
-        .enumerate()
-        .map(|(index, &line)| {
-            if index == 0 {
-                normalize(line)
-            } else {
-                normalize(&[leading, line].concat())
-            }
-        })
-        .collect();
-    let joined = adjusted.join(&u16::from(b'\n'));
-    let map = |offset: usize| {
-        let mut remaining = offset;
-        let mut out = 0;
-        for (before, after) in original.iter().zip(&adjusted) {
-            if remaining <= before.len() {
-                let old_space = leading_space(before);
-                let new_space = leading_space(after);
-                let column = if remaining <= old_space {
-                    if old_space == 0 {
-                        remaining
-                    } else {
-                        (remaining as f64 * new_space as f64 / old_space as f64 + 0.5) as usize
-                    }
-                } else {
-                    new_space + (remaining - old_space)
-                };
-                return out + column.min(after.len());
-            }
-            remaining -= before.len() + 1;
-            out += after.len() + 1;
-        }
-        joined.len()
-    };
-    for placeholder in placeholders {
-        for range in &mut placeholder.ranges {
-            *range = (map(range.0), map(range.1));
-        }
-    }
-    joined
 }
 
 /// The range of `text[from..to]` once `text` is inserted at `start`.
@@ -207,10 +235,10 @@ pub struct Edit {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Mark {
     pub range: Range4,
-    /// `description` counts the tabstops from 1 to 4.
-    pub level: u32,
     /// The final tabstop's class.
     pub finish: bool,
+    /// The marks of the placeholders this one is nested in.
+    pub enclosing: Vec<usize>,
 }
 
 /// The tabstops of one index, as positions in the marks.
@@ -229,7 +257,7 @@ pub struct Plan {
     pub selections: Vec<Range4>,
     /// No tabstop to visit: nothing to walk.
     pub trivial: bool,
-    /// The first cursor's placeholders, which are the ones tracked.
+    /// The placeholders of every cursor's insertion, which are tracked.
     pub marks: Vec<Mark>,
 }
 
@@ -239,6 +267,31 @@ fn order(index: u32) -> u64 {
         u64::MAX
     } else {
         u64::from(index)
+    }
+}
+
+/// The column of a line's first character that is not a space or a tab, or 0.
+fn first_non_blank(line: &[u16]) -> usize {
+    line.iter().position(|&c| c != 9 && c != 32).map_or(0, |at| at + 1)
+}
+
+/// `adjustSelection`: the range around the cursor that `before` and `after` reach, or its selection.
+fn reach(cursor: &Cursor, before: i64, after: i64, length: i64) -> Range4 {
+    if before == 0 && after == 0 {
+        return cursor.selection;
+    }
+    let (line, column) = cursor.position;
+    let clamp = |column: i64| column.clamp(1, length + 1);
+    [line, clamp(column - before), line, clamp(column + after)]
+}
+
+/// Where a position ends up after the replacements before it: `old` and `new` are where the last one
+/// ended before and after.
+fn shifted(at: (i64, i64), old: (i64, i64), new: (i64, i64)) -> (i64, i64) {
+    if at.0 == old.0 {
+        (new.0, new.1 + at.1 - old.1)
+    } else {
+        (at.0 + new.0 - old.0, at.1)
     }
 }
 
@@ -256,44 +309,77 @@ pub fn insert(
     normalize: impl Fn(&[u16]) -> Vec<u16>,
 ) -> (Plan, Vec<Group>) {
     let (before, after) = overwrite;
+    let text_of = |range: Range4| {
+        let line = line_of(range[0]);
+        let from = ((range[1] - 1).max(0) as usize).min(line.len());
+        let to = ((range[3] - 1).max(0) as usize).min(line.len()).max(from);
+        line[from..to].to_vec()
+    };
+    let around_cursor = |cursor: &Cursor, before, after| {
+        reach(cursor, before, after, line_of(cursor.position.0).len() as i64)
+    };
+    // A further cursor is widened only where it has the text that the first one replaces.
+    let first_before = cursors
+        .first()
+        .map(|cursor| text_of(around_cursor(cursor, before, 0)));
+    let first_after = cursors
+        .first()
+        .map(|cursor| text_of(around_cursor(cursor, 0, after)));
+    let first_indent = cursors
+        .first()
+        .map(|cursor| first_non_blank(&line_of(cursor.position.0)));
+
     let mut edits = Vec::new();
-    let mut all: Vec<((i64, i64), Vec<u16>, Vec<SnippetPlaceholder>)> = Vec::new();
+    let mut expanded_at = Vec::new();
     for (index, cursor) in cursors.iter().enumerate() {
-        let (line, column) = cursor.position;
-        let range = if before != 0 || after != 0 {
-            [line, (column - before).max(1), line, column + after]
-        } else {
-            cursor.selection
-        };
-        let values = variables(around, cursor, index, &line_of(line));
-        let mut expanded = expand_snippet(template, &values);
-        if adjust_whitespace {
-            let into = line_of(range[0]);
-            let head = &into[..((range[1] - 1).max(0) as usize).min(into.len())];
-            let leading = &head[..leading_space(head)];
-            expanded.text =
-                indent(&expanded.text, leading, &normalize, &mut expanded.placeholders);
+        let mut from = around_cursor(cursor, before, 0);
+        let mut to = around_cursor(cursor, 0, after);
+        if first_before.as_ref() != Some(&text_of(from)) {
+            from = cursor.selection;
         }
+        if first_after.as_ref() != Some(&text_of(to)) {
+            to = cursor.selection;
+        }
+        let range = [from[0], from[1], to[2], to[3]];
+        let line = line_of(cursor.position.0);
+        let values = variables(around, cursor, index, cursors.len(), &line);
+        let into = line_of(range[0]);
+        let head = &into[..((range[1] - 1).max(0) as usize).min(into.len())];
+        let adjust = adjust_whitespace
+            || (index > 0 && first_indent != Some(first_non_blank(&line)));
+        let expanded = expand_snippet_at(
+            template,
+            &values,
+            Some(&Insertion {
+                leading: &head[..leading_space(head)],
+                adjust,
+                normalize: &normalize,
+            }),
+        );
         edits.push(Edit { range, text: expanded.text.clone() });
-        all.push(((range[0], range[1]), expanded.text, expanded.placeholders));
+        expanded_at.push(expanded);
     }
 
-    let mut selections = Vec::new();
+    // Where each insertion starts once those before it are in.
+    let mut order_of: Vec<usize> = (0..edits.len()).collect();
+    order_of.sort_by_key(|&i| edits[i].range);
+    let mut starts = vec![(0, 0); edits.len()];
+    let (mut old_end, mut new_end) = ((0, 0), (0, 0));
+    for i in order_of {
+        let range = edits[i].range;
+        let start = shifted((range[0], range[1]), old_end, new_end);
+        let end = offset_range(start, &edits[i].text, edits[i].text.len(), edits[i].text.len());
+        starts[i] = start;
+        old_end = (range[2], range[3]);
+        new_end = (end[0], end[1]);
+    }
+
     let mut marks = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
-    let mut first_stop = false;
-    if let Some((start, text, placeholders)) = all.first() {
-        let mut ordered: Vec<&SnippetPlaceholder> = placeholders.iter().collect();
-        ordered.sort_by_key(|placeholder| order(placeholder.index));
-        if let Some(first) = ordered.first().map(|placeholder| placeholder.index) {
-            first_stop = true;
-            for placeholder in ordered.iter().filter(|p| p.index == first) {
-                for &(from, to) in &placeholder.ranges {
-                    selections.push(offset_range(*start, text, from, to));
-                }
-            }
-        }
-        for placeholder in placeholders {
+    for (start, expanded) in starts.iter().zip(&expanded_at) {
+        // This insertion's marks, by index and where each starts.
+        let mut own: Vec<(u32, usize, usize)> = Vec::new();
+        for placeholder in &expanded.placeholders {
             let group = match groups.iter().position(|g| g.index == placeholder.index) {
                 Some(found) => &mut groups[found],
                 None => {
@@ -305,32 +391,45 @@ pub fn insert(
                     groups.last_mut().expect("just pushed")
                 }
             };
+            let enclosing: Vec<usize> = placeholder
+                .within
+                .iter()
+                .filter_map(|&(index, at)| {
+                    own.iter()
+                        .find(|&&(i, from, _)| i == index && from == at)
+                        .map(|&(_, _, mark)| mark)
+                })
+                .collect();
             for &(from, to) in &placeholder.ranges {
+                own.push((placeholder.index, from, marks.len()));
                 group.marks.push(marks.len());
                 marks.push(Mark {
-                    range: offset_range(*start, text, from, to),
-                    level: placeholder.index.saturating_add(1).min(4),
+                    range: offset_range(*start, &expanded.text, from, to),
                     finish: placeholder.index == 0,
+                    enclosing: enclosing.clone(),
                 });
             }
             if placeholder.choice.is_some() {
                 group.choice.clone_from(&placeholder.choice);
             }
         }
-        groups.sort_by_key(|group| order(group.index));
     }
-    if !first_stop {
-        selections = all
+    groups.sort_by_key(|group| order(group.index));
+    let selections = match groups.first() {
+        Some(first) => first.marks.iter().map(|&mark| marks[mark].range).collect(),
+        None => starts
             .iter()
-            .map(|(start, text, _)| offset_range(*start, text, text.len(), text.len()))
-            .collect();
-    }
-    let only_final_at_end = all.iter().all(|(_, text, placeholders)| {
-        placeholders
-            .iter()
-            .all(|p| p.index == 0 && p.ranges.iter().all(|range| range.1 == text.len()))
+            .zip(&expanded_at)
+            .map(|(start, e)| offset_range(*start, &e.text, e.text.len(), e.text.len()))
+            .collect(),
+    };
+    let only_final_at_end = expanded_at.iter().all(|expanded| {
+        expanded.placeholders.iter().all(|placeholder| {
+            placeholder.index == 0
+                && placeholder.ranges.iter().all(|&(_, to)| to == expanded.text.len())
+        })
     });
-    let trivial = (!first_stop || only_final_at_end) && after == 0;
+    let trivial = only_final_at_end && after == 0;
     (Plan { edits, selections, trivial, marks }, groups)
 }
 
@@ -435,7 +534,8 @@ mod tests {
             position: (1, column),
             ..Default::default()
         };
-        let around = Surroundings { path: "/a/b/c.test.ts".into(), ..Default::default() };
+        let path = String::from("/a/b/c.test.ts");
+        let around = Surroundings { fs_path: path.clone(), path, ..Default::default() };
         let line = units(line);
         insert(
             &units(template),
@@ -454,7 +554,7 @@ mod tests {
         assert_eq!(plan.edits[0].text, units("if (x) {\n  \t\n  }"));
         assert_eq!(plan.selections, [[1, 7, 1, 8]]);
         assert!(!plan.trivial);
-        assert_eq!(plan.marks[1], Mark { range: [2, 4, 2, 4], level: 1, finish: true });
+        assert_eq!(plan.marks[1], Mark { range: [2, 4, 2, 4], finish: true, enclosing: Vec::new() });
         let mut walk = Walk::new(groups, 5);
         assert_eq!(walk.step(1), Move::To { group: 0, finish: false });
         assert_eq!(walk.step(1), Move::To { group: 1, finish: true });

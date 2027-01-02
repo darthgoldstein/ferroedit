@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Font measurement conformance page</title>
+<style>body{margin:0}</style>
+<div id="monaco" style="position:absolute;top:0;left:0;width:600px;height:300px"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:600px;height:300px;display:none"></div>
+<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script type="module">
+  // A font that arrives after the editor was made, and `editor.remeasureFonts()`.
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
+  const loaded = new Promise((resolve) => {
+    require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
+    require(['vs/editor/editor.main'], () => resolve(window.monaco));
+  });
+  window.ready = Promise.all([ready(), loaded]);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const CASES = {
+    'late font': {},
+    'late font, wrapped': { options: { wordWrap: 'on' } },
+    'late font, letter spacing': { options: { letterSpacing: 2 } },
+    'bold with ligatures': { options: { fontWeight: 'bold', fontLigatures: true } },
+    'numbered weight and features': { options: { fontWeight: '600', fontLigatures: '"ss01"', fontVariations: "'wght' 500" } },
+  };
+  window.caseNames = Object.keys(CASES);
+
+  window.runCase = async (side, name) => {
+    const { options } = CASES[name];
+    const api = side === 'monaco' ? window.monaco : ferroedit;
+    for (const id of ['monaco', 'ferroedit']) {
+      document.getElementById(id).style.display = id === side ? '' : 'none';
+    }
+    // One family per run: a face that a page has loaded stays loaded.
+    const family = `Late ${side} ${name}`;
+    const model = api.editor.createModel(`const words = '${'iiii WWWW '.repeat(12)}';\nsecond line`, 'plaintext');
+    const editor = api.editor.create(document.getElementById(side), {
+      model, fontFamily: `'${family}', monospace`, fontSize: 14, lineHeight: 20,
+      minimap: { enabled: false }, ...options,
+    });
+    const style = () => {
+      const span = editor.getDomNode().querySelector('.view-line span span');
+      const computed = getComputedStyle(span);
+      return [computed.fontFamily.replace(family, 'Late'), computed.fontWeight, computed.fontSize, computed.fontFeatureSettings,
+        computed.fontVariationSettings, computed.letterSpacing, computed.lineHeight];
+    };
+    const read = () => {
+      const info = editor.getOption(api.editor.EditorOption.fontInfo);
+      return {
+        halfwidth: info.typicalHalfwidthCharacterWidth,
+        space: info.spaceWidth,
+        digit: info.maxDigitWidth,
+        monospace: info.isMonospace,
+        column: editor.getScrolledVisiblePosition({ lineNumber: 1, column: 60 }),
+        end: editor.getScrolledVisiblePosition({ lineNumber: 2, column: 8 }),
+        contentLeft: editor.getLayoutInfo().contentLeft,
+        text: style(),
+      };
+    };
+    await sleep(300);
+    const before = read();
+    const face = new FontFace(family, 'local("DejaVu Serif"), local("Liberation Serif"), local("Inter")');
+    document.fonts.add(await face.load());
+    api.editor.remeasureFonts();
+    await sleep(400);
+    const after = read();
+    editor.dispose();
+    model.dispose();
+    return { before, after };
+  };
+</script>

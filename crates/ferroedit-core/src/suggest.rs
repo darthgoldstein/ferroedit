@@ -1622,6 +1622,8 @@ pub struct SnippetPlaceholder {
     pub index: u32,
     pub ranges: Vec<(usize, usize)>,
     pub choice: Option<Vec<Vec<u16>>>,
+    /// The placeholders this one is nested in, each by its index and where it starts.
+    pub within: Vec<(u32, usize)>,
 }
 
 /// An expanded snippet: the text to insert and its placeholders, in
@@ -1644,6 +1646,104 @@ pub fn expand_snippet(
     template: &[u16],
     variables: &HashMap<String, Vec<u16>>,
 ) -> ExpandedSnippet {
+    expand_snippet_at(template, variables, None)
+}
+
+/// Where a snippet is inserted, for the whitespace it takes on there.
+pub struct Insertion<'a> {
+    /// The indentation of the line it goes into, up to where it starts.
+    pub leading: &'a [u16],
+    /// Whether the template's own lines are indented like that line (`adjustWhitespace`).
+    pub adjust: bool,
+    /// The model's `normalizeIndentation`.
+    pub normalize: &'a dyn Fn(&[u16]) -> Vec<u16>,
+}
+
+fn leading_blank(text: &[u16]) -> &[u16] {
+    let end = text.iter().position(|&c| c != 9 && c != 32).unwrap_or(text.len());
+    &text[..end]
+}
+
+/// `split(/\r\n|\r|\n/)`.
+fn text_lines(text: &[u16]) -> Vec<&[u16]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < text.len() {
+        if text[index] == 13 || text[index] == 10 {
+            lines.push(&text[start..index]);
+            if text[index] == 13 && text.get(index + 1) == Some(&10) {
+                index += 1;
+            }
+            start = index + 1;
+        }
+        index += 1;
+    }
+    lines.push(&text[start..]);
+    lines
+}
+
+/// `SnippetSession.adjustWhitespace`: the template's text, not what its variables stand for, gets the
+/// indentation of the line it goes into. `before` is the snippet's text up to the marker.
+fn adjust_text(markers: &mut [Marker], at: &Insertion, before: &mut Vec<u16>) {
+    for marker in markers {
+        match marker {
+            Marker::Text(value) => {
+                let lines = text_lines(value);
+                let mut adjusted = Vec::with_capacity(lines.len());
+                for (number, line) in lines.iter().enumerate() {
+                    let starts_line = number > 0 || matches!(before.last(), Some(10 | 13));
+                    adjusted.push(if starts_line {
+                        (at.normalize)(&[at.leading, line].concat())
+                    } else if before.is_empty() {
+                        (at.normalize)(line)
+                    } else {
+                        line.to_vec()
+                    });
+                }
+                *value = adjusted.join(&10);
+                before.extend(value.iter());
+            }
+            Marker::Placeholder { children, .. } | Marker::Variable { children, .. } => {
+                adjust_text(children, at, before)
+            }
+            Marker::Choice(options) => before.extend(options.first().into_iter().flatten()),
+        }
+    }
+}
+
+/// The selected text put in place of a variable: its further lines get the indentation the template
+/// has before the variable, beyond that of the line (`SelectionBasedVariableResolver`).
+fn indent_selection(value: &[u16], before: &[u16], leading: &[u16]) -> Vec<u16> {
+    let common = before
+        .iter()
+        .zip(leading)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let extra = &before[common..];
+    let mut out = Vec::with_capacity(value.len());
+    let mut index = 0;
+    while index < value.len() {
+        let c = value[index];
+        out.push(c);
+        index += 1;
+        if c == 13 || c == 10 {
+            if c == 13 && value.get(index) == Some(&10) {
+                out.push(10);
+                index += 1;
+            }
+            out.extend(extra);
+        }
+    }
+    out
+}
+
+/// `expand_snippet` for an insertion into a document.
+pub fn expand_snippet_at(
+    template: &[u16],
+    variables: &HashMap<String, Vec<u16>>,
+    insertion: Option<&Insertion>,
+) -> ExpandedSnippet {
     let mut parser = Parser {
         text: template,
         pos: 0,
@@ -1655,21 +1755,40 @@ pub fn expand_snippet(
         push_text(&mut markers, template[parser.pos..].to_vec());
     }
     fill_placeholder_defaults(&mut markers);
-    // Resolve variables.
-    fn resolve(markers: &mut [Marker], variables: &HashMap<String, Vec<u16>>) {
+    if let Some(at) = insertion {
+        if at.adjust {
+            adjust_text(&mut markers, at, &mut Vec::new());
+        }
+    }
+    // Resolve variables. `indented` is the indentation of the last line of text so far.
+    fn resolve(
+        markers: &mut [Marker],
+        variables: &HashMap<String, Vec<u16>>,
+        insertion: Option<&Insertion>,
+        indented: &mut Vec<u16>,
+    ) {
         for marker in markers.iter_mut() {
             match marker {
+                Marker::Text(value) => {
+                    if let Some(last) = text_lines(value).last() {
+                        *indented = leading_blank(last).to_vec();
+                    }
+                }
                 Marker::Variable {
                     name,
                     children,
                     transform,
                 } => {
-                    resolve(children, variables);
                     if let Some(value) = variables.get(name) {
-                        let value = match transform {
-                            Some(transform) => resolve_transform(transform, value),
-                            None => value.clone(),
-                        };
+                        let mut value = value.clone();
+                        if let Some(at) = insertion {
+                            if name == "SELECTION" || name == "TM_SELECTED_TEXT" {
+                                value = indent_selection(&value, indented, at.leading);
+                            }
+                        }
+                        if let Some(transform) = transform {
+                            value = resolve_transform(transform, &value);
+                        }
                         *marker = Marker::Text(value);
                     } else if let Some(transform) = transform {
                         let value = resolve_transform(transform, &[]);
@@ -1677,13 +1796,19 @@ pub fn expand_snippet(
                     }
                     // Unresolved with children: the children stay. Without:
                     // empty text.
+                    else {
+                        resolve(children, variables, insertion, indented);
+                    }
                 }
-                Marker::Placeholder { children, .. } => resolve(children, variables),
+                Marker::Placeholder { children, .. } => {
+                    resolve(children, variables, insertion, indented)
+                }
                 _ => {}
             }
         }
     }
-    resolve(&mut markers, variables);
+    let mut indented = insertion.map(|at| at.leading.to_vec()).unwrap_or_default();
+    resolve(&mut markers, variables, insertion, &mut indented);
     // Placeholder transforms apply to the placeholder's default value
     // (the value of the first placeholder with that index), as the
     // session's initial text does.
@@ -1758,6 +1883,7 @@ pub fn expand_snippet(
         markers: &[Marker],
         text: &mut Vec<u16>,
         placeholders: &mut Vec<SnippetPlaceholder>,
+        within: &mut Vec<(u32, usize)>,
     ) {
         for marker in markers {
             match marker {
@@ -1767,7 +1893,7 @@ pub fn expand_snippet(
                         text.extend(first);
                     }
                 }
-                Marker::Variable { children, .. } => flatten(children, text, placeholders),
+                Marker::Variable { children, .. } => flatten(children, text, placeholders, within),
                 Marker::Placeholder {
                     index, children, ..
                 } => {
@@ -1780,7 +1906,10 @@ pub fn expand_snippet(
                     } else {
                         None
                     };
-                    flatten(children, text, placeholders);
+                    let enclosing = within.clone();
+                    within.push((*index, start));
+                    flatten(children, text, placeholders, within);
+                    within.pop();
                     let end = text.len();
                     // Insert in document order of the placeholder start:
                     // nested placeholders were recorded first, so place
@@ -1799,13 +1928,14 @@ pub fn expand_snippet(
                             index: *index,
                             ranges: vec![(start, end)],
                             choice,
+                            within: enclosing,
                         },
                     );
                 }
             }
         }
     }
-    flatten(&markers, &mut text, &mut placeholders);
+    flatten(&markers, &mut text, &mut placeholders, &mut Vec::new());
     ExpandedSnippet { text, placeholders }
 }
 

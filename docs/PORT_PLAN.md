@@ -156,14 +156,14 @@ compared with the current build. Items that repeat across features are listed on
 | G-13 | Lists are not virtualised; no type-to-filter or drag-and-drop in the reference tree and quick input | 7 | Check |
 | G-14 | Breadcrumbs in the peek view; the peek preview is a full editor and does not track reference ranges | goto | Check |
 | G-15 | Markdown renderer subset in places that still use the core renderer | hover, code lens | Check |
-| G-16 | Suggest: snippet variables, nested snippet merging, overtyping capturer, word definition for locality, too-large models | suggest | Check |
+| G-16 | Suggest: snippet variables, nested snippet merging, overtyping capturer, word definition for locality, too-large models | suggest | Partly closed 2027-01-02 (`variables-run.cjs`, 23 cases): every snippet variable, whitespace of the template apart from its variables' values, and tabstops at every cursor, of which only the current ones grow. Still open: nested snippet merging, overtyping capturer, word definition for locality, too-large models, placeholder transforms on leaving a tabstop |
 | G-17 | Code actions: bulk-edit preview, file and workspace edits, snippet edits, version conflicts, fix-all special case | code actions | Check |
 | G-18 | Rename and word highlight: adaptive debounce, multi-editor highlight state, too-large exclusion | rename | Check |
 | G-19 | Formatting: glob matching is a subset, surrogate adjustment of invalid ranges, stable scroll | format | Check |
 | G-20 | Inline completions: `fontFamily` on the inline text, provider options, partial-accept word definitions, summary fields | inline | Check |
 | G-21 | Semantic tokens: pending edits reschedule instead of adjusting; span edit adjustment is an outline | semantic | Check |
 | G-22 | Sticky scroll context menu and modifier-click on sticky text; zone-widget marker, `setCssClass`, smooth reveal | sticky | Check |
-| G-23 | Copy with syntax highlighting, `globalFindClipboard`, `editor.remeasureFonts` | 4, 5, find | Check |
+| G-23 | Copy with syntax highlighting, `globalFindClipboard`, `editor.remeasureFonts` | 4, 5, find | Closed 2027-01-02 (`copy-run.cjs`, 19 cases; `find-run.cjs`, 6 cases; `fonts-run.cjs`, 5 cases) |
 | G-24 | Tokenization: lazy loading order, refused function actions, `getLanguages` copies, theme data read leniently | 3, 5 | Check |
 | G-25 | Layout info's minimap width differs; `setBanner` reserves no height; service overrides are not honoured | 9 | Check |
 | G-26 | Diff editor: breadcrumbs, structural diff, worker offload, moved-block compare, syntax tokens in deleted lines, word wrap | 8 | Moves to milestone 14 |
@@ -171,6 +171,7 @@ compared with the current build. Items that repeat across features are listed on
 | G-28 | Pixel parity is not gated for any widget | most of 7 | Check |
 | G-29 | Sticky lines from a folding provider come from the folding model; Monaco asks the providers again for them (also with folding off or the indentation strategy) | sticky | Check |
 | G-30 | Mouse column selection (Shift+Alt drag, the `columnSelection` option) was not wired up; a press with the multi-cursor modifier did not remove a cursor, its drag replaced the wrong one, and the empty space past a line's end was reported as text (found 2027-01-02) | none | Closed 2027-01-02 (`wrapcursor-run.cjs`, `mouse-run.cjs`). Still open: the middle-button column selection on platforms without a selection clipboard |
+| G-31 | `fontWeight`, `fontLigatures`, `fontVariations` and the fallback font family were not applied to the text, and fonts were measured by ten letters, not by Monaco's probes (found 2027-01-02) | none | Closed 2027-01-02 (`fonts-run.cjs`). Still open: the popups that take the family from the option alone |
 
 Already closed, with the notes still standing in the milestone entries: codicon glyphs, the painted
 minimap, overview ruler and section headers, the registered colour defaults, `FontInfo` and `EditorZoom`,

@@ -136,44 +136,167 @@ struct FontMetrics {
     full_width: f64,
     digit_width: f64,
     space_width: f64,
+    middot_width: f64,
+    wsmiddot_width: f64,
+    halfwidth_arrow: bool,
     is_monospace: bool,
 }
 
-fn measure_font(font_family: &str, font_size: f64, letter_spacing: f64) -> FontMetrics {
-    // Monaco measures with a canvas / DOM probe (`fontMeasurements` in
-    // base/browser/fonts.js): width of 'W' vs 'i' decides monospace, digit
-    // width from '0'..'9' max. Here: hidden span probe, same idea.
-    let doc = document();
-    let probe = el("span", "");
-    set_style(
-        &probe,
-        &format!(
-            "position:absolute;visibility:hidden;white-space:pre;font-family:{};font-size:{}px;letter-spacing:{}px;",
-            font_family, font_size, letter_spacing
-        ),
-    );
-    let body = doc.body().unwrap();
-    let _ = body.append_child(&probe);
-    let width_of = |text: &str| -> f64 {
-        probe.set_text_content(Some(text));
-        probe.get_bounding_client_rect().width()
-    };
-    let char_width = width_of("mmmmmmmmmm") / 10.0;
-    let narrow = width_of("iiiiiiiiii") / 10.0;
-    let digit_width = (0..10)
-        .map(|d| width_of(&d.to_string()))
-        .fold(0.0f64, f64::max);
-    let space_width = width_of("          ") / 10.0;
-    let full_width = (width_of("ｍｍｍｍｍｍｍｍｍｍ") / 10.0).max(5.0);
-    let _ = body.remove_child(&probe);
-    FontMetrics {
-        font_size,
-        char_width,
-        full_width,
-        digit_width,
-        space_width,
-        is_monospace: (char_width - narrow).abs() < 0.01,
+/// The font an editor draws with, as Monaco's `BareFontInfo` has it.
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+struct FontSettings {
+    font_family: String,
+    default_font_family: String,
+    font_weight: String,
+    font_size: f64,
+    font_feature_settings: String,
+    font_variation_settings: String,
+    letter_spacing: f64,
+    line_height: f64,
+}
+
+impl FontSettings {
+    /// `getMassagedFontFamily`: quoted where it needs it, with the platform's family after it.
+    fn family(&self) -> String {
+        let family = &self.font_family;
+        let quoted = if !family.contains([',', '"', '\'']) && family.contains(['+', ' ']) {
+            format!("\"{family}\"")
+        } else {
+            family.clone()
+        };
+        if *family == self.default_font_family || self.default_font_family.is_empty() {
+            quoted
+        } else {
+            format!("{quoted}, {}", self.default_font_family)
+        }
     }
+
+    /// The CSS of `applyFontInfo`.
+    fn css(&self) -> String {
+        format!(
+            "font-family:{};font-weight:{};font-size:{}px;font-feature-settings:{};font-variation-settings:{};line-height:{}px;letter-spacing:{}px;",
+            self.family(),
+            self.font_weight,
+            self.font_size,
+            self.font_feature_settings,
+            self.font_variation_settings,
+            self.line_height,
+            self.letter_spacing,
+        )
+    }
+
+    fn key(&self, epoch: u32) -> String {
+        format!("{epoch}|{}", self.css())
+    }
+}
+
+/// `_actualReadFontInfo` of `fontMeasurements.js`, with `charWidthReader.js`: each character 256
+/// times over, measured by the element's `offsetWidth`.
+fn measure_font(font: &FontSettings) -> FontMetrics {
+    const REGULAR: usize = 0;
+    const ITALIC: usize = 1;
+    const BOLD: usize = 2;
+    // The characters in the order Monaco asks for them, and whether each must be as wide as `n` for
+    // the font to count as monospace.
+    let mut requests: Vec<(String, usize, bool)> = vec![
+        ("n".into(), REGULAR, true),
+        ("\u{ff4d}".into(), REGULAR, false),
+        (" ".into(), REGULAR, true),
+    ];
+    requests.extend((0..10).map(|d| (d.to_string(), REGULAR, true)));
+    for (c, monospace) in [
+        ("\u{2192}", true),
+        ("\u{ffeb}", false),
+        ("\u{b7}", true),
+        ("\u{2e31}", false),
+    ] {
+        requests.push((c.into(), REGULAR, monospace));
+    }
+    for c in "|/-_ilm%".chars() {
+        for style in [REGULAR, ITALIC, BOLD] {
+            requests.push((c.to_string(), style, true));
+        }
+    }
+    if !font.font_feature_settings.starts_with("\"liga\" off") {
+        for ligature in ["fi", "<=", "=>", "==="] {
+            requests.push((ligature.into(), REGULAR, true));
+        }
+    }
+
+    let body = document().body().unwrap();
+    let container = el("div", "");
+    set_style(&container, "position:absolute;top:-50000px;width:50000px;");
+    let blocks = ["", "font-style:italic;", "font-weight:bold;"].map(|extra| {
+        let block = el("div", "");
+        set_style(&block, &format!("{}{extra}", font.css()));
+        let _ = container.append_child(&block);
+        block
+    });
+    let spans: Vec<_> = requests
+        .iter()
+        .map(|(text, style, _)| {
+            let _ = blocks[*style].append_child(&el("br", ""));
+            let span = el("span", "");
+            let unit = if text == " " { "\u{a0}" } else { text };
+            span.set_text_content(Some(&unit.repeat(256)));
+            let _ = blocks[*style].append_child(&span);
+            span
+        })
+        .collect();
+    let _ = body.append_child(&container);
+    let widths: Vec<f64> = spans
+        .iter()
+        .map(|span| {
+            let offset = span
+                .dyn_ref::<web_sys::HtmlElement>()
+                .map_or(0, |e| e.offset_width());
+            f64::from(offset) / 256.0
+        })
+        .collect();
+    let _ = body.remove_child(&container);
+
+    let reference = widths[0];
+    let is_monospace = requests
+        .iter()
+        .zip(&widths)
+        .all(|((text, _, monospace), width)| {
+            !monospace || (reference * text.encode_utf16().count() as f64 - width).abs() <= 0.005
+        });
+    let digit_width = widths[3..13].iter().copied().fold(0.0f64, f64::max);
+    let mut metrics = FontMetrics {
+        font_size: font.font_size,
+        char_width: reference,
+        full_width: widths[1],
+        digit_width,
+        space_width: widths[2],
+        middot_width: widths[15],
+        wsmiddot_width: widths[16],
+        halfwidth_arrow: !(is_monospace && widths[14] != reference) && widths[14] <= widths[13],
+        is_monospace,
+    };
+    // A font that could not be read: no width below five pixels.
+    if [
+        metrics.char_width,
+        metrics.full_width,
+        metrics.space_width,
+        metrics.digit_width,
+    ]
+    .iter()
+    .any(|&width| width <= 2.0)
+    {
+        for width in [
+            &mut metrics.char_width,
+            &mut metrics.full_width,
+            &mut metrics.space_width,
+            &mut metrics.digit_width,
+            &mut metrics.middot_width,
+            &mut metrics.wsmiddot_width,
+        ] {
+            *width = width.max(5.0);
+        }
+    }
+    metrics
 }
 
 /// One sticky-scroll line as the shell computes it from the core's
@@ -331,9 +454,8 @@ struct RenderData {
     theme_base: String,
     background: String,
     foreground: String,
-    font_family: String,
-    font_size: f64,
-    letter_spacing: f64,
+    font: FontSettings,
+    font_epoch: u32,
     tab_size: u32,
     aria_label: String,
     read_only: bool,
@@ -1132,12 +1254,12 @@ impl FerroeditView {
         let lh = inner.line_height;
 
         // Font measurement (remeasureFonts path): remeasure when font changes.
-        let font_key = format!("{}|{}|{}", data.font_family, data.font_size, data.letter_spacing);
+        let font_key = data.font.key(data.font_epoch);
         if font_key != inner.font_key {
-            inner.font = measure_font(&data.font_family, data.font_size, data.letter_spacing);
+            inner.font = measure_font(&data.font);
             inner.font_key = font_key;
         }
-        let char_w = if inner.font.char_width > 0.0 { inner.font.char_width } else { data.font_size * 0.6 };
+        let char_w = if inner.font.char_width > 0.0 { inner.font.char_width } else { data.font.font_size * 0.6 };
         let digit_w = if inner.font.digit_width > 0.0 { inner.font.digit_width } else { char_w };
 
         // Layout: the shell's layout info places everything; the
@@ -1176,12 +1298,9 @@ impl FerroeditView {
         } else {
             set_style(&inner.scroll_decoration, "display:none;");
         }
-        let font_family = if data.font_family.trim() == "monospace" {
-            "monospace, \"Droid Sans Mono\", monospace".to_string()
-        } else { data.font_family.clone() };
         set_style(&inner.root, &format!(
-            "position:relative;width:100%;height:calc(100% - {}px);font-family:{};font-size:{}px;line-height:{}px;letter-spacing:{}px;tab-size:{};font-feature-settings:\"liga\" 0, \"calt\" 0;background:{};color:{};",
-            data.banner_height, font_family, data.font_size, lh, data.letter_spacing, data.tab_size, data.background, data.foreground));
+            "position:relative;width:100%;height:calc(100% - {}px);{}line-height:{}px;tab-size:{};background:{};color:{};",
+            data.banner_height, data.font.css(), lh, data.tab_size, data.background, data.foreground));
         let _ = inner.input.set_attribute("aria-label", &data.aria_label);
         inner.input.set_read_only(data.read_only && data.dom_read_only);
 
@@ -1700,14 +1819,16 @@ impl FerroeditView {
     }
     /// Font metrics as JSON (FontInfo subset); forces remeasurement.
     #[wasm_bindgen(js_name = remeasureFonts)]
-    pub fn remeasure_fonts(&self, font_family: &str, font_size: f64, letter_spacing: f64) -> String {
+    pub fn remeasure_fonts(&self, font_json: &str, epoch: u32) -> String {
         let mut inner = self.inner.borrow_mut();
-        inner.font = measure_font(font_family, font_size, letter_spacing);
-        inner.font_key = format!("{}|{}|{}", font_family, font_size, letter_spacing);
+        let font: FontSettings = serde_json::from_str(font_json).unwrap_or_default();
+        inner.font = measure_font(&font);
+        inner.font_key = font.key(epoch);
         format!(
-            "{{\"charWidth\":{},\"fullWidth\":{},\"digitWidth\":{},\"spaceWidth\":{},\"isMonospace\":{}}}",
+            "{{\"charWidth\":{},\"fullWidth\":{},\"digitWidth\":{},\"spaceWidth\":{},\"middotWidth\":{},\"wsmiddotWidth\":{},\"halfwidthArrow\":{},\"isMonospace\":{}}}",
             inner.font.char_width, inner.font.full_width, inner.font.digit_width,
-            inner.font.space_width, inner.font.is_monospace
+            inner.font.space_width, inner.font.middot_width, inner.font.wsmiddot_width,
+            inner.font.halfwidth_arrow, inner.font.is_monospace
         )
     }
     /// Caret box for a position, JSON {left,top,height} relative to the

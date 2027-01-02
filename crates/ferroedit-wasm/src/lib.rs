@@ -2126,6 +2126,7 @@ impl FerroeditEditor {
             )?,
             loop_: boolean("loop", defaults.loop_)?,
             close_on_result: boolean("closeOnResult", defaults.close_on_result)?,
+            global_find_clipboard: boolean("globalFindClipboard", defaults.global_find_clipboard)?,
             history: history("history")?,
             replace_history: history("replaceHistory")?,
         };

@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Snippet variable conformance page</title>
+<style>body{margin:0}</style>
+<div id="monaco" style="width:600px;height:300px"></div>
+<div id="ferroedit" style="width:600px;height:300px;display:none"></div>
+<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script type="module">
+  // The values snippet variables stand for (`snippetVariables.js`), Monaco against Ferroedit.
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
+  const loaded = new Promise((resolve) => {
+    require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
+    require(['vs/editor/editor.main'], () => resolve(window.monaco));
+  });
+  window.ready = Promise.all([ready(), loaded]);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const TEXT = 'let alpha = beta;\n    indented(gamma);\n\ttab\n\nlast';
+  const names = (list) => list.map((name, i) => `${name}=[\${${name}:no ${i}}]`).join('\n');
+  const CASES = {
+    'the word and line': { selection: [1, 6, 1, 6], snippet: names(['TM_SELECTED_TEXT', 'SELECTION', 'TM_CURRENT_LINE', 'TM_CURRENT_WORD', 'TM_LINE_INDEX', 'TM_LINE_NUMBER', 'CURSOR_INDEX', 'CURSOR_NUMBER']) },
+    'an empty line': { selection: [4, 1, 4, 1], snippet: names(['TM_SELECTED_TEXT', 'TM_CURRENT_LINE', 'TM_CURRENT_WORD']) },
+    'a selection': { selection: [1, 5, 1, 10], snippet: names(['TM_SELECTED_TEXT', 'SELECTION', 'TM_CURRENT_WORD']) },
+    'a multiline selection': { selection: [1, 5, 2, 9], snippet: '  if (x) {\n\t\t$TM_SELECTED_TEXT\n  }' },
+    'a multiline selection into an indented line': { selection: [2, 5, 3, 5], snippet: 'try {\n    ${TM_SELECTED_TEXT}\n}' },
+    'the file': { selection: [1, 1, 1, 1], uri: 'file:///home/user/src/main.test.ts', snippet: names(['TM_FILENAME', 'TM_FILENAME_BASE', 'TM_DIRECTORY', 'TM_DIRECTORY_BASE', 'TM_FILEPATH', 'RELATIVE_FILEPATH']) },
+    'a model without a name': { selection: [1, 1, 1, 1], snippet: names(['TM_FILENAME', 'TM_FILENAME_BASE', 'TM_DIRECTORY', 'TM_DIRECTORY_BASE', 'TM_FILEPATH', 'RELATIVE_FILEPATH']), hideNumbers: true },
+    'a file at the root': { selection: [1, 1, 1, 1], uri: 'inmemory://model/.hidden', snippet: names(['TM_FILENAME', 'TM_FILENAME_BASE', 'TM_DIRECTORY', 'TM_DIRECTORY_BASE', 'TM_FILEPATH', 'RELATIVE_FILEPATH']) },
+    'comments': { selection: [1, 1, 1, 1], language: 'typescript', snippet: names(['LINE_COMMENT', 'BLOCK_COMMENT_START', 'BLOCK_COMMENT_END']) },
+    'comments of css': { selection: [1, 1, 1, 1], language: 'css', snippet: names(['LINE_COMMENT', 'BLOCK_COMMENT_START', 'BLOCK_COMMENT_END']) },
+    'comments of plain text': { selection: [1, 1, 1, 1], snippet: names(['LINE_COMMENT', 'BLOCK_COMMENT_START', 'BLOCK_COMMENT_END']) },
+    'the workspace': { selection: [1, 1, 1, 1], snippet: names(['WORKSPACE_NAME', 'WORKSPACE_FOLDER']) },
+    'the date': { selection: [1, 1, 1, 1], snippet: names(['CURRENT_YEAR', 'CURRENT_YEAR_SHORT', 'CURRENT_MONTH', 'CURRENT_DATE', 'CURRENT_HOUR', 'CURRENT_DAY_NAME', 'CURRENT_DAY_NAME_SHORT', 'CURRENT_MONTH_NAME', 'CURRENT_MONTH_NAME_SHORT', 'CURRENT_TIMEZONE_OFFSET', 'CURRENT_TIMEZONE_NAME']) },
+    'no clipboard': { selection: [1, 1, 1, 1], snippet: names(['CLIPBOARD']) },
+    'clipboard': { selection: [1, 1, 1, 1], snippet: names(['CLIPBOARD']), clipboardText: 'pasted\ntext' },
+    'clipboard spread over cursors': { selections: [[1, 1, 1, 1], [2, 1, 2, 1]], snippet: '$CLIPBOARD|', clipboardText: 'one\n\ntwo' },
+    'clipboard whole at each cursor': { selections: [[1, 1, 1, 1], [2, 1, 2, 1]], snippet: '$CLIPBOARD|', clipboardText: 'one\ntwo', options: { multiCursorPaste: 'full' } },
+    'unknown names': { selection: [1, 1, 1, 1], snippet: '$NOPE ${NOPE_TOO} ${AND:with a default} $TM_SELECTED_TEXT.' },
+    'two cursors': { selections: [[1, 5, 1, 10], [2, 14, 2, 19]], snippet: names(['TM_SELECTED_TEXT', 'CURSOR_INDEX']) },
+    'tabstops at two cursors': { selections: [[2, 14, 2, 19], [1, 5, 1, 10]], snippet: 'f(${1:a}, ${2:$TM_SELECTED_TEXT})\n$1$0', walk: true },
+    'tabstops at two cursors on a line': { selections: [[1, 1, 1, 1], [1, 5, 1, 10]], snippet: '<${1:tag}>$0', walk: true },
+    'different indentation at each cursor': { selections: [[1, 19, 1, 19], [2, 21, 2, 21], [3, 5, 3, 5]], snippet: '\nif (x) {\n\t$0\n}', options: {} , walk: true },
+    'transforms': { selection: [1, 5, 1, 10], uri: 'file:///a/b/some-file_name.ts', snippet: '${TM_FILENAME_BASE/(.*)/${1:/upcase}/} ${TM_FILENAME_BASE/[-_](\\w)/${1:/capitalize}/g} ${TM_FILENAME_BASE/(.*)/${1:/pascalcase}/} ${TM_FILENAME_BASE/(.*)/${1:/camelcase}/} ${TM_SELECTED_TEXT/nomatch/x/} ${NOPE/(.*)/${1:+yes}${1:-no}/}' },
+  };
+  window.caseNames = Object.keys(CASES);
+
+  window.runCase = async (side, name) => {
+    const { selection, selections, snippet, language = 'plaintext', uri, hideNumbers, clipboardText, options, walk } = CASES[name];
+    const api = side === 'monaco' ? window.monaco : ferroedit;
+    for (const id of ['monaco', 'ferroedit']) {
+      document.getElementById(id).style.display = id === side ? '' : 'none';
+    }
+    const model = api.editor.createModel(TEXT, language, uri ? api.Uri.parse(uri) : undefined);
+    const editor = api.editor.create(document.getElementById(side), { model, minimap: { enabled: false }, ...options });
+    await sleep(language === 'plaintext' ? 50 : 700);
+    editor.setSelections((selections ?? [selection]).map(([a, b, c, d]) => new api.Selection(a, b, c, d)));
+    editor.getContribution('snippetController2').insert(snippet, { clipboardText });
+    let value = model.getValue().split('\n');
+    // A model made without a URI is numbered, and the numbers differ.
+    if (hideNumbers) value = value.map((line) => line.replace(/\/\d+/g, '/N').replace(/\[\d+\]/g, '[N]'));
+    const result = { value, selections: editor.getSelections().map(String) };
+    if (walk) {
+      const snippets = editor.getContribution('snippetController2');
+      editor.trigger('test', 'type', { text: 'xy' });
+      result.typed = [model.getValue(), ...editor.getSelections().map(String)];
+      result.steps = [1, 1, -1].map((direction) => {
+        if (direction > 0) snippets.next();
+        else snippets.prev();
+        return editor.getSelections().map(String).join(' ');
+      });
+    }
+    editor.dispose();
+    model.dispose();
+    return result;
+  };
+</script>

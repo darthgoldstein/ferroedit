@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use js_sys::{Array, JsString, Object};
+use ferroedit_core::token_theme::metadata_language_id;
 use ferroedit_core::interval_tree::SearchFilter;
 use ferroedit_core::model_options::{
     BracketPairColorizationOptions, IndentSize, ModelDefaults, UpdateOptions,
@@ -557,6 +558,99 @@ impl FerroeditModel {
                     .map(|tokens| tokens.raw().to_vec())
             })
             .map_err(js_error)
+    }
+
+    /// The HTML a copy of one range puts on the clipboard (`getRichTextToCopy`), or nothing where Monaco
+    /// writes none: in plain text, and for an empty range without `emptySelectionClipboard`. The font
+    /// comes as JSON `{family, defaultFamily, weight, size, lineHeight}`.
+    #[wasm_bindgen(js_name = copyHtml)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_html(
+        &self,
+        start_line: usize,
+        start_column: usize,
+        end_line: usize,
+        end_column: usize,
+        empty_selection_clipboard: bool,
+        use_nbsp: bool,
+        font_json: &str,
+    ) -> Result<Option<JsString>, JsValue> {
+        use ferroedit_core::rich_copy::{open_tag, push_line, CopyFont};
+        if self.language_id() == "plaintext" {
+            return Ok(None);
+        }
+        let empty = start_line == end_line && start_column == end_column;
+        if empty && !empty_selection_clipboard {
+            return Ok(None);
+        }
+        let font: serde_json::Value = serde_json::from_str(font_json).map_err(js_error)?;
+        let text_of = |key: &str| font[key].as_str().unwrap_or_default().to_string();
+        let (family, default_family, weight) = (
+            text_of("family"),
+            text_of("defaultFamily"),
+            text_of("weight"),
+        );
+        let theme = crate::current_token_theme()?;
+        let mut html: Vec<u16> = open_tag(
+            &CopyFont {
+                family: &family,
+                default_family: &default_family,
+                weight: &weight,
+                size: font["size"].as_f64().unwrap_or_default(),
+                line_height: font["lineHeight"].as_f64().unwrap_or_default(),
+            },
+            theme.color_map(),
+        )
+        .encode_utf16()
+        .collect();
+        let tab_size = self.model.borrow().options().tab_size as usize;
+        MONARCH
+            .with(|reg| {
+                let mut model = self.model.borrow_mut();
+                for number in start_line..=end_line.min(model.line_count()) {
+                    let tokens = model.encoded_line_tokens(reg, number, &theme)?;
+                    let line = model.line_content_units(number).unwrap_or_default();
+                    // An empty selection takes its whole line.
+                    let from = if number == start_line && !empty {
+                        start_column - 1
+                    } else {
+                        0
+                    };
+                    let to = if number == end_line && !empty {
+                        end_column - 1
+                    } else {
+                        line.len()
+                    };
+                    push_line(
+                        &mut html,
+                        &line,
+                        &tokens,
+                        theme.color_map(),
+                        from,
+                        to,
+                        tab_size,
+                        use_nbsp,
+                    );
+                }
+                Ok::<_, ferroedit_core::monarch::MonarchError>(())
+            })
+            .map_err(js_error)?;
+        html.extend("</div>".encode_utf16());
+        Ok(Some(to_js_string(&html)))
+    }
+
+    /// `tokenization.getLanguageIdAtPosition`: the language of the token at a position, which differs
+    /// from the model's inside embedded code.
+    pub(crate) fn language_at(&self, line: usize, column: usize) -> String {
+        let theme = ferroedit_core::token_theme::current_token_theme();
+        MONARCH
+            .with(|reg| {
+                let tokens = self.model.borrow_mut().encoded_line_tokens(reg, line, &theme)?;
+                let token = tokens.find_index_at_offset(column.saturating_sub(1));
+                let language = metadata_language_id(tokens.metadata(token));
+                Ok::<_, ferroedit_core::monarch::MonarchError>(reg.decode_language_id(language))
+            })
+            .unwrap_or_else(|_| self.language_id())
     }
 
     /// `tokenization.tokenizeIfCheap(lineNumber)`.

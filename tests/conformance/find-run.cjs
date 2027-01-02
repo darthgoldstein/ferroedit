@@ -121,6 +121,19 @@ const cases = [
   { name: 'crlf replace all', value: 'foo\r\nfoo', selections: [[1, 1, 1, 1]],
     steps: [{ trigger: ['editor.actions.findWithArgs', { searchString: 'foo', replaceString: 'bar' }] },
       { trigger: ['editor.action.replaceAll'] }] },
+  // The shared find text is kept from case to case, on each side, so these run in order.
+  { name: 'global find clipboard: typed', value: TEXT, selections: [[1, 1, 1, 1]], options: { find: { globalFindClipboard: true, seedSearchStringFromSelection: 'never' } },
+    steps: [{ key: 'Control+f' }, { type: 'bar' }] },
+  { name: 'global find clipboard: opens with it', value: TEXT, selections: [[1, 1, 1, 1]], options: { find: { globalFindClipboard: true, seedSearchStringFromSelection: 'never' } },
+    steps: [{ key: 'Control+f' }] },
+  { name: 'global find clipboard: option off', value: TEXT, selections: [[1, 1, 1, 1]], options: { find: { seedSearchStringFromSelection: 'never' } },
+    steps: [{ key: 'Control+f' }] },
+  { name: 'global find clipboard: find with selection writes it', value: TEXT, selections: [[1, 1, 1, 4]], options: { find: { globalFindClipboard: true, seedSearchStringFromSelection: 'never' } },
+    steps: [{ trigger: ['actions.findWithSelection'] }] },
+  { name: 'global find clipboard: next match uses it', value: TEXT, selections: [[1, 1, 1, 1]], options: { find: { globalFindClipboard: true, seedSearchStringFromSelection: 'never' } },
+    steps: [{ trigger: ['editor.action.nextMatchFindAction'] }] },
+  { name: 'global find clipboard: replace opens with it', value: TEXT, selections: [[1, 1, 1, 1]], options: { find: { globalFindClipboard: true } },
+    steps: [{ key: 'Control+h' }] },
 ];
 
 function diff(a, b, pathName, out) {

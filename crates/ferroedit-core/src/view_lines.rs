@@ -123,6 +123,10 @@ pub struct Window {
     /// are above, and the height.
     #[serde(default)]
     pub mid_zones: Vec<(usize, usize, f64)>,
+    /// The glyph margin widgets that show: the model line, which of its
+    /// view lines, the lane's index and the z-index.
+    #[serde(default)]
+    pub glyph_widgets: Vec<(usize, usize, u32, i32)>,
     /// `[startLine, startColumn, endLine, endColumn, positionLine,
     /// positionColumn]`, the primary first.
     pub selections: Vec<[usize; 6]>,
@@ -265,6 +269,8 @@ pub fn build(
         let spans = token_spans(&tokens, len, &window.color_map);
         let mut built = ViewLine { n: n as u32, ..ViewLine::default() };
         let mut inline: Vec<(usize, usize, &str)> = Vec::new();
+        // Glyphs: the offsets their range covers, lane, z-index, class.
+        let mut glyphs: Vec<(usize, usize, u32, i32, &str)> = Vec::new();
         let mut overlays: Vec<(usize, usize, String, u32, i32)> = Vec::new();
         let mut injected: Vec<(InjectedSpan, u64)> = Vec::new();
         for d in &window.decorations {
@@ -307,7 +313,7 @@ pub fn build(
                     .find(|(line, _)| *line == n)
                     .and_then(|(_, lanes)| lanes.iter().position(|&lane| lane == d.glyph_lane))
                     .unwrap_or(0);
-                built.glyph_classes.push((d.glyph_class.clone(), lane as u32));
+                glyphs.push((start, end, lane as u32, d.z_index, &d.glyph_class));
             }
             if !d.lines_class.is_empty() {
                 built.lines_decorations_classes.push(format!("cldr {}", d.lines_class));
@@ -411,6 +417,10 @@ pub fn build(
             }
             let mut piece = built.clone();
             piece.top_offset = zone_offset;
+            piece.glyph_classes = glyph_classes(
+                glyphs.iter().filter(|g| g.1 >= start && (g.0 < end || last)),
+                window.glyph_widgets.iter().filter(|w| w.0 == n && w.1 == index),
+            );
             piece.continuation = index > 0;
             piece.start = start as u32;
             piece.wrap_indent = pad as u32;
@@ -589,6 +599,29 @@ pub fn shown_unit(unit: u16, controls: bool) -> Option<Shown> {
         }
         _ => None,
     }
+}
+
+/// `GlyphMarginWidgets.prepareRender` for a view line's decoration
+/// glyphs: in each lane those of the highest z-index join into one, and a
+/// widget at least as high takes their place.
+fn glyph_classes<'a>(
+    glyphs: impl Iterator<Item = &'a (usize, usize, u32, i32, &'a str)>,
+    widgets: impl Iterator<Item = &'a (usize, usize, u32, i32)> + Clone,
+) -> Vec<(String, u32)> {
+    let mut sorted: Vec<(u32, i32, &str)> = glyphs.map(|g| (g.2, g.3, g.4)).collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
+    sorted
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter_map(|lane| {
+            let (at, top) = (lane[0].0, lane[0].1);
+            if widgets.clone().any(|w| w.2 == at && w.3 >= top) {
+                return None;
+            }
+            let mut classes: Vec<&str> = lane.iter().take_while(|g| g.1 == top).map(|g| g.2).collect();
+            classes.dedup();
+            Some((classes.join(" "), at))
+        })
+        .collect()
 }
 
 #[cfg(test)]

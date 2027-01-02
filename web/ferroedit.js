@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, mouseNearestColumn, mouseDragsColumns, mouseZonePosition, viewEventRoute, zoomedFontSize, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, contentWidgetPlace, overlayWidgetPlaces, glyphWidgetWinners, mouseNearestColumn, mouseDragsColumns, mouseZonePosition, viewEventRoute, zoomedFontSize, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -5012,92 +5012,365 @@ export class StandaloneEditor {
       this.#zoneLayoutCache = null;
     }
   }
-  addContentWidget(widget) { this.#contentWidgets.set(widget.getId(), widget); this.#layoutWidget(widget, 'content'); }
-  layoutContentWidget(widget) { this.#layoutWidget(widget, 'content'); }
-  removeContentWidget(widget) { widget.getDomNode()?.remove(); this.#contentWidgets.delete(widget.getId()); }
-  addOverlayWidget(widget) { this.#overlayWidgets.set(widget.getId(), widget); this.#layoutWidget(widget, 'overlay'); }
-  layoutOverlayWidget(widget) { this.#layoutWidget(widget, 'overlay'); }
-  removeOverlayWidget(widget) { widget.getDomNode()?.remove(); this.#overlayWidgets.delete(widget.getId()); }
-  addGlyphMarginWidget(widget) { this.#glyphMarginWidgets.set(widget.getId(), widget); this.#syncWindow(true); this.#layoutWidget(widget, 'glyph'); }
-  layoutGlyphMarginWidget(widget) { this.#layoutWidget(widget, 'glyph'); }
-  removeGlyphMarginWidget(widget) { widget.getDomNode()?.remove(); this.#glyphMarginWidgets.delete(widget.getId()); this.#syncWindow(true); }
-  #layoutWidget(widget, kind) {
+  addContentWidget(widget) {
     const node = widget.getDomNode();
-    if (!node) return;
-    node.setAttribute('widgetid', widget.getId());
-    node.style.position = 'absolute';
-    node.style.zIndex = '10';
-    const position = widget.getPosition?.();
-    const layout = this.getLayoutInfo();
-    if (kind === 'overlay') {
-      // OverlayWidgetPositionPreference: TOP_RIGHT_CORNER 0,
-      // BOTTOM_RIGHT_CORNER 1, TOP_CENTER 2. The right corner
-      // leaves room for the minimap and two scrollbar widths.
-      const maxRight = 2 * layout.verticalScrollbarWidth
-        + layout.minimap.minimapWidth;
-      if (position?.preference === 1) {
-        node.style.top = `${layout.height - node.offsetHeight
-          - 2 * layout.horizontalScrollbarHeight}px`;
-        node.style.bottom = '';
-        node.style.right = `${maxRight}px`;
-      } else if (position?.preference === 2) {
-        node.style.top = '0px';
-        node.style.right = '50%';
-      } else {
-        node.style.top = '0px';
-        node.style.right = `${maxRight}px`;
-      }
-      node.style.left = '';
-      const container = this.#root.querySelector('.overlayWidgets')
-        ?? this.#root;
-      if (node.parentElement !== container) container.append(node);
-      return;
+    const state = { widget, node, visible: false, size: null, position: null };
+    this.#contentWidgets.set(widget.getId(), widget);
+    this.#widgetStates.set(widget, state);
+    if (node) {
+      node.setAttribute('widgetid', widget.getId());
+      node.style.position = this.getOption('fixedOverflowWidgets') && this.#overflows(widget)
+        ? 'fixed' : 'absolute';
+      node.style.zIndex = '10';
+      node.style.pointerEvents = 'auto';
+      node.style.display = 'none';
+      node.style.visibility = 'hidden';
+      node.style.maxWidth = `${this.#widgetMaxWidth(widget)}px`;
+      this.#widgetContainer(this.#overflows(widget)
+        ? 'overflowingContentWidgets' : 'contentWidgets').append(node);
     }
-    if (kind === 'glyph') {
-      // Inside `.glyph-margin-widgets`, at its lane's index on its
-      // line (`GlyphMarginWidgets`).
-      const range = position?.range;
-      const lane = position?.lane ?? 2;
-      const line = range?.startLineNumber ?? 1;
-      const laneIndex = Math.max(0,
-        this.#glyphLanesAtLine(line).indexOf(lane));
-      const lh = this.#lineHeight();
-      if (node.style.display !== 'none') node.style.display = 'block';
-      node.style.top = `${this.#lineTop(line) - this.#scroller.scrollTop}px`;
-      node.style.left = `${layout.glyphMarginLeft + laneIndex * lh}px`;
-      node.style.width = `${lh}px`;
-      node.style.height = `${lh}px`;
-      const container = this.#root.querySelector('.glyph-margin-widgets')
-        ?? this.#root;
-      if (node.parentElement !== container) container.append(node);
-      return;
+    this.layoutContentWidget(widget);
+  }
+  layoutContentWidget(widget) {
+    const state = this.#widgetStates.get(this.#contentWidgets.get(widget.getId()));
+    if (!state) return;
+    state.position = widget.getPosition?.() ?? null;
+    state.size = null;
+    if (state.node && !widget.useDisplayNone) {
+      const wanted = !!state.position?.position && state.position.preference != null
+        && [state.position.preference].flat().length > 0;
+      state.node.style.display = wanted ? 'block' : 'none';
     }
-    if (position?.position) {
-      const box = this.#caretBox(position.position.lineNumber, position.position.column);
-      const root = this.#root.getBoundingClientRect();
-      if (box) {
-        // ContentWidgetPositionPreference: EXACT 0, ABOVE 1, BELOW 2.
-        const preferences = Array.isArray(position.preference)
-          ? position.preference : [position.preference ?? 2];
-        const preference = preferences[0];
-        node.style.left = `${box.left - root.left}px`;
-        node.style.top = preference === 0
-          ? `${box.top - root.top}px`
-          : preference === 1
-            ? `${box.top - root.top - node.offsetHeight}px`
-            : `${box.top - root.top + this.#lineHeight()}px`;
-      }
+    this.#scheduleWidgetSync();
+  }
+  removeContentWidget(widget) {
+    const node = widget.getDomNode();
+    node?.remove();
+    node?.removeAttribute('monaco-visible-content-widget');
+    this.#contentWidgets.delete(widget.getId());
+  }
+  addOverlayWidget(widget) {
+    const node = widget.getDomNode();
+    this.#overlayWidgets.set(widget.getId(), widget);
+    this.#widgetStates.set(widget, { widget, node, position: null });
+    if (node) {
+      node.setAttribute('widgetid', widget.getId());
+      node.style.position = 'absolute';
+      node.style.zIndex = '10';
+      this.#widgetContainer('overlayWidgets').append(node);
     }
-    let container = this.#root.querySelector(':scope > .contentWidgets');
+    this.layoutOverlayWidget(widget);
+  }
+  layoutOverlayWidget(widget) {
+    const state = this.#widgetStates.get(this.#overlayWidgets.get(widget.getId()));
+    if (!state) return;
+    state.position = widget.getPosition?.() ?? null;
+    this.#scheduleWidgetSync();
+    // The widget's least width may have changed.
+    this.#render();
+  }
+  removeOverlayWidget(widget) {
+    widget.getDomNode()?.remove();
+    this.#overlayWidgets.delete(widget.getId());
+    this.#scheduleWidgetSync();
+  }
+  addGlyphMarginWidget(widget) {
+    const node = widget.getDomNode();
+    this.#glyphMarginWidgets.set(widget.getId(), widget);
+    this.#widgetStates.set(widget, { widget, node, position: widget.getPosition?.() ?? null });
+    if (node) {
+      node.setAttribute('widgetid', widget.getId());
+      node.style.position = 'absolute';
+      node.style.zIndex = '10';
+      node.style.display = 'none';
+      this.#widgetContainer('glyph-margin-widgets').append(node);
+    }
+    this.#syncWindow(true);
+    this.#scheduleWidgetSync();
+  }
+  layoutGlyphMarginWidget(widget) {
+    const state = this.#widgetStates.get(this.#glyphMarginWidgets.get(widget.getId()));
+    if (!state) return;
+    state.position = widget.getPosition?.() ?? null;
+    this.#syncWindow(true);
+    this.#scheduleWidgetSync();
+  }
+  removeGlyphMarginWidget(widget) {
+    widget.getDomNode()?.remove();
+    this.#glyphMarginWidgets.delete(widget.getId());
+    this.#syncWindow(true);
+    this.#scheduleWidgetSync();
+  }
+
+  /** What the editor keeps of a widget between renders. */
+  #widgetStates = new WeakMap();
+  #syncingWidgets = false;
+
+  #overflows(widget) {
+    return !!widget.allowEditorOverflow && this.getOption('allowOverflow') !== false;
+  }
+
+  #widgetMaxWidth(widget) {
+    return this.#overflows(widget) ? window.innerWidth : this.getLayoutInfo().contentWidth;
+  }
+
+  /**
+   * The box widgets of one kind are placed in: the content's is clipped
+   * to the text area, the others start at the editor's corner.
+   */
+  #widgetContainer(name) {
+    let container = this.#root.querySelector(`:scope > .${name}`)
+      ?? this.#root.querySelector(`.${name}`);
     if (!container) {
       container = document.createElement('div');
-      container.className = 'contentWidgets';
-      container.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;';
+      container.className = name;
+      container.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;';
       this.#root.append(container);
     }
-    node.style.pointerEvents = 'auto';
-    if (node.parentElement !== container) container.append(node);
+    return container;
   }
+
+  /** Monaco draws a widget on the next frame, not in the call that adds or moves it. */
+  #scheduleWidgetSync() {
+    this.#widgetFrame ||= requestAnimationFrame(() => {
+      this.#widgetFrame = 0;
+      this.#syncWidgets();
+    });
+  }
+  #widgetFrame = 0;
+
+  /** Puts the widgets where they belong, as Monaco's view parts do on each render. */
+  #syncWidgets() {
+    if (!this.#rustView || this.#disposed) return;
+    // A widget that lays itself out from `afterRender` waits a frame.
+    if (this.#syncingWidgets) {
+      this.#scheduleWidgetSync();
+      return;
+    }
+    this.#syncingWidgets = true;
+    try {
+      if (this.#contentWidgets.size) this.#syncContentWidgets();
+      if (this.#overlayWidgets.size) this.#syncOverlayWidgets();
+      if (this.#glyphMarginWidgets.size) this.#syncGlyphWidgets();
+    } finally {
+      this.#syncingWidgets = false;
+    }
+  }
+
+  /** The view lines the viewport shows. */
+  #viewportRows() {
+    const top = this.#scroller.scrollTop;
+    const height = this.getLayoutInfo().height;
+    return [this.#firstViewLineBelow(top), this.#firstViewLineBelow(top + height - 1)];
+  }
+
+  /**
+   * Where a content widget's position is drawn: `top` from the viewport's
+   * top and `left` from the content's start; `null` when it is not drawn.
+   */
+  #widgetAnchor(position, affinity) {
+    if (!position || !this.#model) return null;
+    const { lineNumber, column } = this.#model.validatePosition(position);
+    if (this.#isHiddenLine(lineNumber)) return null;
+    const row = this.#viewLineOf(lineNumber, column);
+    const [first, last] = this.#viewportRows();
+    if (row < first || row > last) return null;
+    const box = this.#caretBox(lineNumber, column);
+    if (!box) return null;
+    const layout = this.getLayoutInfo();
+    // `PositionAffinity.LeftOfInjectedText` puts column 1 at the edge.
+    const left = column === 1 && affinity === 3 ? 0
+      : Math.round(box.left - this.#root.getBoundingClientRect().left
+        - layout.contentLeft + this.#scroller.scrollLeft);
+    return {
+      top: this.#viewLineTop(row) - this.#scroller.scrollTop,
+      left,
+      height: this.#lineHeight(),
+      row,
+    };
+  }
+
+  #syncContentWidgets() {
+    const layout = this.getLayoutInfo();
+    const contained = this.#widgetContainer('contentWidgets');
+    contained.style.left = `${layout.contentLeft}px`;
+    contained.style.width = `${layout.contentWidth}px`;
+    contained.style.height = `${layout.height}px`;
+    contained.style.overflow = 'hidden';
+    const rect = this.#root.getBoundingClientRect();
+    const scrollLeft = this.#scroller.scrollLeft;
+    const fixed = !!this.getOption('fixedOverflowWidgets');
+    for (const widget of [...this.#contentWidgets.values()]) {
+      const state = this.#widgetStates.get(widget);
+      const { node } = state;
+      if (!node) continue;
+      const overflow = this.#overflows(widget);
+      const { position } = state;
+      const preference = position?.preference == null ? [] : [position.preference].flat();
+      const primary = preference.length
+        ? this.#widgetAnchor(position.position, position.positionAffinity) : null;
+      let place = null;
+      if (primary) {
+        node.style.maxWidth = `${this.#widgetMaxWidth(widget)}px`;
+        if (node.style.display === 'none') node.style.display = 'block';
+        let secondary = this.#widgetAnchor(position.secondaryPosition, position.positionAffinity);
+        if (secondary?.row !== primary.row) secondary = null;
+        if (!state.size) {
+          const wanted = widget.beforeRender?.();
+          if (wanted) {
+            state.size = wanted;
+          } else {
+            const box = node.getBoundingClientRect();
+            state.size = { width: Math.round(box.width), height: Math.round(box.height) };
+          }
+        }
+        place = contentWidgetPlace({
+          preference,
+          primary,
+          secondary,
+          width: state.size.width,
+          height: state.size.height,
+          overflow,
+          fixed,
+          scrollLeft,
+          contentLeft: layout.contentLeft,
+          viewportWidth: layout.contentWidth,
+          viewportHeight: layout.height,
+          fullWidth: this.getFontInfo().typicalFullwidthCharacterWidth,
+          page: {
+            top: rect.top + window.scrollY,
+            left: rect.left + window.scrollX,
+            width: rect.width,
+            windowWidth: window.innerWidth,
+            windowHeight: window.innerHeight,
+            scrollX: window.scrollX,
+            scrollY: window.scrollY,
+          },
+        });
+      }
+      if (!place) {
+        if (state.visible) {
+          node.removeAttribute('monaco-visible-content-widget');
+          state.visible = false;
+          // Off the viewport with focus inside, it stays, out of sight.
+          if (!primary && preference.length && node.contains(document.activeElement)) {
+            node.style.top = '-1000px';
+          } else {
+            node.style.visibility = 'hidden';
+          }
+        }
+        widget.afterRender?.(null, null);
+        continue;
+      }
+      node.style.top = `${place.top}px`;
+      node.style.left = `${overflow ? place.left : place.left - scrollLeft}px`;
+      if (!state.visible) {
+        node.style.visibility = 'inherit';
+        node.setAttribute('monaco-visible-content-widget', 'true');
+        state.visible = true;
+      }
+      widget.afterRender?.(place.position, { top: place.top, left: place.left });
+    }
+  }
+
+  #syncOverlayWidgets() {
+    const layout = this.getLayoutInfo();
+    this.#widgetContainer('overlayWidgets').style.width = `${layout.width}px`;
+    const states = [...this.#overlayWidgets.values()]
+      .map((widget) => this.#widgetStates.get(widget))
+      .filter((state) => state.node);
+    const places = overlayWidgetPlaces(states.map(({ node, position }) => {
+      const preference = position?.preference;
+      return {
+        preference: typeof preference === 'number' ? preference : null,
+        at: preference && typeof preference === 'object' ? [preference.top, preference.left] : null,
+        stack: position?.stackOrdinal ?? null,
+        width: node.clientWidth,
+        height: node.clientHeight,
+      };
+    }), layout.height, layout.horizontalScrollbarHeight, layout.verticalScrollbarWidth,
+    layout.minimap.minimapWidth);
+    states.forEach(({ node, position }, index) => {
+      const place = places[index];
+      if (position?.preference == null) {
+        node.style.top = '';
+        return;
+      }
+      if (place.top != null) node.style.top = `${place.top}px`;
+      if (place.left != null) node.style.left = `${place.left}px`;
+      if (place.right != null) node.style.right = place.right;
+    });
+  }
+
+  /**
+   * The glyph margin widgets the viewport shows, each on the first of its
+   * view lines that is there and in its lane.
+   */
+  #glyphWidgetPlaces() {
+    if (!this.#model || !this.getOption('glyphMargin') || !this.#glyphMarginWidgets.size) return [];
+    const [first, last] = this.#viewportRows();
+    const places = [];
+    for (const widget of this.#glyphMarginWidgets.values()) {
+      const state = this.#widgetStates.get(widget);
+      if (!state.position?.range) continue;
+      const range = this.#model.validateRange(state.position.range);
+      const start = this.#viewLineOf(range.startLineNumber, range.startColumn);
+      const end = this.#viewLineOf(range.endLineNumber, range.endColumn);
+      if (end < first || start > last) continue;
+      const row = Math.max(start, first);
+      const line = this.#viewToModelLine(row);
+      places.push({
+        state,
+        row,
+        line,
+        segment: this.#wrapped ? row - this.#modelToViewLine(line) : 0,
+        lane: this.#glyphLanesAtLine(line).indexOf(state.position.lane ?? 2),
+        zIndex: state.position.zIndex ?? 0,
+      });
+    }
+    const requests = places.map((place) => (
+      { line: place.row, lane: Math.max(0, place.lane), zIndex: place.zIndex }));
+    // A decoration glyph with a higher z-index takes a widget's place;
+    // they come after the widgets, which win a tie.
+    for (const { row, line } of places) {
+      for (const decoration of this.#model.getLineDecorations(line, 0)) {
+        const { options, range } = decoration;
+        if (!options.glyphMarginClassName
+          || this.#viewLineOf(range.startLineNumber, range.startColumn) > row
+          || this.#viewLineOf(range.endLineNumber, range.endColumn) < row) continue;
+        requests.push({
+          line: row,
+          lane: Math.max(0, this.#glyphLanesAtLine(line)
+            .indexOf(options.glyphMargin?.position ?? 2)),
+          zIndex: options.zIndex ?? 0,
+        });
+      }
+    }
+    const winners = glyphWidgetWinners(requests);
+    return places.filter((_, index) => winners[index]);
+  }
+
+  #syncGlyphWidgets() {
+    const layout = this.getLayoutInfo();
+    const shown = new Map(this.#glyphWidgetPlaces().map((place) => [place.state, place]));
+    const width = Math.round(layout.glyphMarginWidth / layout.glyphMarginDecorationLaneCount);
+    for (const widget of this.#glyphMarginWidgets.values()) {
+      const state = this.#widgetStates.get(widget);
+      const { node } = state;
+      if (!node) continue;
+      const place = shown.get(state);
+      if (!place) {
+        node.style.display = 'none';
+        continue;
+      }
+      node.style.display = 'block';
+      node.style.top = `${this.#viewLineTop(place.row) - this.#scroller.scrollTop}px`;
+      node.style.left = `${layout.glyphMarginLeft + Math.max(0, place.lane) * this.#lineHeight()}px`;
+      node.style.width = `${width}px`;
+      node.style.height = `${this.#lineHeight()}px`;
+    }
+  }
+
   setAriaOptions(options) {
     if (options.ariaLabel) this.updateOptions({ ariaLabel: options.ariaLabel });
   }
@@ -18854,7 +19127,8 @@ export class StandaloneEditor {
         this.#scroller.scrollTop, this.#scroller.scrollLeft,
         this.#scroller.clientHeight, this.#scroller.clientWidth,
         this.#bannerHeight, this.#root.clientWidth, this.#root.clientHeight,
-        [...this.#glyphMarginWidgets.keys()].join(','),
+        JSON.stringify([...this.#glyphMarginWidgets.values()]
+          .map((widget) => this.#widgetStates.get(widget)?.position)),
         this.hasTextFocus(), this.#themeVersion, this.#themeInfo?.base, this.#tabSize,
         JSON.stringify(selections), rowEnds.join(''),
         JSON.stringify([
@@ -18931,6 +19205,8 @@ export class StandaloneEditor {
         hidden: this.#hiddenRanges,
         zones: zoneLayout.entries.filter((entry) => !entry.sub)
           .map((entry) => [entry.key, entry.height]),
+        glyphWidgets: this.#glyphWidgetPlaces().map((place) => [
+          place.line, place.segment, Math.max(0, place.lane), place.zIndex]),
         midZones: zoneLayout.entries.filter((entry) => entry.sub)
           .map((entry) => [entry.key, entry.sub, entry.height]),
         selections: selections.map((s) => [s.startLineNumber, s.startColumn,
@@ -18954,7 +19230,8 @@ export class StandaloneEditor {
     const layout = this.getLayoutInfo();
     const sticky = this.#model ? this.#stickyRenderData(texts) : null;
     const zoneMinWidth = Math.max(0,
-      ...[...this.#viewZones.values()].map((r) => r.zone.minWidthInPx ?? 0));
+      ...[...this.#viewZones.values()].map((r) => r.zone.minWidthInPx ?? 0),
+      ...[...this.#overlayWidgets.values()].map((w) => w.getMinContentWidthInPx?.() ?? 0));
     this.#rustView.render(JSON.stringify({
       firstLine: first,
       lineCount: count,
@@ -19036,6 +19313,7 @@ export class StandaloneEditor {
       zoneBefore,
     }), texts);
     this.#syncViewZones();
+    this.#syncWidgets();
     this.#readDecorations();
     if (this.#codeLens?.lenses.length || this.#codeLens?.widgetCreated) {
       this.#codeLensSyncWidget();

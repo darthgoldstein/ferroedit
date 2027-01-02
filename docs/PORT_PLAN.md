@@ -77,6 +77,8 @@ Owner rulings (2026-12-24) for milestone 6:
 - Scroll, typing and initial-render benchmarks against Monaco are part of the milestone
   (`tests/bench/`, spike methodology).
 - Pinned third-party code (language workers and the three dependencies) remains as tabled above.
+- Later ruling (2027-01-02): all of the editor's own code is to be Rust, which replaces the "thinnest shell"
+  wording above (milestone 16).
 
 ## 4. Renderer parity
 
@@ -143,7 +145,7 @@ compared with the current build. Items that repeat across features are listed on
 | G-2 | With wrapping on, cursor movement, Home/End and selections go by model lines, not view lines (found 2027-01-02) | none | Closed 2027-01-02 (`wrapcursor-run.cjs`, 24 cases): cursor keys, paging, Home/End, clicks past a row end and column selection go by view lines. Still open: folded lines without wrapping do not shape column selection |
 | G-3 | A view zone's `afterColumn` does not place it after a wrapped segment | 6, sticky | Closed 2027-01-02 (`wrap-run.cjs`, three zone cases), including `afterColumnAffinity` on the left |
 | G-4 | Whitespace rendering marked whole segments, not each character; control characters were not rendered specially; tabs are drawn as tab characters where Monaco writes spaces (same look) | 6 | Closed 2027-01-02 (`whitespace-run.cjs`, 13 cases) for the marks and the control characters. Tabs stay tab characters. Still open: line breaking counts a directional formatting character as one column, not the eight its label takes |
-| G-5 | Content, overlay and glyph-margin widgets are positioned approximately; glyph lane count comes from the rendered window | 6 | Check |
+| G-5 | Content, overlay and glyph-margin widgets were positioned approximately; glyph lane count comes from the rendered window | 6 | Closed 2027-01-02 (`widgets-run.cjs`, 13 cases): placement, preferences, overflow, `afterRender`, overlay stacking and glyph z-order. Lanes are counted over the whole model. Still open: overlay widgets with `allowEditorOverflow`, `useDisplayNone` on glyph widgets |
 | G-6 | Smooth scrolling, the EditContext input path, touch input | 6 | Check |
 | G-7 | Screen-reader content, accessibility announcements, the accessibility help dialog and accessible views | 6, most of 7 | Check |
 | G-8 | Context menu and pickers are a simplified shell menu, not Monaco's menu and quick-input widgets | 7 | Check |
@@ -1838,7 +1840,8 @@ divergences.
     - **Leftovers finished (2027-01-02).** Still in JavaScript, by the definition: the Monaco API,
       provider calls, event firing, timers (`setTimeout` calls whose delays Rust computes), and the
       bare containers those need (a view zone's node, the content widgets' layer, the ARIA alert
-      regions, dynamic CSS rules).
+      regions, dynamic CSS rules). The owner then ruled that these move to Rust as well
+      (milestone 16).
 13. **Recorded gaps.** Make the divergence register true (section 5). Started 2027-01-02: the gap list is
     in section 5.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30
@@ -1851,7 +1854,7 @@ divergences.
     Not started.
     - Rust gets the view (side by side and inline, decorations, alignment and deleted-code zones,
       overview ruler, accessible viewer, multi-file editor) and its state. JavaScript keeps the Monaco
-      API and events.
+      API and events until milestone 16.
     - Gates: the diff editor's conformance cases still pass, no divergence is added, and benchmarks are
       run before and after.
 15. **Monaco's own JavaScript on the page.** Outside the workers, the page still loads about 26,000
@@ -1861,19 +1864,54 @@ divergences.
     vendored them, although milestone 0 records the owner's decision that `base` and `platform` are
     ported to Rust with no runtime dependency on Monaco's JavaScript. Not started.
     - Port them to Rust. `marked`, `dompurify` and `@vscode/diff` stay pinned (section 3).
-    - Monaco's editor worker (also its own code) is not listed in section 3: whether it stays pinned
-      is the owner's decision.
+    - Monaco's editor worker (also its own code) is ported too, under the owner's 2027-01-02 ruling
+      that everything is to be in Rust.
     - Gates: the markdown and diff conformance cases are identical, and the main thread loads nothing
       from `web/pinned` but third-party packages, language definitions and assets.
 
-16. **Architecture and design review.** Go over the whole project and make sure it has a clean
+16. **No hand-written JavaScript.** Move all the editor's remaining hand-written JavaScript to Rust
+    (the owner, 2027-01-02: "I really want everything to be in rust though"). Not started.
+    - This replaces the milestone 12 definition, under which JavaScript kept the Monaco API,
+      provider calls, event firing, timers and bare containers. All of those move too. New behaviour
+      is written in Rust from now on.
+    - Size (2027-01-02): about 33,000 hand-written lines in `web/*.js`, mostly `ferroedit.js`
+      (21,000) and `diff.js` (3,500), then the types, model, language provider, service, theme,
+      language and worker files, `rust-ts.worker.js` among them. About 4,300 more lines are written
+      as JavaScript by scripts (`editor-options.js`, `settings.js`, the message table): their
+      generators write Rust instead.
+    - First, a names and types check, so that the move cannot change the public API (the owner,
+      2027-01-02): a run compares the shipped `.d.ts` and the exported names with `monaco.d.ts` of
+      monaco-editor 0.58.0 and fails on any difference. It runs in CI. The package ships no `.d.ts`
+      today, so one has to be added.
+    - Then one module at a time, with every suite passing unchanged.
+    - What is expected to stay JavaScript. Each row is to be confirmed by trial before the move, and
+      anything found later is added here with its reason:
+
+      | What | Why it cannot be Rust |
+      |---|---|
+      | The WebAssembly glue, `web/pkg/*.js` (generated) | A browser starts WebAssembly from JavaScript, and WebAssembly reaches the DOM through JavaScript functions. |
+      | The package entry module (to be generated) | A page imports the editor from a JavaScript module, and a module's export names are fixed in its text. |
+      | The files that workers start from (to be generated) | A worker is started from a script URL, and that script loads the WebAssembly. |
+      | A few one-line helpers: hand `this` to a Rust function (`new monaco.Range` and the like), `import()` a file on demand, read `import.meta.url` | wasm-bindgen has no Rust form for them. The other way, building code from strings, is forbidden by strict content security policies. |
+
+    - Unchanged, because it is not the editor's own code: the pinned third-party packages (marked,
+      DOMPurify, `@vscode/diff`, the CSS, HTML and JSON language services; the ruling of 2026-12-24
+      in section 3) and the language definitions. Porting them is not planned unless the owner asks.
+    - Not covered yet: the test suites (`tests/`), left as they are until the owner decides, and the
+      build scripts, benchmark pages and demo page (`scripts/`, `bench/`, `web/index.html`), which
+      are tools around the editor.
+    - Gates: every conformance suite passes, the names and types check passes, benchmarks are run
+      before and after, and `web/` holds no hand-written `.js` outside the rows above and
+      `web/pinned`.
+
+17. **Architecture and design review.** Go over the whole project and make sure it has a clean
     architecture and design (the owner's request, 2026-12-31). Not started.
-    - Cover the Rust crates and how they depend on each other, the JavaScript shell and its
+    - Cover the Rust crates and how they depend on each other, the public API and its
       WebAssembly interface, the tests and build scripts, and the documentation.
     - Record what is unclear, duplicated or in the wrong place, then fix it without changing behaviour.
     - Gates: every conformance suite passes as before, and nothing is added to the divergence register.
 
-17. **Release as an npm package.** Publish the editor so that another project can install and use it.
+18. **Release as an npm package.** Publish the editor so that another project can install and use it.
     - Name: `ferroedit`, chosen by the owner.
     - `package.json`: remove `"private": true`, choose the first published version (now 0.1.0), and declare
       the entry points and package contents, including the built WebAssembly.
@@ -1881,8 +1919,8 @@ divergences.
       Monaco and third-party notices of the pinned files with it.
     - Publishing: a publish step in CI, run from a version tag (there are no tags or publish step yet).
     - Optional: a hosted demo of `web/index.html`.
-    - Gates: the packed tarball installs into an empty project, and an editor renders there. Publishing
-      itself waits for the owner's go-ahead.
+    - Gates: the packed tarball installs into an empty project, and an editor renders there. The names
+      and types check of milestone 16 passes. Publishing itself waits for the owner's go-ahead.
 
 ## 8. Timeline
 

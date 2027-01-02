@@ -1,0 +1,191 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Widget placement conformance page</title>
+<style>body{margin:0} .w{background:#ccc;white-space:nowrap;font:12px monospace}</style>
+<div id="monaco" style="position:absolute;top:30px;left:40px;width:600px;height:300px"></div>
+<div id="ferroedit" style="position:absolute;top:30px;left:40px;width:600px;height:300px;display:none"></div>
+<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script type="module">
+  // Content, overlay and glyph margin widgets: where they are and what
+  // they are told, Monaco against Ferroedit.
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
+  const loaded = new Promise((resolve) => {
+    require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
+    require(['vs/editor/editor.main'], () => resolve(window.monaco));
+  });
+  window.ready = Promise.all([ready(), loaded]);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const TEXT = Array.from({ length: 60 }, (_, i) =>
+    i === 4 ? `const long = "${'abcdefghij'.repeat(12)}";` : `line ${i + 1} of the text`).join('\n');
+
+  // ContentWidgetPositionPreference: EXACT 0, ABOVE 1, BELOW 2.
+  const CONTENT = [
+    { id: 'below', position: { lineNumber: 2, column: 6 }, preference: [2] },
+    { id: 'above-top', position: { lineNumber: 1, column: 3 }, preference: [1, 2] },
+    { id: 'above-only', position: { lineNumber: 1, column: 8 }, preference: [1] },
+    { id: 'exact', position: { lineNumber: 3, column: 2 }, preference: [0] },
+    { id: 'right-edge', position: { lineNumber: 5, column: 100 }, preference: [2] },
+    { id: 'bottom', position: { lineNumber: 15, column: 4 }, preference: [2, 1] },
+    { id: 'off-screen', position: { lineNumber: 50, column: 1 }, preference: [2] },
+    { id: 'secondary', position: { lineNumber: 7, column: 20 }, secondaryPosition: { lineNumber: 7, column: 3 }, preference: [2] },
+    { id: 'none', position: null, preference: [2] },
+    { id: 'no preference', position: { lineNumber: 9, column: 1 }, preference: [] },
+    { id: 'wide', position: { lineNumber: 11, column: 3 }, preference: [2], width: 900 },
+    { id: 'overflowing', position: { lineNumber: 2, column: 40 }, preference: [1], overflow: true },
+    { id: 'preferred size', position: { lineNumber: 12, column: 70 }, preference: [1], dimensions: { width: 300, height: 40 } },
+    { id: 'past end', position: { lineNumber: 900, column: 900 }, preference: [1] },
+  ];
+  const OVERLAY = [
+    { id: 'o-top-right', position: { preference: 0 } },
+    { id: 'o-bottom-right', position: { preference: 1 } },
+    { id: 'o-center', position: { preference: 2 } },
+    { id: 'o-none', position: null },
+    { id: 'o-coordinates', position: { preference: { top: 100, left: 220 } } },
+    { id: 'o-stack-1', position: { preference: 0, stackOridinal: 1, stackOrdinal: 2 } },
+    { id: 'o-stack-2', position: { preference: 0, stackOrdinal: 1 } },
+    { id: 'o-stack-3', position: { preference: 2, stackOrdinal: 1 } },
+  ];
+
+  const CASES = {
+    content: { content: CONTENT },
+    'content, scrolled': { content: CONTENT, scroll: [160, 0] },
+    'content, scrolled right': { content: CONTENT, scroll: [0, 300] },
+    'content, no overflow': { content: CONTENT, options: { allowOverflow: false } },
+    'content, fixed overflow': { content: CONTENT, options: { fixedOverflowWidgets: true } },
+    'content, wrapped': { content: CONTENT, options: { wordWrap: 'on' } },
+    'content, edited': { content: CONTENT, edit: true },
+    'content, moved': { content: CONTENT, move: true },
+    overlay: { overlay: OVERLAY },
+    'overlay, minimap': { overlay: OVERLAY, options: { minimap: { enabled: true } } },
+    'glyphs': { glyphs: true },
+    'glyphs, scrolled': { glyphs: true, scroll: [40, 0] },
+    'glyphs, wrapped': { glyphs: 'stacked', options: { wordWrap: 'on' } },
+  };
+  window.caseNames = Object.keys(CASES);
+
+  window.runCase = async (side, name) => {
+    const { content = [], overlay = [], glyphs, options, scroll, edit, move } = CASES[name];
+    const api = side === 'monaco' ? window.monaco : ferroedit;
+    for (const id of ['monaco', 'ferroedit']) {
+      document.getElementById(id).style.display = id === side ? '' : 'none';
+    }
+    const host = document.getElementById(side);
+    const model = api.editor.createModel(TEXT, 'plaintext');
+    const editor = api.editor.create(host, {
+      model, fontFamily: 'monospace', fontSize: 14, lineHeight: 20, theme: 'vs',
+      minimap: { enabled: false }, occurrencesHighlight: 'off', matchBrackets: 'never',
+      guides: { indentation: false }, folding: false, stickyScroll: { enabled: false },
+      glyphMargin: !!glyphs,
+      ...(side === 'monaco' ? { editContext: false } : {}),
+      ...options,
+    });
+    await sleep(100);
+    const log = [];
+    const nodes = new Map();
+    const node = (id, width) => {
+      const element = document.createElement('div');
+      element.className = 'w';
+      element.textContent = `widget ${id}`;
+      element.style.width = `${width ?? 120}px`;
+      element.style.height = '24px';
+      nodes.set(id, element);
+      return element;
+    };
+    const widgets = content.map((spec) => {
+      let position = spec.position;
+      const element = node(spec.id, spec.width);
+      const widget = {
+        getId: () => spec.id,
+        getDomNode: () => element,
+        allowEditorOverflow: spec.overflow,
+        getPosition: () => position && {
+          position, secondaryPosition: spec.secondaryPosition, preference: spec.preference,
+        },
+        beforeRender: () => spec.dimensions ?? null,
+        afterRender: (preference, coordinate) => {
+          log.push([spec.id, preference ?? null, coordinate
+            ? [Math.round(coordinate.top), Math.round(coordinate.left)] : null]);
+        },
+        move: (to) => { position = to; },
+      };
+      editor.addContentWidget(widget);
+      return widget;
+    });
+    for (const spec of overlay) {
+      const element = node(spec.id, 100);
+      editor.addOverlayWidget({
+        getId: () => spec.id, getDomNode: () => element, getPosition: () => spec.position,
+      });
+    }
+    if (glyphs === 'stacked') {
+      editor.createDecorationsCollection([
+        { range: new api.Range(2, 1, 2, 1), options: { glyphMarginClassName: 'z0' } },
+        { range: new api.Range(2, 1, 2, 1), options: { glyphMarginClassName: 'z5b', zIndex: 5 } },
+        { range: new api.Range(2, 1, 2, 1), options: { glyphMarginClassName: 'z5a', zIndex: 5 } },
+        { range: new api.Range(5, 1, 5, 1), options: { glyphMarginClassName: 'first' } },
+        { range: new api.Range(5, 100, 5, 100), options: { glyphMarginClassName: 'later', glyphMargin: { position: 3 } } },
+        { range: new api.Range(5, 1, 6, 1), options: { glyphMarginClassName: 'span', glyphMargin: { position: 1 } } },
+        { range: new api.Range(8, 1, 8, 1), options: { glyphMarginClassName: 'under', zIndex: 20 } },
+        { range: new api.Range(9, 1, 9, 1), options: { glyphMarginClassName: 'over' } },
+      ]);
+      for (const [id, start, end, zIndex] of [['w1', 8, 8, 10], ['w2', 9, 9, 10], ['w3', 9, 9, 11], ['w4', 1, 3, 1], ['w5', 5, 6, 1]]) {
+        const element = node(id);
+        editor.addGlyphMarginWidget({
+          getId: () => id, getDomNode: () => element,
+          getPosition: () => ({ lane: 2, zIndex, range: new api.Range(start, 1, end, 1) }),
+        });
+      }
+    } else if (glyphs) {
+      editor.createDecorationsCollection([
+        { range: new api.Range(2, 1, 2, 1), options: { glyphMarginClassName: 'g1', glyphMargin: { position: 1 } } },
+        { range: new api.Range(4, 1, 6, 1), options: { glyphMarginClassName: 'g2', glyphMargin: { position: 2 } } },
+        { range: new api.Range(5, 1, 5, 1), options: { glyphMarginClassName: 'g3', glyphMargin: { position: 3 } } },
+        { range: new api.Range(40, 1, 40, 1), options: { glyphMarginClassName: 'g4' } },
+      ]);
+      for (const [id, line, lane] of [['a', 2, 1], ['b', 5, 3], ['c', 8, 2], ['d', 40, 1]]) {
+        const element = node(id);
+        editor.addGlyphMarginWidget({
+          getId: () => id, getDomNode: () => element,
+          getPosition: () => ({ lane, zIndex: 10, range: new api.Range(line, 1, line, 1) }),
+        });
+      }
+    }
+    await sleep(150);
+    if (scroll) editor.setScrollPosition({ scrollTop: scroll[0], scrollLeft: scroll[1] });
+    if (edit) editor.executeEdits('test', [{ range: new api.Range(1, 1, 1, 1), text: 'new line\nsome ' }]);
+    if (move) {
+      for (const widget of widgets) {
+        if (widget.getId() === 'below') widget.move({ lineNumber: 8, column: 2 });
+        editor.layoutContentWidget(widget);
+      }
+    }
+    await sleep(250);
+    const base = host.getBoundingClientRect();
+    const result = { places: {}, log: {} };
+    for (const [id, element] of nodes) {
+      const box = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      const shown = element.isConnected && style.display !== 'none' && style.visibility !== 'hidden'
+        && box.width > 0;
+      result.places[id] = shown
+        ? [Math.round(box.left - base.left), Math.round(box.top - base.top), Math.round(box.width), Math.round(box.height)]
+        : null;
+    }
+    // The last call each widget got.
+    for (const [id, preference, coordinate] of log) result.log[id] = [preference, coordinate];
+    result.layout = { glyphs: editor.getLayoutInfo().glyphMarginWidth, decorations: editor.getLayoutInfo().contentLeft };
+    // Those in view; Ferroedit keeps a few lines drawn beyond it.
+    result.marks = [...host.querySelectorAll('.cgmr')].filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.bottom > base.top && box.top < base.bottom;
+    }).map((el) => {
+      const box = el.getBoundingClientRect();
+      return `${el.className.replace('cgmr codicon ', '')} ${Math.round(box.left - base.left)},${Math.round(box.top - base.top)},${Math.round(box.width)}`;
+    }).sort();
+    editor.dispose();
+    model.dispose();
+    for (const element of nodes.values()) element.remove();
+    return result;
+  };
+</script>

@@ -3,6 +3,8 @@
 
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlElement;
+use serde::Serialize;
+use ferroedit_core::widget_layout as layout;
 
 use crate::view::el;
 
@@ -56,4 +58,37 @@ pub fn placeholder_node(
         style.set_property(name, &value)?;
     }
     Ok(node)
+}
+
+/// A content widget's place, or `undefined` when it has none.
+#[wasm_bindgen(js_name = contentWidgetPlace)]
+pub fn content_widget_place(widget: JsValue) -> Result<JsValue, JsValue> {
+    let widget: layout::ContentWidget = serde_wasm_bindgen::from_value(widget)?;
+    match widget.place() {
+        Some(place) => Ok(serde_wasm_bindgen::to_value(&place)?),
+        None => Ok(JsValue::UNDEFINED),
+    }
+}
+
+/// The places of the overlay widgets, in the order they were added.
+#[wasm_bindgen(js_name = overlayWidgetPlaces)]
+pub fn overlay_widget_places(
+    widgets: JsValue,
+    editor_height: f64,
+    horizontal_scrollbar: f64,
+    vertical_scrollbar_width: f64,
+    minimap_width: f64,
+) -> Result<JsValue, JsValue> {
+    let widgets: Vec<layout::OverlayWidget> = serde_wasm_bindgen::from_value(widgets)?;
+    let places = layout::overlay_places(
+        &widgets, editor_height, horizontal_scrollbar, vertical_scrollbar_width, minimap_width);
+    let serializer = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true);
+    Ok(places.serialize(&serializer)?)
+}
+
+/// Which of the glyph margin widgets show.
+#[wasm_bindgen(js_name = glyphWidgetWinners)]
+pub fn glyph_widget_winners(requests: JsValue) -> Result<Vec<u8>, JsValue> {
+    let requests: Vec<layout::GlyphRequest> = serde_wasm_bindgen::from_value(requests)?;
+    Ok(layout::glyph_winners(&requests).into_iter().map(u8::from).collect())
 }

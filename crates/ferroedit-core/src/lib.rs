@@ -84,6 +84,7 @@ pub mod token_theme;
 mod tracking;
 mod typing;
 pub mod view_model;
+pub mod widget_layout;
 mod unicode_props;
 mod word;
 pub mod row_moves;

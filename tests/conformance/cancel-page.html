@@ -1,0 +1,171 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Provider cancellation conformance page</title>
+<div id="monaco" style="position:absolute;top:0;left:0;width:800px;height:500px"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:800px;height:500px;display:none"></div>
+<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script type="module">
+  // When a provider's token is cancelled, Monaco against Ferroedit: a
+  // provider that answers slowly, and the editor changing meanwhile.
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
+  const loaded = new Promise((resolve) => {
+    require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
+    require(['vs/editor/editor.main'], () => resolve(window.monaco));
+  });
+  window.ready = Promise.all([ready(), loaded]);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Each kind registers a provider that takes 600ms.
+  const KINDS = {
+    folding: (api, slow) => api.languages.registerFoldingRangeProvider('cancel-lang', {
+      provideFoldingRanges: (model, context, token) => slow(token, [{ start: 1, end: 3 }]),
+    }),
+    links: (api, slow) => api.languages.registerLinkProvider('cancel-lang', {
+      provideLinks: (model, token) => slow(token, { links: [] }),
+    }),
+    colors: (api, slow) => api.languages.registerColorProvider('cancel-lang', {
+      provideDocumentColors: (model, token) => slow(token, []),
+      provideColorPresentations: () => [],
+    }),
+    codeLens: (api, slow) => api.languages.registerCodeLensProvider('cancel-lang', {
+      provideCodeLenses: (model, token) => slow(token, { lenses: [], dispose() {} }),
+    }),
+    inlayHints: (api, slow) => api.languages.registerInlayHintsProvider('cancel-lang', {
+      provideInlayHints: (model, range, token) => slow(token, { hints: [], dispose() {} }),
+    }),
+    highlights: (api, slow) => api.languages.registerDocumentHighlightProvider('cancel-lang', {
+      provideDocumentHighlights: (model, position, token) => slow(token, []),
+    }),
+    hover: (api, slow) => api.languages.registerHoverProvider('cancel-lang', {
+      provideHover: (model, position, token) => slow(token, { contents: [{ value: 'h' }] }),
+    }),
+    completion: (api, slow) => api.languages.registerCompletionItemProvider('cancel-lang', {
+      provideCompletionItems: (model, position, context, token) => slow(token, { suggestions: [] }),
+    }),
+    signature: (api, slow) => api.languages.registerSignatureHelpProvider('cancel-lang', {
+      signatureHelpTriggerCharacters: ['('],
+      provideSignatureHelp: (model, position, token) => slow(token, null),
+    }),
+    definition: (api, slow) => api.languages.registerDefinitionProvider('cancel-lang', {
+      provideDefinition: (model, position, token) => slow(token, []),
+    }),
+    format: (api, slow) => api.languages.registerDocumentFormattingEditProvider('cancel-lang', {
+      provideDocumentFormattingEdits: (model, options, token) => slow(token, []),
+    }),
+    codeAction: (api, slow) => api.languages.registerCodeActionProvider('cancel-lang', {
+      provideCodeActions: (model, range, context, token) => (window.actionAt?.(range, context), slow(token, { actions: [], dispose() {} })),
+    }),
+    rename: (api, slow) => api.languages.registerRenameProvider('cancel-lang', {
+      resolveRenameLocation: (model, position, token) => slow(token, {
+        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 6 }, text: 'alpha',
+      }),
+      provideRenameEdits: () => ({ edits: [] }),
+    }),
+    symbols: (api, slow) => api.languages.registerDocumentSymbolProvider('cancel-lang', {
+      provideDocumentSymbols: (model, token) => slow(token, []),
+    }),
+    linked: (api, slow) => api.languages.registerLinkedEditingRangeProvider('cancel-lang', {
+      provideLinkedEditingRanges: (model, position, token) => (window.linkedAt?.(position), slow(token, null)),
+    }),
+    semantic: (api, slow) => api.languages.registerDocumentSemanticTokensProvider('cancel-lang', {
+      getLegend: () => ({ tokenTypes: ['type'], tokenModifiers: [] }),
+      provideDocumentSemanticTokens: (model, lastResultId, token) => slow(token, { data: new Uint32Array() }),
+      releaseDocumentSemanticTokens: () => {},
+    }),
+    inline: (api, slow) => api.languages.registerInlineCompletionsProvider('cancel-lang', {
+      provideInlineCompletions: (model, position, context, token) => slow(token, { items: [] }),
+      freeInlineCompletions: () => {},
+      disposeInlineCompletions: () => {},
+    }),
+  };
+
+  // What asks for the ones that wait to be asked.
+  const ASK = {
+    hover: 'editor.action.showHover',
+    completion: 'editor.action.triggerSuggest',
+    signature: 'editor.action.triggerParameterHints',
+    definition: 'editor.action.revealDefinition',
+    format: 'editor.action.formatDocument',
+    codeAction: 'editor.action.quickFix',
+    rename: 'editor.action.rename',
+    symbols: 'editor.action.quickOutline',
+    inline: 'editor.action.inlineSuggest.trigger',
+  };
+
+  const STEPS = {
+    // Typing while the first request runs.
+    type: async (api, editor) => {
+      editor.setPosition({ lineNumber: 1, column: 1 });
+      editor.trigger('keyboard', 'type', { text: 'x' });
+    },
+    // Moving the cursor.
+    move: async (api, editor) => editor.setPosition({ lineNumber: 2, column: 2 }),
+    // Another model.
+    swap: async (api, editor) => {
+      editor.setModel(api.editor.createModel('other text\nhere', 'cancel-lang'));
+    },
+    // The editor goes away.
+    dispose: async (api, editor) => editor.dispose(),
+  };
+
+  window.caseNames = Object.keys(KINDS).flatMap((kind) => Object.keys(STEPS).map((step) => `${kind} ${step}`));
+
+  const registered = { monaco: new Set(), ferroedit: new Set() };
+
+  window.runCase = async (side, name) => {
+    const [kind, step] = name.split(' ');
+    const api = side === 'monaco' ? window.monaco : ferroedit;
+    for (const id of ['monaco', 'ferroedit']) {
+      document.getElementById(id).style.display = id === side ? '' : 'none';
+    }
+    if (!registered[side].has('lang')) {
+      api.languages.register({ id: 'cancel-lang' });
+      registered[side].add('lang');
+    }
+    const trace = [];
+    let started = performance.now();
+    let calls = 0;
+    const slow = (token, result) => {
+      const call = ++calls;
+      trace.push(`call ${call}`);
+      token.onCancellationRequested(() => trace.push(`cancel ${call}`));
+      return new Promise((resolve) => setTimeout(() => {
+        trace.push(`answer ${call} ${token.isCancellationRequested ? 'cancelled' : 'wanted'}`);
+        resolve(result);
+      }, 600));
+    };
+    window.linkedAt = (position) => trace.push(`at ${position.lineNumber}:${position.column}`);
+    window.actionAt = (range, context) => trace.push(`${context.trigger === 1 ? 'asked' : 'auto'} ${range.startLineNumber}:${range.startColumn} ${context.only ?? ''}`);
+    const disposable = KINDS[kind](api, slow);
+    const model = api.editor.createModel('alpha beta\n  gamma alpha\n  delta\nalpha', 'cancel-lang');
+    const editor = api.editor.create(document.getElementById(side), {
+      model, theme: 'vs', minimap: { enabled: false }, wordBasedSuggestions: 'off',
+      occurrencesHighlight: 'singleFile', 'semanticHighlighting.enabled': true,
+      linkedEditing: kind === 'linked',
+      // Sticky lines ask folding providers too: its own comparison.
+      stickyScroll: { enabled: false },
+      ...(side === 'monaco' ? { editContext: false } : {}),
+    });
+    editor.focus();
+    if (kind === 'highlights' || kind === 'linked' || ASK[kind]) {
+      editor.setPosition({ lineNumber: 1, column: 2 });
+    }
+    if (ASK[kind]) editor.trigger('test', ASK[kind], {});
+    // Wait for the first request to be under way.
+    for (let i = 0; i < 100 && !calls; i++) await sleep(20);
+    await sleep(100);
+    trace.push(`step ${step}`);
+    await STEPS[step](api, editor);
+    await sleep(2500);
+    const seen = trace.slice(0, 20);
+    const asked = calls;
+    // An answered request's token is cancelled here too, or not.
+    const before = trace.length;
+    if (step !== 'dispose') editor.dispose();
+    await sleep(100);
+    const atEnd = trace.slice(before).filter((entry) => entry.startsWith('cancel'));
+    disposable.dispose();
+    for (const left of api.editor.getModels()) left.dispose();
+    return { trace: [...seen, 'end', ...atEnd], calls: Math.min(asked, 4) };
+  };
+</script>

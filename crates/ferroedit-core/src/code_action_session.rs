@@ -307,7 +307,7 @@ pub struct Key {
 #[derive(Default)]
 pub struct Session {
     pub activated: bool,
-    generation: u32,
+    /// The type of the trigger whose collection is the current one.
     trigger: i64,
     /// The kinds the providers declare, joined with spaces.
     pub supported: String,
@@ -330,23 +330,20 @@ impl Session {
         !std::mem::replace(&mut self.activated, true)
     }
 
-    /// Drops the running collection.
+    /// There is no current collection any more.
     pub fn cancel(&mut self) {
-        self.generation += 1;
         self.trigger = 0;
     }
 
-    /// A new collection: its number, and whether its result waits
-    /// (an automatic one after an invoked one does).
-    pub fn begin(&mut self, trigger: i64) -> (u32, bool) {
-        let waits = self.trigger == TRIGGER_INVOKE && trigger == TRIGGER_AUTO;
-        self.generation += 1;
-        self.trigger = trigger;
-        (self.generation, waits)
+    /// Whether a new collection waits to become the current one: an
+    /// automatic one after an invoked one does (`CodeActionModel`).
+    pub fn waits(&self, trigger: i64) -> bool {
+        self.trigger == TRIGGER_INVOKE && trigger == TRIGGER_AUTO
     }
 
-    pub fn is_current(&self, generation: u32) -> bool {
-        self.generation == generation
+    /// A collection becomes the current one.
+    pub fn set(&mut self, trigger: i64) {
+        self.trigger = trigger;
     }
 
     /// Places the lightbulb for a new set of actions.
@@ -833,10 +830,11 @@ mod tests {
     #[test]
     fn an_automatic_collection_after_an_invoked_one_waits() {
         let mut session = Session::new();
-        let (first, waits) = session.begin(TRIGGER_INVOKE);
-        assert!(!waits);
-        let (second, waits) = session.begin(TRIGGER_AUTO);
-        assert!(waits && !session.is_current(first) && session.is_current(second));
+        assert!(!session.waits(TRIGGER_INVOKE));
+        session.set(TRIGGER_INVOKE);
+        assert!(session.waits(TRIGGER_AUTO));
+        session.set(TRIGGER_AUTO);
+        assert!(!session.waits(TRIGGER_AUTO));
     }
 
     #[test]

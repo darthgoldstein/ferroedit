@@ -71,15 +71,13 @@ impl CodeActionSession {
         self.session.cancel();
     }
 
-    /// `[number, waits]`.
-    pub fn begin(&mut self, trigger: i32) -> Vec<u32> {
-        let (number, waits) = self.session.begin(i64::from(trigger));
-        vec![number, u32::from(waits)]
+    pub fn waits(&self, trigger: i32) -> bool {
+        self.session.waits(i64::from(trigger))
     }
 
-    #[wasm_bindgen(js_name = isCurrent)]
-    pub fn is_current(&self, number: u32) -> bool {
-        self.session.is_current(number)
+    #[wasm_bindgen(js_name = setTrigger)]
+    pub fn set_trigger(&mut self, trigger: i32) {
+        self.session.set(i64::from(trigger));
     }
 
     #[wasm_bindgen(setter)]

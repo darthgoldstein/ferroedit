@@ -34,7 +34,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   parameterHintsNextSignature,
   parameterHintsRender, inlayAnchor, inlayHintsRanges, inlayLayoutInfo,
   inlayDecorationsPlan, inlayHoverParts,
-  codeLensSort, codeLensGroups, codeLensLayout, codeLensChildren,
+  codeLensSort, codeLensGroups, codeLensLayout, codeLensChildren, ProviderRequests,
   linksUnion, linkHoverMessage, linkGestureOptions, linkOpenKind, linkRelativePath,
   computeDefaultColors, defaultColorPresentations,
   applySemanticTokenEdits,
@@ -2585,7 +2585,8 @@ export class StandaloneEditor {
   #foldingTimer = 0;
   #foldingPending = null;
   #foldingResolve = null;
-  #foldingGeneration = 0;
+  /** The folding providers' running request (Rust keeps its rules). */
+  #foldingRequests = null;
   #foldingRevealTimer = 0;
   // The editor's own keybindings, with the chord under way.
   #keymap = null;
@@ -2598,11 +2599,11 @@ export class StandaloneEditor {
   #rename = null;
   #linked = {
     enabled: false, visible: false, decorationIds: [], wordPattern: null,
-    languageWordPattern: null, requestCts: null, requests: null,
+    languageWordPattern: null, requestCts: null, requests: null, rendered: false, first: null,
     syncToken: 0, ignoreChange: false, timer: 0, syncTimer: 0, lastChanges: [],
   };
   #wordHighlight = {
-    decorationIds: [], workerRequest: false, tokenId: 0, completed: true,
+    decorationIds: [], requests: null,
     value: new Map(), lastCursorTime: 0, renderTimer: 0, delayer: 0,
     ignorePositionChange: false,
   };
@@ -2967,7 +2968,9 @@ export class StandaloneEditor {
     }
     this.#foldingTimer = 0;
     this.#foldingPending = null;
-    this.#foldingGeneration++;
+    this.#foldingRequests?.stop();
+    this.#rename?.cts?.dispose(true);
+    this.#goto?.outlineSource?.cancel();
     this.#hiddenRanges = [];
     this.#core.foldingForgetView();
     for (const listener of this.#modelListeners.splice(0)) listener.dispose();
@@ -5595,6 +5598,8 @@ export class StandaloneEditor {
   /** Schedules a recomputation, resetting the 200ms delay (`Delayer`). */
   #scheduleFoldingUpdate() {
     if (!this.#foldingEnabled() || this.#disposed) return;
+    // What is still being asked for is out of date.
+    this.#foldingRequests?.stop();
     if (!this.#foldingPending) {
       this.#foldingPending = new Promise((resolve) => { this.#foldingResolve = resolve; });
     }
@@ -5625,7 +5630,6 @@ export class StandaloneEditor {
     const resolve = this.#foldingResolve;
     this.#foldingPending = null;
     this.#foldingResolve = null;
-    const generation = ++this.#foldingGeneration;
     const started = Date.now();
     try {
       if (!this.#foldingEnabled() || this.#disposed) return;
@@ -5639,6 +5643,8 @@ export class StandaloneEditor {
         const collected = [];
         let anyResult = false;
         const source = new CancellationTokenSource();
+        const requests = this.#foldingRequests ??= new ProviderRequests('latest');
+        const ticket = requests.begin(source);
         const results = await Promise.all(providers.map(async (entry, rank) => {
           try {
             return await entry.provider.provideFoldingRanges(model, {}, source.token);
@@ -5646,7 +5652,7 @@ export class StandaloneEditor {
             return null;
           }
         }));
-        if (generation !== this.#foldingGeneration || this.#model !== model || this.#disposed) return;
+        if (!requests.finish(ticket) || this.#model !== model || this.#disposed) return;
         results.forEach((result, rank) => {
           if (result === null || result === undefined) return;
           anyResult = true;
@@ -6431,6 +6437,7 @@ export class StandaloneEditor {
           result.disposables.forEach((d) => d.dispose?.());
           return false;
         }
+        tokenSource.dispose();
         clearTimeout(s.loadingTimer);
         const order = this.#suggestSession().setItems(
           result.items.map((item) => [item.completion, item.position.lineNumber,
@@ -9122,6 +9129,9 @@ export class StandaloneEditor {
       changeHint: options.changeHint,
     };
     const defaultRange = this.#inlineDefaultRange(position);
+    // The providers' token (`provideInlineCompletions`): it is
+    // cancelled once the answers wanted are in, or with the request.
+    const asking = new CancellationTokenSource(tokenSource.token);
     // Providers are asked in parallel; results are taken in resolve
     // order, stopping early on the first visible item when automatic
     // (`provideInlineCompletions` + the source's early stop).
@@ -9136,7 +9146,7 @@ export class StandaloneEditor {
       const providerStartTime = Date.now();
       try {
         result = await entry.provider.provideInlineCompletions(
-          model, position, context, tokenSource.token);
+          model, position, context, asking.token);
       } catch {
         return null;
       }
@@ -9180,9 +9190,10 @@ export class StandaloneEditor {
     // Late results are disposed as not taken.
     for (const promise of pending.values()) {
       void promise.then((list) => {
-        if (list) this.#inlineDisposeLists([list], { kind: 'notTaken' });
+        if (list) this.#inlineDisposeLists([list], { kind: 'lostRace' });
       });
     }
+    asking.dispose(true);
     const remaining = context.earliestShownDateTime - Date.now();
     if (remaining > 0) {
       await new Promise((resolve) => setTimeout(resolve, remaining));
@@ -10325,7 +10336,10 @@ export class StandaloneEditor {
     const providers = this.#model ? this.#hoverProvidersFor(this.#model) : [];
     session.expect(operation.seq, providers.length + 1);
     const done = () => {
-      if (session.participantDone(operation.seq)) this.#hoverFireResult(operation);
+      if (!session.participantDone(operation.seq)) return;
+      // All answered: a later cancel does not reach the providers.
+      operation.tokenSource.dispose();
+      this.#hoverFireResult(operation);
     };
     void this.#colorHoverAsync(operation).then(done, done);
     providers.forEach((entry, ordinal) => {
@@ -11244,7 +11258,7 @@ export class StandaloneEditor {
     const state = {
       session,
       get activated() { return session.activated; },
-      tokenSource: null,
+      requests: new ProviderRequests('latest'),
       autoTimer: 0,
       typeTimer: 0,
       active: null, // the managed set of the last update
@@ -11353,7 +11367,7 @@ export class StandaloneEditor {
     this.#codeActionRefreshSupported();
     if (!this.#codeActionOracleActive()) {
       state.session.cancel();
-      state.tokenSource?.cancel();
+      state.requests.stop();
       this.#hideLightbulb();
       return;
     }
@@ -11393,16 +11407,12 @@ export class StandaloneEditor {
     const selection = this.#codeActionOracleSelection(trigger);
     if (!selection) {
       state.session.cancel();
-      state.tokenSource?.cancel();
+      state.requests.stop();
       this.#hideLightbulb();
       return;
     }
-    // A manual-to-auto transition waits 500ms before the state (and
-    // so the lightbulb) updates, though collection already runs.
-    const [generation, waits] = state.session.begin(trigger.type);
-    state.tokenSource?.cancel();
+    const waits = state.session.waits(trigger.type);
     const tokenSource = new CancellationTokenSource();
-    state.tokenSource = tokenSource;
     const position = selection.getStartPosition();
     const model = this.#model;
     const promise = this.#collectCodeActions(model, selection, trigger, tokenSource.token);
@@ -11411,27 +11421,29 @@ export class StandaloneEditor {
       state.untaken = null;
       untaken.dispose();
     }
-    promise.then((actions) => {
-      if (this.#disposed || !state.session.isCurrent(generation)) {
-        actions.dispose();
-        return;
-      }
-      const update = () => {
-        if (!this.#disposed && state.session.isCurrent(generation)) {
-          void this.#codeActionUpdate(trigger, position, actions, suppressBulb);
-        } else {
+    // A provider's cancellation error surfaces as Monaco's
+    // unexpected error; the lightbulb keeps its previous state.
+    promise.catch(() => {});
+    // The collection becomes the current state, cancelling the one
+    // before: at once, or 500ms on for a manual-to-auto transition,
+    // though collection already runs.
+    const become = () => {
+      if (this.#disposed) return;
+      state.session.setTrigger(trigger.type);
+      const ticket = state.requests.begin(tokenSource);
+      promise.then((actions) => {
+        if (this.#disposed || !state.requests.finish(ticket)) {
           actions.dispose();
+          return;
         }
-      };
-      if (waits) {
-        setTimeout(update, 500);
-      } else {
-        update();
-      }
-    }).catch(() => {
-      // A provider's cancellation error surfaces as Monaco's
-      // unexpected error; the lightbulb keeps its previous state.
-    });
+        void this.#codeActionUpdate(trigger, position, actions, suppressBulb);
+      }).catch(() => {});
+    };
+    if (waits) {
+      setTimeout(become, 500);
+    } else {
+      become();
+    }
   }
 
   /** The controller's active set: replacing it disposes the old one. */
@@ -11508,7 +11520,7 @@ export class StandaloneEditor {
 
   #codeActionManualTrigger(notAvailableMessage, triggerAction, filter, autoApply) {
     if (!this.#model) return;
-    this.#codeActionActivate(false);
+    this.#codeActionActivate();
     this.#closeCodeActionMessage();
     this.#codeActionTrigger({
       type: 1,
@@ -11522,7 +11534,7 @@ export class StandaloneEditor {
   /** The seven commands of `codeActionCommands.js`, by id. */
   #runCodeActionCommand(id, userArgs) {
     if (!this.#model || this.#options.readOnly) return false;
-    this.#codeActionActivate(false);
+    this.#codeActionActivate();
     const hasProvider = this.#codeActionProvidersFor(this.#model).length > 0;
     const manual = this.#codeActions.session.command(id, userArgs ?? null, hasProvider);
     if (!manual) return false;
@@ -11552,10 +11564,13 @@ export class StandaloneEditor {
       diagnostics: action.diagnostics,
       disabled: action.disabled,
     });
+    // `TextModelCancellationTokenSource`: a text change cancels too.
+    const source = new CancellationTokenSource(token);
+    const changes = model.onDidChangeContent(() => source.cancel());
     const results = await Promise.all(asked.map(async (entry) => {
       try {
-        const list = await entry.provider.provideCodeActions(model, range, context, token);
-        if (token.isCancellationRequested) {
+        const list = await entry.provider.provideCodeActions(model, range, context, source.token);
+        if (source.token.isCancellationRequested) {
           list?.dispose?.();
           return { actions: [], documentation: undefined, list: null };
         }
@@ -11580,7 +11595,10 @@ export class StandaloneEditor {
         if (err?.name === 'Canceled' || err?.message === 'Canceled') throw err;
         return { actions: [], documentation: undefined, list: null };
       }
-    }));
+    })).finally(() => {
+      changes.dispose();
+      source.dispose();
+    });
     const all = results.flatMap((result) => result.actions);
     const order = Array.from(codeActionSort(all.map((item) => meta(item.action))));
     const allActions = order.map((index) => all[index]);
@@ -11621,7 +11639,12 @@ export class StandaloneEditor {
       return actions;
     }
     const markers = modelService.markers.read({ resource: model.uri });
-    if (!markers.length) return actions;
+    if (!markers.length) {
+      // Monaco falls through to the plain invoked collection, and so
+      // asks the providers a second time.
+      actions.dispose();
+      return this.#getCodeActions(model, selection, trigger, token);
+    }
     const current = selection.getPosition();
     const allActions = [...actions.allActions];
     const sets = [actions];
@@ -12014,7 +12037,7 @@ export class StandaloneEditor {
     clearTimeout(state.autoTimer);
     clearTimeout(state.typeTimer);
     state.autoTimer = 0;
-    state.tokenSource?.cancel();
+    state.requests.stop();
     state.active?.dispose();
     state.active = null;
     state.untaken?.dispose();
@@ -12082,7 +12105,7 @@ export class StandaloneEditor {
     });
     this.#emitters.focus.event(() => {
       if (this.#occurrencesHighlight() === 'off') return;
-      if (!this.#wordHighlight.workerRequest) {
+      if (!this.#wordHighlight.requests?.held()) {
         const state = this.#wordHighlight;
         clearTimeout(state.delayer);
         state.delayer = setTimeout(() => this.#wordHighlightRun(), 50);
@@ -12674,21 +12697,20 @@ export class StandaloneEditor {
     }
     this.#wordHighlightStopAll(
       multiFileConfigChange ? model.uri.toString() : undefined);
-    const requestId = ++state.tokenId;
-    state.completed = false;
-    state.workerRequest = true;
+    const tokenSource = new CancellationTokenSource();
+    state.requests ??= new ProviderRequests('latest');
+    const ticket = state.requests.begin(tokenSource);
     const otherModels = this.#wordHighlightOtherModels(model);
     const selection = wordHighlightQuery.selection;
     let value;
     try {
       value = otherModels.length
-        ? await this.#occurrencesAcrossModels(model, selection, otherModels)
-        : await this.#occurrencesAtPosition(model, selection);
+        ? await this.#occurrencesAcrossModels(model, selection, otherModels, tokenSource.token)
+        : await this.#occurrencesAtPosition(model, selection, tokenSource.token);
     } catch {
       value = new Map();
     }
-    if (requestId !== state.tokenId || this.#disposed) return;
-    state.completed = true;
+    if (!state.requests.finish(ticket) || this.#disposed) return;
     state.value = value ?? new Map();
     const renderDelay = delay ?? (this.#options.occurrencesHighlightDelay ?? 0);
     const minimumRenderTime = state.lastCursorTime + renderDelay;
@@ -12713,10 +12735,9 @@ export class StandaloneEditor {
 
   /** `getOccurrencesAtPosition`: first provider with a result, or
    * all of them merged when `occurrencesHighlightFromAllProviders`. */
-  async #occurrencesAtPosition(model, selection) {
+  async #occurrencesAtPosition(model, selection, token) {
     const position = selection.getPosition();
     const ordered = documentHighlightProviders.ordered(model);
-    const token = new CancellationTokenSource().token;
     if (this.#options.occurrencesHighlightFromAllProviders) {
       let providers = ordered.filter(
         (provider) => provider !== textualHighlightProvider);
@@ -12750,9 +12771,8 @@ export class StandaloneEditor {
   }
 
   /** `getOccurrencesAcrossMultipleModels` (multiFile). */
-  async #occurrencesAcrossModels(model, selection, otherModels) {
+  async #occurrencesAcrossModels(model, selection, otherModels, token) {
     const position = selection.getPosition();
-    const token = new CancellationTokenSource().token;
     for (const provider of multiDocumentHighlightProviders.ordered(model)) {
       // `getOccurrencesAcrossMultipleModels`: other models are
       // filtered to synchronized ones the provider's selector
@@ -12809,7 +12829,7 @@ export class StandaloneEditor {
           editor.#wordHighlight.decorationIds, decorations);
       }
     }
-    state.workerRequest = false;
+    state.requests?.release();
   }
 
   #wordHighlightRemoveAll(preservedUri = undefined) {
@@ -12824,7 +12844,7 @@ export class StandaloneEditor {
       if (editor.#wordHighlight.decorationIds.length > 0) {
         editor.removeDecorations(editor.#wordHighlight.decorationIds);
         editor.#wordHighlight.decorationIds = [];
-        editor.#wordHighlight.workerRequest = false;
+        editor.#wordHighlight.requests?.release();
       }
     }
   }
@@ -12834,13 +12854,7 @@ export class StandaloneEditor {
     this.#wordHighlightRemoveAll(preservedUri);
     clearTimeout(state.renderTimer);
     state.renderTimer = 0;
-    if (state.workerRequest) {
-      state.workerRequest = false;
-    }
-    if (!state.completed) {
-      state.tokenId++;
-      state.completed = true;
-    }
+    state.requests?.stop();
   }
 
   #wordHighlightMove(next) {
@@ -12887,6 +12901,15 @@ export class StandaloneEditor {
   /** `reinitialize`: enable/disable with the options and providers. */
   #linkedReinitialize(forceRefresh) {
     const state = this.#linked;
+    // Monaco makes this contribution after the first render
+    // (`AfterFirstRender`): nothing is asked before then.
+    if (!state.rendered) {
+      state.first ??= setTimeout(() => {
+        state.rendered = true;
+        if (!this.#disposed) this.#linkedReinitialize(true);
+      }, 0);
+      return;
+    }
     const enabled = this.#linkedEnabled();
     if (enabled === state.enabled && !forceRefresh) return;
     state.enabled = enabled;
@@ -14208,6 +14231,8 @@ export class StandaloneEditor {
       })),
     }));
     if (!token?.isCancellationRequested) {
+      // A cancelled request's answers are not kept.
+      if (token.isCancellationRequested) return outline;
       this.#goto.outlineCache = {
         uri: model.uri.toString(),
         versionId: model.getVersionId(),
@@ -14624,6 +14649,7 @@ export class StandaloneEditor {
    * hide is a blur (focus is already elsewhere) or the provider
    * asked for another target. */
   #quickInputHide({ focusEditor = true, restore = true } = {}) {
+    this.#goto.outlineSource?.cancel();
     const state = this.#goto.quickInput;
     if (!state) return;
     this.#goto.quickInput = null;
@@ -14699,8 +14725,12 @@ export class StandaloneEditor {
       this.#gotoSyncWidget();
       return;
     }
-    const token = new CancellationTokenSource().token;
-    const outline = await this.#outlineFor(model, token);
+    // Cancelled if the quick input closes before the symbols come.
+    this.#goto.outlineSource?.cancel();
+    const source = new CancellationTokenSource();
+    this.#goto.outlineSource = source;
+    const outline = await this.#outlineFor(model, source.token);
+    source.dispose();
     if (this.#goto.quickInput !== state || this.#disposed) return;
     state.symbols = outline.flat;
     state.busy = false;
@@ -15688,6 +15718,7 @@ export class StandaloneEditor {
       schedulerDelay: 25,
       scheduled: false,
       generation: 0,
+      requests: new ProviderRequests('latestKept'),
       cursorInfo: null,
       cursorTimer: 0,
       activePart: null, // {item, index, hasTriggerModifier}
@@ -15708,6 +15739,8 @@ export class StandaloneEditor {
       resolveTimer: 0,
       resolveDelay: 250,
       generation: 0,
+      fetches: new ProviderRequests('latest'),
+      resolves: new ProviderRequests('latest'),
       idPool: 0,
       providerSubscriptions: [],
       cacheTimer: 0,
@@ -15922,6 +15955,8 @@ export class StandaloneEditor {
       state.session.failed(request);
       return false;
     }
+    // Answered: a later cancel does not reach the provider.
+    tokenSource.dispose();
     if (!state.session.isCurrent(request)) {
       result?.dispose();
       return false;
@@ -16128,6 +16163,7 @@ export class StandaloneEditor {
   #inlayHintsTeardown(detach) {
     const state = this.#inlayHints;
     state.generation++;
+    state.requests.stop();
     clearTimeout(state.schedulerTimer);
     state.schedulerTimer = 0;
     state.scheduled = false;
@@ -16192,19 +16228,20 @@ export class StandaloneEditor {
     const state = this.#inlayHints;
     const model = this.#model;
     if (!model || state.sessionModel !== model) return;
-    const generation = state.generation;
     const started = Date.now();
     state.fragmentDispose?.();
     state.fragmentDispose = null;
     const tokenSource = new CancellationTokenSource();
+    const ticket = state.requests.begin(tokenSource);
     let fragments;
     try {
       fragments = await this.#inlayHintsFragments(
         model, this.#inlayHintsRanges(), tokenSource.token);
     } catch {
+      state.requests.finish(ticket);
       return; // cancelled or the model went away
     }
-    if (generation !== state.generation || this.#model !== model) {
+    if (!state.requests.finish(ticket) || this.#model !== model) {
       fragments.dispose();
       return;
     }
@@ -16724,6 +16761,8 @@ export class StandaloneEditor {
   #codeLensTeardown(detach) {
     const state = this.#codeLens;
     state.generation++;
+    state.fetches.stop();
+    state.resolves.stop();
     clearTimeout(state.schedulerTimer);
     state.schedulerTimer = 0;
     clearTimeout(state.resolveTimer);
@@ -16796,13 +16835,11 @@ export class StandaloneEditor {
     const state = this.#codeLens;
     const model = this.#model;
     if (!model || state.sessionModel !== model) return;
-    const generation = state.generation;
     const started = Date.now();
     const tokenSource = new CancellationTokenSource();
-    state.fetchToken = tokenSource;
+    const ticket = state.fetches.begin(tokenSource);
     const result = await this.#codeLensModelFor(model, tokenSource.token);
-    if (generation !== state.generation || this.#model !== model
-      || tokenSource.token.isCancellationRequested) {
+    if (!state.fetches.finish(ticket) || this.#model !== model) {
       result.dispose();
       return;
     }
@@ -16975,7 +17012,8 @@ export class StandaloneEditor {
     const state = this.#codeLens;
     const model = this.#model;
     if (!model) return;
-    const generation = state.generation;
+    // The resolve under way is for what was in view before.
+    state.resolves.stop();
     const toResolve = [];
     for (const group of state.lenses) {
       const line = this.#codeLensGroupLine(group);
@@ -16993,7 +17031,7 @@ export class StandaloneEditor {
     }
     const started = Date.now();
     const tokenSource = new CancellationTokenSource();
-    state.resolveToken = tokenSource;
+    const ticket = state.resolves.begin(tokenSource);
     await Promise.all(toResolve.map(async (group) => {
       const resolved = new Array(group.items.length);
       await Promise.all(group.items.map(async (item, index) => {
@@ -17009,9 +17047,7 @@ export class StandaloneEditor {
           resolved[index] = item.symbol;
         }
       }));
-      if (!tokenSource.token.isCancellationRequested
-        && generation === state.generation
-        && state.lenses.includes(group)) {
+      if (state.resolves.wanted(ticket) && state.lenses.includes(group)) {
         this.#codeLensWithCommands(group, resolved, true);
         resolved.forEach((symbol, index) => {
           if (symbol) {
@@ -17022,7 +17058,7 @@ export class StandaloneEditor {
         group.resolved = true;
       }
     }));
-    if (generation !== state.generation) return;
+    if (!state.resolves.finish(ticket)) return;
     state.resolveDelay = codeLensDebounce.update(model, Date.now() - started);
     if (state.model) this.#codeLensCacheStore(model, state.model);
     for (const old of state.oldModels) old.dispose?.();
@@ -17056,7 +17092,7 @@ export class StandaloneEditor {
     this.#codeLensSyncWidget();
     this.#codeLensSchedule();
     clearTimeout(state.resolveTimer);
-    state.resolveToken?.cancel();
+    state.resolves.stop();
   }
 
   #codeLensFocused() {
@@ -17169,7 +17205,7 @@ export class StandaloneEditor {
   #registerLinks() {
     this.#links = {
       timer: 0,
-      generation: 0,
+      requests: new ProviderRequests('overlapping'),
       occurrences: new Map(), // decoration id -> {link, provider, decorationId}
       activeId: null,
       listDispose: null,
@@ -17228,7 +17264,7 @@ export class StandaloneEditor {
     const state = this.#links;
     clearTimeout(state.timer);
     state.timer = 0;
-    state.generation++;
+    state.requests.stop();
     state.listDispose?.();
     state.listDispose = null;
   }
@@ -17291,16 +17327,19 @@ export class StandaloneEditor {
     if (!linkProviders.has(model)) return;
     state.listDispose?.();
     state.listDispose = null;
-    const generation = ++state.generation;
     const tokenSource = new CancellationTokenSource();
+    const ticket = state.requests.begin(tokenSource);
     const started = Date.now();
     let result;
     try {
       result = await this.#linksCollect(model, tokenSource.token);
     } catch {
+      state.requests.finish(ticket);
       return;
     }
-    if (generation !== state.generation || this.#disposed || this.#model !== model
+    // Only a stop makes an answer stale: a later request does not
+    // (`computeLinksNow` never cancels the one before).
+    if (!state.requests.finish(ticket) || this.#disposed || !this.#model
       || model.isDisposed()) {
       result.dispose();
       return;
@@ -17595,7 +17634,7 @@ export class StandaloneEditor {
       colorDatas: new Map(),
       decoratorCollection: null,
       ruleFactory: new DynamicCssRules(),
-      generation: 0,
+      requests: new ProviderRequests('overlapping'),
       contentTimer: 0,
       hasDecoratorSizeProperties: false,
       enabled: true,
@@ -17843,7 +17882,7 @@ export class StandaloneEditor {
   #colorStop() {
     clearTimeout(this.#color.contentTimer);
     this.#color.contentTimer = 0;
-    this.#color.generation++;
+    this.#color.requests.stop();
   }
 
   #colorUpdateColors() {
@@ -17885,10 +17924,9 @@ export class StandaloneEditor {
     return [];
   }
 
-  #getColors(model, enablement = 'auto') {
+  #getColors(model, enablement = 'auto', token = new CancellationTokenSource().token) {
     return this.#findColorData(model, async (provider, colors) => {
-      const documentColors = await provider.provideDocumentColors(
-        model, new CancellationTokenSource().token);
+      const documentColors = await provider.provideDocumentColors(model, token);
       if (Array.isArray(documentColors)) {
         for (const colorInfo of documentColors) colors.push({ colorInfo, provider });
       }
@@ -17900,17 +17938,20 @@ export class StandaloneEditor {
     const state = this.#color;
     const model = this.#model;
     if (!model) return;
-    const generation = ++state.generation;
+    const tokenSource = new CancellationTokenSource();
+    const ticket = state.requests.begin(tokenSource);
     const enablement = this.getOption('defaultColorDecorators') ?? 'auto';
     const started = Date.now();
     let colors;
     try {
-      colors = await this.#getColors(model, enablement);
+      colors = await this.#getColors(model, enablement, tokenSource.token);
     } catch {
+      state.requests.finish(ticket);
       return;
     }
     colorDebounce.update(model, Date.now() - started);
-    if (generation !== state.generation || this.#disposed || this.#model !== model) return;
+    if (!state.requests.finish(ticket) || this.#disposed || !this.#model
+      || model.isDisposed()) return;
     this.#colorUpdateDecorations(colors);
     this.#colorUpdateDecorators(colors);
   }

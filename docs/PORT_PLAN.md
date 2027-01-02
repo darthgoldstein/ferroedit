@@ -167,6 +167,7 @@ compared with the current build. Items that repeat across features are listed on
 | G-26 | Diff editor: breadcrumbs, structural diff, worker offload, moved-block compare, syntax tokens in deleted lines, word wrap | 8 | Moves to milestone 14 |
 | G-27 | Workers: provider registration beyond diagnostics, some computations run in the core | 8, 9 | Check |
 | G-28 | Pixel parity is not gated for any widget | most of 7 | Check |
+| G-29 | Sticky lines from a folding provider come from the folding model; Monaco asks the providers again for them (also with folding off or the indentation strategy) | sticky | Check |
 
 Already closed, with the notes still standing in the milestone entries: codicon glyphs, the painted
 minimap, overview ruler and section headers, the registered colour defaults, `FontInfo` and `EditorZoom`,
@@ -1813,6 +1814,18 @@ divergences.
       generation counters are mostly still JavaScript (links, colors and code lens among them),
       and this item gives Rust their ordering and stale-result rules. The zone and peek widgets'
       DOM is also still JavaScript.
+    - The owner chose to finish the leftovers before milestone 13 (2027-01-01).
+    - Request ordering and cancellation (2027-01-02): which request is current and which token is
+      cancelled are Rust (`requests.rs`, `code_action_session.rs`) for folding, code lens, inlay
+      hints, links, colors, word highlighting and code actions. A new comparison
+      (`cancel-run.cjs`, 68 cases over 17 provider kinds) records when each provider's token is
+      cancelled against Monaco. It found, and this closed: tokens never cancelled when a request
+      was overtaken; tokens cancelled after their answer (hover, completion, signature help, code
+      actions); rename and quick outline requests surviving a model swap; linked editing asking
+      before the first render; quick fix not collecting once on its own first, or asking again
+      when there are no markers; inline completion tokens left open. All 68 match.
+    - Left: the builders (hover parts, quick input rows, hit-test targets) and the routing of the
+      view's events. Timers stay in JavaScript (`setTimeout` calls whose delays Rust computes).
 13. **Recorded gaps.** Make the divergence register true (section 5). Started 2027-01-02: the gap list is
     in section 5.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30

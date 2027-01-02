@@ -119,6 +119,10 @@ pub struct Window {
     pub hidden: Vec<(usize, usize)>,
     /// `[keyLine, height]` per view zone, by key line.
     pub zones: Vec<(usize, f64)>,
+    /// Zones inside wrapped lines: the line, how many of its view lines
+    /// are above, and the height.
+    #[serde(default)]
+    pub mid_zones: Vec<(usize, usize, f64)>,
     /// `[startLine, startColumn, endLine, endColumn, positionLine,
     /// positionColumn]`, the primary first.
     pub selections: Vec<[usize; 6]>,
@@ -246,6 +250,7 @@ pub fn build(
     let first_model = window.model_line(window.first);
     let mut zone_offset = 0.0;
     let mut zone = window.zones.partition_point(|&(key, _)| key < first_model);
+    let mut mid = window.mid_zones.partition_point(|&(line, _, _)| line < first_model);
     // Without wrapping a view line is a whole model line.
     let segments: Vec<[usize; 5]> = if window.segments.is_empty() {
         (window.first..=window.last).map(|v| [window.model_line(v), 0, 0, usize::MAX, 0]).collect()
@@ -397,7 +402,15 @@ pub fn build(
             let start = start.min(end);
             let last = end == len;
             let pad = if index > 0 { indent } else { 0 };
+            while let Some(&(line, above, height)) = window.mid_zones.get(mid) {
+                if (line, above) > (n, index) {
+                    break;
+                }
+                zone_offset += height;
+                mid += 1;
+            }
             let mut piece = built.clone();
+            piece.top_offset = zone_offset;
             piece.continuation = index > 0;
             piece.start = start as u32;
             piece.wrap_indent = pad as u32;

@@ -4694,8 +4694,10 @@ export class StandaloneEditor {
         internal.set(1, (internal.get(1) ?? 0) + 26);
       }
     }
+    const places = new Map([...this.#viewZones.values()]
+      .map((record) => [record, this.#zonePlace(record, count)]));
     const key = [
-      this.#viewZonesVersion, lh, count,
+      this.#viewZonesVersion, lh, count, [...places.values()].join(' '),
       JSON.stringify(this.#hiddenRanges),
       [...internal.entries()].map(([l, h]) => `${l}:${h}`).join(','),
       [...this.#viewZones.values()]
@@ -4707,21 +4709,24 @@ export class StandaloneEditor {
     for (const [line, height] of internal) {
       if (height > 0) {
         entries.push({
-          key: Math.max(1, line), ordinal: 10000, seq: 0, height, record: null,
+          key: Math.max(1, line), sub: 0, ordinal: 10000, seq: 0, height, record: null,
         });
       }
     }
     for (const record of this.#viewZones.values()) {
       const height = this.#zoneHeight(record);
+      const [key, sub] = places.get(record);
       entries.push({
-        key: Math.max(1, Math.min(record.afterLineNumber, count) + 1),
+        key,
+        sub,
         ordinal: record.ordinal,
         seq: record.seq,
         height,
         record,
       });
     }
-    entries.sort((a, b) => a.key - b.key || a.ordinal - b.ordinal || a.seq - b.seq);
+    entries.sort((a, b) => a.key - b.key || a.sub - b.sub
+      || a.ordinal - b.ordinal || a.seq - b.seq);
     let prefix = 0;
     const byKey = new Map();
     for (const entry of entries) {
@@ -4735,13 +4740,37 @@ export class StandaloneEditor {
   }
 
   /** Reserved height above model lines up to and including `line`'s key. */
-  #zoneHeightAbove(line) {
+  /**
+   * The view line a zone goes above, as a model line and the number of
+   * that line's view lines above the zone. With wrapping, a zone after a
+   * column goes after the view line that shows it.
+   */
+  #zonePlace(record, count) {
+    const after = record.afterLineNumber;
+    const whole = [Math.max(1, Math.min(after, count) + 1), 0];
+    if (after <= 0 || !this.#wrapped || !this.#model) return whole;
+    const line = Math.min(after, count);
+    if (this.#hiddenRanges.some(([start, end]) => start <= line && line <= end)) return whole;
+    const max = this.#core.getLineMaxColumn(line);
+    const column = Math.min(Math.max(1, record.afterColumn ?? max), max);
+    const first = this.#modelToViewLine(line);
+    let view = this.#viewLineOf(line, column);
+    const [, index, start] = this.#core.viewSegment(view);
+    // `PositionAffinity.Left` keeps a wrapping point on the line before.
+    if (record.zone.afterColumnAffinity === 0 && index > 0 && column - 1 === start) view--;
+    const sub = view - first + 1;
+    return sub < this._modelLineViewLineCount(line) ? [line, sub] : whole;
+  }
+
+  /** The height of the zones above view line `sub` of a model line. */
+  #zoneHeightAbove(line, sub = 0) {
     const { entries } = this.#zoneLayout();
     let low = 0;
     let high = entries.length;
     while (low < high) {
       const mid = (low + high) >> 1;
-      if (entries[mid].key <= line) low = mid + 1;
+      const { key } = entries[mid];
+      if (key < line || (key === line && entries[mid].sub <= sub)) low = mid + 1;
       else high = mid;
     }
     if (!low) return 0;
@@ -4767,6 +4796,10 @@ export class StandaloneEditor {
     const count = this.#model ? this.#core.getLineCount() : 0;
     if (entry.key > count) {
       return this.#visibleLineCount(count) * this.#lineHeight()
+        + entry.prefixBefore;
+    }
+    if (entry.sub) {
+      return (this.#modelToViewLine(entry.key) + entry.sub - 1) * this.#lineHeight()
         + entry.prefixBefore;
     }
     // The entry sits above the first visible line at or after its
@@ -4851,7 +4884,7 @@ export class StandaloneEditor {
       if (start <= line && line <= end) line = end + 1;
     }
     if (line > count) return this.#visibleLineCount(count) + 1;
-    return this.#modelToViewLine(line);
+    return this.#modelToViewLine(line) + entry.sub;
   }
 
   getBottomForLineNumber(lineNumber, includeViewZones = false) {
@@ -4860,9 +4893,10 @@ export class StandaloneEditor {
     // A wrapped line ends after its last view line.
     const rows = this.#wrapped ? Math.max(1, this._modelLineViewLineCount(line)) : 1;
     let bottom = this.getTopForLineNumber(line) + rows * this.#lineHeight();
-    if (includeViewZones) {
-      for (const entry of this.#zoneLayout().entries) {
-        if (entry.key === line + 1) bottom += entry.height;
+    for (const entry of this.#zoneLayout().entries) {
+      // Zones inside the line always count.
+      if (entry.sub ? entry.key === line : includeViewZones && entry.key === line + 1) {
+        bottom += entry.height;
       }
     }
     return bottom;
@@ -5246,6 +5280,10 @@ export class StandaloneEditor {
         beforeColumn: after > 0 ? this.#core.getLineMaxColumn(after) : 1,
         upperHalf: pos.upperHalf,
       };
+      // Inside a wrapped line, both sides are the wrapping point.
+      const entry = this.#zoneLayout().entries
+        .find((candidate) => candidate.record?.id === pos.viewZoneId);
+      if (entry?.sub) place.zone.wrapColumn = pos.column;
     } else if (place.target === 'contentText') {
       place.lineWidth = width;
       place.columnLeft = this.getScrolledVisiblePosition(pos)?.left;
@@ -7900,7 +7938,7 @@ export class StandaloneEditor {
       hiddenRanges: this.#hiddenRanges,
       zones: this.#zoneLayout().entries
         .filter((entry) => entry.height > 0)
-        .map((entry) => [entry.key, entry.height]),
+        .map((entry) => [entry.sub ? entry.key + 1 : entry.key, entry.height]),
     };
     // The indentation regions depend only on the text, language,
     // tab size and region limit, not on the scroll position.
@@ -18645,7 +18683,8 @@ export class StandaloneEditor {
   /** The absolute top of a view line, view zones included. */
   #viewLineTop(viewLine) {
     const line = this.#viewToModelLine(viewLine);
-    return (viewLine - 1) * this.#lineHeight() + this.#zoneHeightAbove(line);
+    const sub = this.#wrapped ? viewLine - this.#modelToViewLine(line) : 0;
+    return (viewLine - 1) * this.#lineHeight() + this.#zoneHeightAbove(line, sub);
   }
 
   /** Minimap + overview ruler paint data: the decorations and colours,
@@ -18889,7 +18928,10 @@ export class StandaloneEditor {
         last,
         lineCount: count,
         hidden: this.#hiddenRanges,
-        zones: zoneLayout.entries.map((entry) => [entry.key, entry.height]),
+        zones: zoneLayout.entries.filter((entry) => !entry.sub)
+          .map((entry) => [entry.key, entry.height]),
+        midZones: zoneLayout.entries.filter((entry) => entry.sub)
+          .map((entry) => [entry.key, entry.sub, entry.height]),
         selections: selections.map((s) => [s.startLineNumber, s.startColumn,
           s.endLineNumber, s.endColumn, s.positionLineNumber, s.positionColumn]),
         rowEnds: selections.filter((_, i) => rowEnds[i])
@@ -19754,8 +19796,12 @@ export class StandaloneEditor {
       const contentY = y - this.#root.getBoundingClientRect().top
         + this.#scroller.scrollTop;
       const upperHalf = !!entry && contentY < this.#zoneEntryTop(entry) + entry.height / 2;
-      const result = new Position(...mouseZonePosition(after, count,
-        after > 0 ? this.#core.getLineMaxColumn(after) : 1, upperHalf));
+      // Inside a wrapped line, both sides of a zone are the wrapping point.
+      const result = entry?.sub
+        ? new Position(entry.key, this.#core.viewSegment(
+          this.#modelToViewLine(entry.key) + entry.sub)[2] + 1)
+        : new Position(...mouseZonePosition(after, count,
+          after > 0 ? this.#core.getLineMaxColumn(after) : 1, upperHalf));
       result.target = pos.target;
       result.viewZoneId = pos.viewZoneId;
       result.afterLineNumber = after;

@@ -154,12 +154,16 @@ pub fn target(input: &Value) -> Value {
     if target == "contentViewZone" || target == "gutterViewZone" {
         let zone = &input["zone"];
         let after = zone["after"].as_i64().unwrap_or(0);
-        let (before, next, position) = zone_positions(
-            after,
-            int("lineCount"),
-            zone["beforeColumn"].as_i64().unwrap_or(1),
-            zone["upperHalf"].as_bool().unwrap_or(false),
-        );
+        let (before, next, position) = match zone["wrapColumn"].as_i64() {
+            // Inside a wrapped line both sides are the wrapping point.
+            Some(column) => (Some((after, column)), Some((after, column)), (after, column)),
+            None => zone_positions(
+                after,
+                int("lineCount"),
+                zone["beforeColumn"].as_i64().unwrap_or(1),
+                zone["upperHalf"].as_bool().unwrap_or(false),
+            ),
+        };
         let pair = |position: Option<Pos>| position.map(|(line, column)| json!([line, column]));
         let kind = if target == "contentViewZone" { CONTENT_VIEW_ZONE } else { GUTTER_VIEW_ZONE };
         let detail = json!({

@@ -1636,8 +1636,8 @@ impl FerroeditView {
             layout.horizontal_scrollbar_height, hsize.round()));
         // Monaco shows the scrollbars when the scroll position or
         // layout changes, then fades them after a delay.
-        let scrollbar_key = format!("{}|{}|{}|{}",
-            data.scroll_top, data.scroll_left, width, height);
+        let scrollbar_key = format!("{}|{}|{}|{}|{}",
+            data.scroll_top, data.scroll_left, width, height, data.content_height);
         if scrollbar_key != inner.scrollbar_key {
             let first = inner.scrollbar_key.is_empty();
             inner.scrollbar_key = scrollbar_key;

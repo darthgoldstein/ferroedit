@@ -49,6 +49,10 @@
     'narrowed': { text: PROSE, options: { wordWrap: 'on' }, width: 300 },
     'typed into': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 24 }, type: true },
     'tabs inside wrapped lines': { text: TABS, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 30 } },
+    // Zones by [after line, after column, height in lines, affinity].
+    'zones inside wrapped lines': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 24 }, zones: [[0, undefined, 1], [2, 10, 1], [2, 45, 2], [2, undefined, 1], [3, 1, 1], [3, 200, 1], [5, 25, 1], [6, 24, 1]] },
+    'zones at wrap points': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 20, wrappingIndent: 'none' }, zones: [[5, 20, 1], [5, 21, 2], [5, 22, 1], [5, 21, 1, 0], [5, 41, 1, 1], [2, 1, 1]] },
+    'zones without wrapping': { text: PROSE, options: {}, zones: [[0, undefined, 1], [2, 10, 1], [3, undefined, 2], [5, 200, 1]] },
   };
   window.caseNames = Object.keys(CASES);
   // Runs of blanks become one: Monaco draws a tab as that many spaces,
@@ -82,7 +86,7 @@
   }
 
   window.runCase = async (side, name) => {
-    const { text, options, hidden, scroll, width, type } = CASES[name];
+    const { text, options, hidden, scroll, width, type, zones } = CASES[name];
     const api = side === 'monaco' ? window.monaco : ferroedit;
     for (const id of ['monaco', 'ferroedit']) {
       const node = document.getElementById(id);
@@ -117,6 +121,21 @@
       editor.trigger('keyboard', 'type', { text: '\n' });
       await sleep(120);
     }
+    const nodes = [];
+    const ids = [];
+    if (zones) {
+      editor.changeViewZones((accessor) => {
+        for (const [afterLineNumber, afterColumn, heightInLines, affinity] of zones) {
+          const domNode = document.createElement('div');
+          domNode.className = 'test-zone';
+          nodes.push(domNode);
+          ids.push(accessor.addZone({
+            afterLineNumber, afterColumn, heightInLines, afterColumnAffinity: affinity, domNode,
+          }));
+        }
+      });
+      await sleep(120);
+    }
     if (scroll) editor.setScrollTop(scroll);
     // A selection running over wrapped lines, and the cursor in one.
     const count = model.getLineCount();
@@ -128,6 +147,9 @@
 
     const result = { ...drawn(host, model.getOptions().tabSize, text === TABS) };
     result.value = model.getValue();
+    const top = host.getBoundingClientRect().top;
+    result.zones = nodes.map((node) => (node.isConnected && node.style.display !== 'none'
+      ? [round(node.getBoundingClientRect().top - top), round(node.getBoundingClientRect().height)] : null));
     result.selection = String(editor.getSelection());
     result.layout = JSON.parse(JSON.stringify(editor.getLayoutInfo()));
     result.font = editor.getOption(api.editor.EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
@@ -146,7 +168,8 @@
     }
     result.positions = positions;
     result.lineTops = Array.from({ length: Math.min(count, 12) }, (_, i) => [
-      editor.getTopForLineNumber(i + 1), editor.getBottomForLineNumber(i + 1)]);
+      editor.getTopForLineNumber(i + 1), editor.getBottomForLineNumber(i + 1),
+      editor.getTopForLineNumber(i + 1, true), editor.getBottomForLineNumber(i + 1, true)]);
     const rect = editor.getDomNode().getBoundingClientRect();
     const hits = [];
     for (let y = 10; y < 300; y += 20) {

@@ -1824,8 +1824,14 @@ divergences.
       actions); rename and quick outline requests surviving a model swap; linked editing asking
       before the first render; quick fix not collecting once on its own first, or asking again
       when there are no markers; inline completion tokens left open. All 68 match.
-    - Left: the builders (hover parts, quick input rows, hit-test targets) and the routing of the
-      view's events. Timers stay in JavaScript (`setTimeout` calls whose delays Rust computes).
+    - The builders (2027-01-02): hover parts, quick input rows and `getTargetAtClientPoint`'s
+      answer are built in Rust. A new comparison (`target-run.cjs`, 10 cases over a grid of
+      points) found, and this closed: the cursor, the scrollbars, the overview ruler, view zones,
+      wrapped line widths, mouse columns with tabs, and tabs on wrapped lines drawn with the wrong
+      width (a wrapped `wrap-run.cjs` case holds that). Cursor elements are now in the page,
+      hidden, without focus, as in Monaco.
+    - Left: the routing of the view's events. Timers stay in JavaScript (`setTimeout` calls whose
+      delays Rust computes).
 13. **Recorded gaps.** Make the divergence register true (section 5). Started 2027-01-02: the gap list is
     in section 5.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30

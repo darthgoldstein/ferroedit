@@ -1226,6 +1226,7 @@ impl FerroeditView {
             if line.continuation {
                 let _ = line_el.set_attribute("data-start", &line.start.to_string());
                 let _ = line_el.set_attribute("data-indent", &line.wrap_indent.to_string());
+                let _ = line_el.set_attribute("data-visible", &line.start_visible.to_string());
             }
             if line.wraps_at > 0 {
                 let _ = line_el.set_attribute("data-end", &line.wraps_at.to_string());
@@ -1236,6 +1237,9 @@ impl FerroeditView {
                 let _ = line_el.set_attribute("data-fast", &data.tab_size.max(1).to_string());
             }
             let injected = append_spans(&outer, &text, line, &data.render_whitespace);
+            if line.continuation {
+                size_tabs(&outer, line, data.tab_size.max(1), inner.font.space_width);
+            }
             inner.injected_els.extend(injected);
             let _ = line_el.append_child(&outer);
             frag.append_child(&line_el).ok();
@@ -2785,6 +2789,63 @@ fn append_spans(
     injected_els
 }
 
+/// Give each tab of a continuation line the width it has in the model
+/// line. The browser would count its tab stops from the view line's
+/// own start, indentation included. The tab stays one character, in a
+/// box of that width.
+fn size_tabs(line_el: &HtmlElement, line: &ViewLine, tab_size: u32, space_width: f64) {
+    if !line_el.text_content().is_some_and(|text| text.contains('\t')) {
+        return;
+    }
+    let document = document();
+    let Ok(walker) = document.create_tree_walker(line_el) else { return };
+    let mut texts = Vec::new();
+    while let Ok(Some(node)) = walker.next_node() {
+        if node.node_type() == 3 {
+            texts.push(node);
+        }
+    }
+    let mut visible = line.start_visible;
+    // The indentation of a continuation line moves no tab stop.
+    let mut indent = line.wrap_indent;
+    for node in texts {
+        let text = node.text_content().unwrap_or_default();
+        let Some(parent) = node.parent_node() else { continue };
+        let mut plain = String::new();
+        let flush = |plain: &mut String| {
+            if !plain.is_empty() {
+                let _ = parent.insert_before(&document.create_text_node(plain), Some(&node));
+                plain.clear();
+            }
+        };
+        for ch in text.chars() {
+            if indent > 0 {
+                indent -= 1;
+                plain.push(ch);
+                continue;
+            }
+            if ch != '\t' {
+                visible += 1;
+                plain.push(ch);
+                continue;
+            }
+            let width = tab_size - visible % tab_size;
+            visible += width;
+            flush(&mut plain);
+            let tab = el("span", "");
+            // The tab itself is as wide as its box, so that a point in
+            // it goes to the nearer side.
+            set_style(&tab, &format!(
+                "display:inline-block;vertical-align:top;overflow:hidden;white-space:pre;width:{0}px;tab-size:{0}px;",
+                space_width * f64::from(width)));
+            tab.set_text_content(Some("\t"));
+            let _ = parent.insert_before(&tab, Some(&node));
+        }
+        flush(&mut plain);
+        let _ = parent.remove_child(&node);
+    }
+}
+
 /// Whether Monaco would place columns in a line by counting them
 /// (`FastRenderedViewLine`): short plain ASCII in a monospace font.
 fn is_fast_line(inner: &Inner, text: &JsString, line: &ViewLine) -> bool {
@@ -2802,11 +2863,18 @@ fn is_fast_line(inner: &Inner, text: &JsString, line: &ViewLine) -> bool {
 fn fast_column_offset(inner: &Inner, el: &HtmlElement, column: u32) -> Option<f64> {
     let tab: u32 = el.get_attribute("data-fast")?.parse().ok()?;
     let text = el.text_content()?;
-    let mut visible = 0;
-    for ch in text.chars().take(column.saturating_sub(1) as usize) {
-        visible += if ch == '\t' { tab - visible % tab } else { 1 };
+    // A continuation line's tab stops count from where it starts in
+    // the model line, past its indentation.
+    let (_, indent) = line_part(el);
+    let start: u32 = el.get_attribute("data-visible").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut visible = start;
+    for (index, ch) in text.chars().take(column.saturating_sub(1) as usize).enumerate() {
+        if (index as u32) >= indent {
+            visible += if ch == '\t' { tab - visible % tab } else { 1 };
+        }
     }
-    Some((inner.font.space_width * f64::from(visible)).round())
+    let indented = indent.min(column.saturating_sub(1));
+    Some((inner.font.space_width * f64::from(visible - start + indented)).round())
 }
 
 /// A view line's offset into its model line and its indentation.
@@ -3204,7 +3272,8 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
                 }
             }
         }
-        if data.focused {
+        // Monaco keeps the cursor elements without focus, hidden.
+        {
             if let Some((left, top)) = caret_box(inner, pl, pc) {
                 // Monaco's cursor geometry is integral: the line
                 // cursor sits one pixel left of the column offset
@@ -3242,11 +3311,14 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
                 } else {
                     top
                 };
-                let visibility = if blinking && !inner.blink_visible.get() {
+                let visibility = if !data.focused || (blinking && !inner.blink_visible.get()) {
                     "hidden"
                 } else {
                     "inherit"
                 };
+                // Where it is, for the mouse hit test.
+                let _ = d.set_attribute("data-line", &pl.to_string());
+                let _ = d.set_attribute("data-column", &pc.to_string());
                 set_style(&d, &format!(
                     "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;padding-left:{}px;visibility:{};background:var(--vscode-editorCursor-foreground, #aeafad);",
                     cursor_left, top, width, height, padding, visibility));

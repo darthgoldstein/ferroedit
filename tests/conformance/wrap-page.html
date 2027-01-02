@@ -25,6 +25,11 @@
     '}',
     'last line',
   ].join('\n');
+  const TABS = [
+    `\t${'words and\tmore '.repeat(8)}`,
+    `\t\tif (a)\t{ b(c,\td);\t} // ${'x\tyy\tzzz\t'.repeat(6)}`,
+    'end',
+  ].join('\n');
   const WIDE = [
     '中文内容很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长',
     'mixed 𝕏 and 😀 emoji 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 end',
@@ -43,15 +48,19 @@
     'wide characters': { text: WIDE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 30 } },
     'narrowed': { text: PROSE, options: { wordWrap: 'on' }, width: 300 },
     'typed into': { text: PROSE, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 24 }, type: true },
+    'tabs inside wrapped lines': { text: TABS, options: { wordWrap: 'wordWrapColumn', wordWrapColumn: 30 } },
   };
   window.caseNames = Object.keys(CASES);
+  // Runs of blanks become one: Monaco draws a tab as that many spaces,
+  // Ferroedit as a tab in a box of that width. `widths` holds both to it.
 
   const round = (n) => Math.round(n);
-  function drawn(root, tabSize) {
+  function drawn(root, tabSize, blanks) {
     const base = root.getBoundingClientRect();
     const rows = [...root.querySelectorAll('.view-lines .view-line')]
       .map((el) => [round(el.getBoundingClientRect().top - base.top), el.textContent.replace(/\u00a0/g, ' ')
         .replace(/\t/g, ' '.repeat(tabSize))])
+      .map(([top, text]) => [top, blanks ? text.replace(/ +/g, ' ') : text])
       .filter(([top]) => top > -20 && top < base.height)
       .sort((a, b) => a[0] - b[0]);
     const numbers = [...root.querySelectorAll('.margin .line-numbers')]
@@ -64,7 +73,12 @@
         return [round(r.top - base.top), round(r.left - base.left), round(r.width)];
       })
       .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    return { rows, numbers, selected };
+    // How wide each row's text is.
+    const widths = [...root.querySelectorAll('.view-lines .view-line')]
+      .map((el) => [round(el.getBoundingClientRect().top - base.top), el.firstElementChild.offsetWidth])
+      .filter(([top]) => top > -20 && top < base.height)
+      .sort((a, b) => a[0] - b[0]);
+    return { rows, widths, numbers, selected };
   }
 
   window.runCase = async (side, name) => {
@@ -112,7 +126,7 @@
     editor.setSelection(new api.Selection(l1, c1, l2, c2));
     await sleep(150);
 
-    const result = { ...drawn(host, model.getOptions().tabSize) };
+    const result = { ...drawn(host, model.getOptions().tabSize, text === TABS) };
     result.value = model.getValue();
     result.selection = String(editor.getSelection());
     result.layout = JSON.parse(JSON.stringify(editor.getLayoutInfo()));

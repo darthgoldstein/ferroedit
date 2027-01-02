@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mouse target conformance page</title>
+<div id="monaco" style="position:absolute;top:0;left:0;width:800px;height:500px"></div>
+<div id="ferroedit" style="position:absolute;top:0;left:0;width:800px;height:500px;display:none"></div>
+<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+<script type="module">
+  // `getTargetAtClientPoint` over a grid of points, Monaco against
+  // Ferroedit: margins, text, past the text, view zones, widgets,
+  // the minimap and the scrollbar.
+  import { ready, monaco as ferroedit } from '../../web/ferroedit.js';
+  const loaded = new Promise((resolve) => {
+    require.config({ paths: { vs: '../../node_modules/monaco-editor/min/vs' } });
+    require(['vs/editor/editor.main'], () => resolve(window.monaco));
+  });
+  window.ready = Promise.all([ready(), loaded]);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const text = ['function one() {', '  return 1;', '}', '', 'const words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";',
+    'let two = 2;', ...Array.from({ length: 60 }, (_, i) => `line ${i}`)].join('\n');
+
+  const CASES = {
+    plain: {},
+    'glyph margin and no minimap': { glyphMargin: true, minimap: { enabled: false } },
+    'no margin at all': { lineNumbers: 'off', folding: false, glyphMargin: false, lineDecorationsWidth: 0 },
+    wrapped: { wordWrap: 'on' },
+    scrolled: { scrolled: true },
+    zones: { zones: true },
+    widgets: { widgets: true },
+    'a few lines': { short: true, glyphMargin: true },
+    tabs: { tabs: true },
+    'tabs, wrapped': { tabs: true, wordWrap: 'on' },
+  };
+  window.caseNames = Object.keys(CASES);
+
+  window.runCase = async (side, name) => {
+    const api = side === 'monaco' ? window.monaco : ferroedit;
+    for (const id of ['monaco', 'ferroedit']) {
+      document.getElementById(id).style.display = id === side ? '' : 'none';
+    }
+    const { zones, widgets, scrolled, short, tabs, ...options } = CASES[name];
+    const tabbed = ['\tif (x) {', '\t\treturn\ty;', '\t}',
+      `\t${'words and\tmore '.repeat(12)}`, 'end'].join('\n');
+    const model = api.editor.createModel(
+      short ? 'one\n\n  two words\nthree' : tabs ? tabbed : text, 'plaintext');
+    const editor = api.editor.create(document.getElementById(side), {
+      model, theme: 'vs', occurrencesHighlight: 'off', ...options,
+    });
+    if (zones) {
+      editor.changeViewZones((accessor) => {
+        accessor.addZone({ afterLineNumber: 0, heightInPx: 30, domNode: document.createElement('div') });
+        accessor.addZone({ afterLineNumber: 2, heightInLines: 2, domNode: document.createElement('div') });
+      });
+    }
+    if (widgets) {
+      const node = (label) => {
+        const element = document.createElement('div');
+        element.textContent = label;
+        element.style.cssText = 'width:120px;height:20px;background:#ddd';
+        return element;
+      };
+      const content = node('content');
+      editor.addContentWidget({
+        getId: () => 'my.content', getDomNode: () => content,
+        getPosition: () => ({ position: { lineNumber: 6, column: 3 }, preference: [2] }),
+      });
+      const overlay = node('overlay');
+      editor.addOverlayWidget({
+        getId: () => 'my.overlay', getDomNode: () => overlay,
+        getPosition: () => ({ preference: 0 }),
+      });
+    }
+    if (scrolled) {
+      editor.setScrollTop(190);
+      editor.setScrollLeft(40);
+    }
+    await sleep(1500);
+    const rect = document.getElementById(side).getBoundingClientRect();
+    const xs = [2, 8, 20, 30, 44, 58, 66, 70, 90, 150, 300, 500, 660, 700, 720, 740, 780, 790, 798];
+    const ys = [2, 10, 29, 45, 62, 83, 101, 120, 145, 200, 260, 330, 420, 495];
+    const out = [];
+    for (const y of ys) {
+      for (const x of xs) {
+        const target = editor.getTargetAtClientPoint(rect.left + x, rect.top + y);
+        if (!target) {
+          out.push(`${x},${y} null`);
+          continue;
+        }
+        const { element, ...rest } = target;
+        const plain = (value) => (value && typeof value === 'object'
+          ? Object.fromEntries(Object.keys(value).sort()
+            .filter((key) => value[key] !== undefined && key !== 'injectedText')
+            .map((key) => [key, plain(value[key])]))
+          : value);
+        out.push(`${x},${y} ${JSON.stringify(plain(rest))}`);
+      }
+    }
+    editor.dispose();
+    model.dispose();
+    return out;
+  };
+</script>

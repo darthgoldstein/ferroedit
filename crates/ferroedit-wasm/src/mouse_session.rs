@@ -7,6 +7,36 @@ use wasm_bindgen::prelude::*;
 
 use crate::{json_to_js, FerroeditEditor};
 
+/// `getTargetAtClientPoint`'s answer (`mouse_session::target`).
+#[wasm_bindgen(js_name = mouseTarget)]
+pub fn mouse_target(input: JsValue) -> Result<JsValue, JsValue> {
+    let input: serde_json::Value = serde_wasm_input(&input)?;
+    js_sys::JSON::parse(&ferroedit_core::mouse_session::target(&input).to_string())
+}
+
+/// The column the pointer means among a hit column and its neighbours.
+#[wasm_bindgen(js_name = mouseNearestColumn)]
+pub fn mouse_nearest_column(x: f64, column: i32, previous: Option<f64>, left: f64, next: Option<f64>) -> i32 {
+    ferroedit_core::mouse_session::nearest_column(x, i64::from(column), previous, left, next) as i32
+}
+
+/// `[line, column]` of the position a view zone gives the pointer.
+#[wasm_bindgen(js_name = mouseZonePosition)]
+pub fn mouse_zone_position(after: i32, line_count: i32, before_column: i32, upper_half: bool) -> Vec<i32> {
+    let (_, _, position) = ferroedit_core::mouse_session::zone_positions(
+        i64::from(after),
+        i64::from(line_count),
+        i64::from(before_column),
+        upper_half,
+    );
+    vec![position.0 as i32, position.1 as i32]
+}
+
+fn serde_wasm_input(input: &JsValue) -> Result<serde_json::Value, JsValue> {
+    let text = String::from(js_sys::JSON::stringify(input)?);
+    serde_json::from_str(&text).map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
 /// What a left press starts: `{ kind, count?, extend? }`, `kind` one
 /// of `nothing`, `lines`, `dragText`, `clicks`, `addCursor`, `select`.
 #[wasm_bindgen(js_name = mousePress)]

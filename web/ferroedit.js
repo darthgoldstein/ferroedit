@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, mouseNearestColumn, mouseZonePosition, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -5100,153 +5100,151 @@ export class StandaloneEditor {
     if (clientX < rect.left || clientX >= rect.right
       || clientY < rect.top || clientY >= rect.bottom) return null;
     const layout = this.getLayoutInfo();
-    const x = clientX - rect.left;
     const element = document.elementFromPoint(clientX, clientY);
-    const charWidth = Math.max(1,
-      this.getFontInfo().typicalHalfwidthCharacterWidth);
-    // Monaco's `_getMouseColumn`, over the content offset.
-    const mouseColumnOf = (position, keepColumn = false) => {
-      if (keepColumn && position && this.#model
-        && position.column < this.#model.getLineMaxColumn(position.lineNumber)) {
-        return position.column;
-      }
-      const offset = this.#scroller.scrollLeft + x - layout.contentLeft;
-      return offset < 0 ? 1 : Math.round(offset / charWidth) + 1;
+    const x = clientX - rect.left;
+    const input = {
+      x,
+      width: rect.width,
+      scrollLeft: this.#scroller.scrollLeft,
+      charWidth: this.getFontInfo().typicalHalfwidthCharacterWidth,
+      contentLeft: layout.contentLeft,
+      glyphMarginLeft: layout.glyphMarginLeft,
+      glyphMarginWidth: layout.glyphMarginWidth,
+      lineNumbersWidth: layout.lineNumbersWidth,
+      minimapLeft: layout.minimap.minimapLeft,
+      minimapWidth: layout.minimap.minimapWidth,
+      verticalScrollbarWidth: layout.verticalScrollbarWidth,
+      lineHeight: this.#lineHeight(),
     };
-    const T = enums.MouseTargetType;
-
     // Content and overlay widgets first (`_hitTestContentWidget`,
     // `_hitTestOverlayWidget`): the detail is the widget id.
-    for (const [widgets, type] of [
-      [this.#contentWidgets, T.CONTENT_WIDGET],
-      [this.#overlayWidgets, T.OVERLAY_WIDGET],
+    let widgetId;
+    for (const [widgets, kind] of [
+      [this.#contentWidgets, 'contentWidget'],
+      [this.#overlayWidgets, 'overlayWidget'],
     ]) {
       for (const widget of widgets.values()) {
         const node = widget.getDomNode();
-        if (node && element && node.contains(element)) {
-          return {
-            type, element, mouseColumn: mouseColumnOf(null),
-            position: null, range: null, detail: widget.getId(),
-          };
+        if (!widgetId && node && element && node.contains(element)) {
+          widgetId = widget.getId();
+          input.element = kind;
         }
       }
     }
-
-    const pos = this.#positionFromPoint(clientX, clientY);
-    if (!pos) return null;
-    const position = new Position(pos.lineNumber, pos.column);
-
-    // The minimap and the scrollable element's scrollbar/overview
-    // ruler answer as scrollbar targets (`_hitTestMinimap`,
-    // `_hitTestScrollbarSlider`, `_hitTestScrollbar`).
-    const inMinimap = layout.minimap.minimapWidth > 0
-      && x >= layout.minimap.minimapLeft
-      && x < layout.minimap.minimapLeft + layout.minimap.minimapWidth;
-    const inScrollbar = layout.verticalScrollbarWidth > 0
-      && x >= rect.width - layout.verticalScrollbarWidth;
-    if (inMinimap || inScrollbar) {
-      let maxColumn = this.#model
-        ? this.#model.getLineMaxColumn(pos.lineNumber) : 1;
-      if (this.#wrapped) {
-        // The end of the view line at this height.
-        const viewLine = this.#firstViewLineBelow(this.#scroller.scrollTop + clientY - rect.top);
-        maxColumn = this.#core.viewSegment(viewLine)[3] + 1;
+    let pos = null;
+    if (!widgetId) {
+      pos = this.#positionFromPoint(clientX, clientY);
+      if (!pos) return null;
+      // A foreign element inside the editor (not part of the view)
+      // answers unknown, as Monaco's hit test falls through.
+      if (element && element !== this.#root
+        && !element.closest('.overflow-guard, .contentWidgets, '
+          + '.overlayWidgets, .overflowingContentWidgets')) {
+        input.element = 'foreign';
+      } else if (element?.closest('.monaco-scrollable-element')
+        && (element.classList.contains('scrollbar') || element.classList.contains('slider'))) {
+        input.element = 'scrollbar';
       }
-      const scrollbarPosition = new Position(pos.lineNumber, maxColumn);
-      return {
-        type: T.SCROLLBAR, element,
-        mouseColumn: mouseColumnOf(scrollbarPosition),
-        position: scrollbarPosition,
-        range: new Range(pos.lineNumber, maxColumn, pos.lineNumber, maxColumn),
-      };
+      Object.assign(input, this.#targetPlace(pos, clientY - rect.top));
+      input.y = clientY - rect.top;
+      input.cursors = this.#cursorBoxes();
     }
-
-    // A foreign element inside the editor (not part of the view)
-    // answers unknown, as Monaco's hit test falls through.
-    if (element && element !== this.#root
-      && !element.closest('.overflow-guard, .contentWidgets, '
-        + '.overlayWidgets, .overflowingContentWidgets')) {
-      return {
-        type: T.UNKNOWN, element, mouseColumn: mouseColumnOf(null),
-        position: null, range: null,
-      };
-    }
-
-    const types = {
-      margin: T.GUTTER_LINE_NUMBERS,
-      gutterLineDecorations: T.GUTTER_LINE_DECORATIONS,
-      contentText: T.CONTENT_TEXT,
-      contentEmpty: T.CONTENT_EMPTY,
-      contentViewZone: T.CONTENT_VIEW_ZONE,
-      gutterViewZone: T.GUTTER_VIEW_ZONE,
-    };
-    let type = types[pos.target] ?? T.CONTENT_TEXT;
-    // Margin sub-areas by offset (`_hitTestMargin`): glyph margin
-    // (with its lane), line numbers, then line decorations.
-    let marginDetail = null;
-    if (pos.target !== 'gutterViewZone'
-      && x < layout.contentLeft && x >= layout.glyphMarginLeft) {
-      const detail = {
-        isAfterLines: false,
-        glyphMarginLeft: layout.glyphMarginLeft,
-        glyphMarginWidth: layout.glyphMarginWidth,
-        lineNumbersWidth: layout.lineNumbersWidth,
-        offsetX: Math.abs(x),
-      };
-      let offset = x - layout.glyphMarginLeft;
-      if (offset <= layout.glyphMarginWidth) {
-        type = T.GUTTER_GLYPH_MARGIN;
-        const lanes = this.#glyphLanesAtLine(pos.lineNumber);
-        detail.glyphMarginLane = lanes[
-          Math.floor(offset / this.#lineHeight())];
-      } else {
-        offset -= layout.glyphMarginWidth;
-        type = offset <= layout.lineNumbersWidth
-          ? T.GUTTER_LINE_NUMBERS : T.GUTTER_LINE_DECORATIONS;
-      }
-      marginDetail = detail;
-    }
-    if (type === T.CONTENT_TEXT
-      && x > layout.contentLeft + Math.max(0, this.getWidthOfLine(pos.lineNumber))) {
-      type = T.CONTENT_EMPTY;
-    }
-    let range;
-    let detail;
-    if (type === T.CONTENT_TEXT) {
-      range = new Range(pos.lineNumber, Math.max(1, pos.column - 1),
-        pos.lineNumber, pos.column);
-      detail = { mightBeForeignElement: false, injectedText: null };
-    } else if (type === T.CONTENT_EMPTY) {
-      range = new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column);
-      const lineWidth = this.getWidthOfLine(pos.lineNumber);
-      detail = {
-        isAfterLines: false,
-        horizontalDistanceToText: Math.max(0,
-          Math.round(x - layout.contentLeft - Math.max(0, lineWidth))),
-      };
-    } else if (marginDetail) {
-      const maxColumn = this.#model
-        ? this.#model.getLineMaxColumn(pos.lineNumber) : 1;
-      range = new Range(pos.lineNumber, 1, pos.lineNumber, maxColumn);
-      detail = marginDetail;
-    } else {
-      range = new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column);
-    }
+    const { type, mouseColumn, position, range, detail } = mouseTarget(input);
     const target = {
-      type, element, position,
-      mouseColumn: mouseColumnOf(position, pos.target === 'contentText'), range,
+      type, element, mouseColumn,
+      position: position && new Position(...position),
+      range: range && new Range(...range),
     };
-    if (detail !== undefined) target.detail = detail;
-    if (pos.viewZoneId) {
-      target.detail = {
-        viewZoneId: pos.viewZoneId,
-        positionBefore: pos.positionBefore,
-        positionAfter: pos.positionAfter,
-        position,
-        afterLineNumber: pos.afterLineNumber,
-      };
+    if (widgetId) {
+      target.detail = widgetId;
+    } else if (detail) {
+      if (pos.viewZoneId) {
+        for (const key of ['position', 'positionBefore', 'positionAfter']) {
+          detail[key] &&= new Position(...detail[key]);
+        }
+        detail.viewZoneId = pos.viewZoneId;
+      }
+      target.detail = detail;
     }
     return target;
+  }
+
+  /** Where the cursors are painted, from the editor's corner. */
+  #cursorBoxes() {
+    const origin = this.#root.getBoundingClientRect();
+    return [...this.#root.querySelectorAll('.cursors-layer > .cursor')].map((cursor) => {
+      const box = cursor.getBoundingClientRect();
+      return {
+        x: box.left - origin.left, y: box.top - origin.top,
+        width: box.width, height: box.height,
+        line: Number(cursor.dataset.line), column: Number(cursor.dataset.column),
+      };
+    });
+  }
+
+  /** What the view has at a hit position, `offsetY` below the
+   * editor's top, as the mouse target is built from. */
+  #targetPlace(pos, offsetY) {
+    const count = this.#core.getLineCount();
+    const contentY = this.#scroller.scrollTop + offsetY;
+    const line = pos.lineNumber;
+    const place = {
+      target: pos.target ?? 'contentText',
+      line,
+      column: pos.column,
+      lineCount: count,
+      lastColumn: this.#core.getLineMaxColumn(count),
+      maxColumn: this.#core.getLineMaxColumn(line),
+      viewStart: 1,
+      viewEnd: this.#core.getLineMaxColumn(line),
+      afterLines: contentY >= this.getBottomForLineNumber(count),
+    };
+    // The view line at this height, as the scrollbars answer it.
+    const viewLine = this.#firstViewLineBelow(contentY);
+    place.scrollbarLine = this.#viewToModelLine(viewLine);
+    place.scrollbarColumn = this.#core.getLineMaxColumn(place.scrollbarLine);
+    if (this.#wrapped) {
+      const [, , start, end] = this.#core.viewSegment(viewLine);
+      place.viewStart = start + 1;
+      place.viewEnd = end + 1;
+      place.scrollbarColumn = end + 1;
+    }
+    // The view line's text, for the visible column of a position.
+    place.tabSize = this.#model.getOptions().tabSize;
+    place.rowText = this.#core.getLineContent(line);
+    place.rowStart = 1;
+    place.rowIndent = 0;
+    if (this.#wrapped) {
+      const [, , start, end, indent] = this.#core.viewSegment(viewLine);
+      place.rowText = ' '.repeat(indent) + place.rowText.slice(start, end);
+      place.rowStart = start + 1;
+      place.rowIndent = indent;
+    }
+    // A view line's width is that of its text there (`offsetWidth`).
+    const top = this.#root.getBoundingClientRect().top + offsetY;
+    const row = [...this.#root.querySelectorAll(`.view-lines > .view-line[data-line="${line}"]`)]
+      .find((element) => {
+        const box = element.getBoundingClientRect();
+        return box.top <= top && top < box.bottom;
+      });
+    const width = row?.firstElementChild?.offsetWidth ?? this.getWidthOfLine(line);
+    if (pos.viewZoneId) {
+      const after = Math.max(0, Math.min(pos.afterLineNumber, count));
+      place.zone = {
+        after,
+        beforeColumn: after > 0 ? this.#core.getLineMaxColumn(after) : 1,
+        upperHalf: pos.upperHalf,
+      };
+    } else if (place.target === 'contentText') {
+      place.lineWidth = width;
+      place.columnLeft = this.getScrolledVisiblePosition(pos)?.left;
+    } else {
+      place.lineWidth = width;
+      if (place.target === 'margin') {
+        place.glyphLanes = this.#glyphLanesAtLine(line);
+      }
+    }
+    return place;
   }
 
   // -- Remaining ICodeEditor surface (milestone 9) ----------------------------
@@ -19626,6 +19624,25 @@ export class StandaloneEditor {
     }
   }
 
+  /** The caret hit test's column, or its neighbour when the pointer
+   * means that one (a pointer half way goes to the later column). */
+  #nearestColumn(x, lineNumber, column) {
+    const left = (at) => this.getScrolledVisiblePosition({ lineNumber, column: at })?.left;
+    const here = left(column);
+    if (here === undefined) return column;
+    let start = 1;
+    let end = this.#core.getLineMaxColumn(lineNumber);
+    if (this.#wrapped) {
+      const [, , from, to] = this.#core.viewSegment(this.#viewLineOf(lineNumber, column));
+      start = from + 1;
+      // A view line's end is where the next one starts.
+      end = to + 1 < end ? to : end;
+    }
+    return mouseNearestColumn(x - this.#root.getBoundingClientRect().left, column,
+      column > start ? left(column - 1) : undefined, here,
+      column < end ? left(column + 1) : undefined);
+  }
+
   #positionFromPoint(x, y) {
     let pos = this.#rustView?.positionFromPoint(x, y);
     if (!pos) return null;
@@ -19654,19 +19671,17 @@ export class StandaloneEditor {
       const record = this.#viewZones.get(pos.viewZoneId);
       const count = this.#core.getLineCount();
       const after = Math.max(0, Math.min(record?.afterLineNumber ?? 0, count));
-      const before = after === 0
-        ? new Position(1, 1)
-        : new Position(after, record?.afterColumn
-          ?? this.#core.getLineMaxColumn(after));
-      const afterPosition = after >= count
-        ? new Position(count, this.#core.getLineMaxColumn(count))
-        : new Position(after + 1, 1);
-      const result = new Position(afterPosition.lineNumber, afterPosition.column);
+      const entry = this.#zoneLayout().entries
+        .find((candidate) => candidate.record?.id === pos.viewZoneId);
+      const contentY = y - this.#root.getBoundingClientRect().top
+        + this.#scroller.scrollTop;
+      const upperHalf = !!entry && contentY < this.#zoneEntryTop(entry) + entry.height / 2;
+      const result = new Position(...mouseZonePosition(after, count,
+        after > 0 ? this.#core.getLineMaxColumn(after) : 1, upperHalf));
       result.target = pos.target;
       result.viewZoneId = pos.viewZoneId;
-      result.positionBefore = before;
-      result.positionAfter = afterPosition;
       result.afterLineNumber = after;
+      result.upperHalf = upperHalf;
       return result;
     }
     const count = this.#core.getLineCount();
@@ -19702,6 +19717,7 @@ export class StandaloneEditor {
         pos = { ...pos, target: 'contentText' };
       }
     }
+    if (pos.target === 'contentText') column = this.#nearestColumn(x, lineNumber, column);
     const result = new Position(lineNumber, column);
     result.target = pos.target;
     result.offsetX = pos.offsetX;

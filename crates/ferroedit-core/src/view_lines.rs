@@ -93,6 +93,9 @@ pub struct ViewLine {
     /// The offset where the line wraps on to the next view line; 0 on a
     /// line's last view line.
     pub wraps_at: u32,
+    /// The visible column of the model line a continuation line starts
+    /// at, which its tab stops count from (`startVisibleColumn`).
+    pub start_visible: u32,
     /// `[className, laneIndex]` per glyph-margin decoration.
     pub glyph_classes: Vec<(String, u32)>,
     pub lines_decorations_classes: Vec<String>,
@@ -395,6 +398,11 @@ pub fn build(
             piece.continuation = index > 0;
             piece.start = start as u32;
             piece.wrap_indent = pad as u32;
+            if index > 0 {
+                let tab = if window.tab_size == 0 { 4 } else { window.tab_size };
+                piece.start_visible =
+                    crate::cursor::visible_column_from_column(&text, start + 1, tab as usize) as u32;
+            }
             piece.wraps_at = if last { 0 } else { end as u32 };
             // The column offset in the view line of one in the model line.
             let shift = |offset: usize| {

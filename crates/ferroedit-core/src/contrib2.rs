@@ -1061,6 +1061,34 @@ pub fn contains_unusual_line_terminators(text: &str) -> bool {
 // Zone widget (`zoneWidget.js`)
 // ---------------------------------------------------------------------------------------------------------------
 
+/// The style rule of a zone widget's arrow, drawn as a CSS triangle on
+/// the decoration at its position.
+pub fn zone_widget_arrow_css(class: &str, color: &str, line_height: f64) -> String {
+    let height = (line_height / 3.0).round();
+    format!(
+        ".monaco-editor .{class} {{border-style: solid; border-color: transparent;\
+         border-bottom-color: {color};border-width: {height}px;\
+         bottom: {bottom}px !important;margin-left: {bottom}px; }}",
+        bottom = -height
+    )
+}
+
+/// The height in lines a zone widget's sash drag asks for, from the
+/// height it started at: whole lines, and only strictly inside the
+/// bounds. Nothing when the height does not change.
+pub fn zone_widget_resize(
+    delta_px: f64,
+    line_height: f64,
+    start: f64,
+    current: f64,
+    min: f64,
+    max: f64,
+) -> Option<f64> {
+    let lines = delta_px / line_height;
+    let next = start + if delta_px < 0.0 { lines.ceil() } else { lines.floor() };
+    (next > min && next < max && next != current).then_some(next)
+}
+
 /// The generic zone widget's layout arithmetic. Input: `lineHeight`,
 /// `editorHeight`, `heightInLines`, `showArrow`, `showFrame`,
 /// `frameWidth` (optional). Answers the clamped height in lines, the
@@ -1230,6 +1258,15 @@ mod tests {
         assert_eq!(frame["scrollDy"], json!(32.0));
         assert_eq!(frame["direction"], json!("s"));
         assert_eq!(frame["didScroll"], json!(true));
+    }
+
+    #[test]
+    fn zone_widget_sash_moves_whole_lines_inside_the_bounds() {
+        assert_eq!(zone_widget_resize(39.0, 20.0, 10.0, 10.0, 5.0, 35.0), Some(11.0));
+        assert_eq!(zone_widget_resize(-39.0, 20.0, 10.0, 10.0, 5.0, 35.0), Some(9.0));
+        assert_eq!(zone_widget_resize(-100.0, 20.0, 10.0, 10.0, 5.0, 35.0), None);
+        assert_eq!(zone_widget_resize(5.0, 20.0, 10.0, 10.0, 5.0, 35.0), None);
+        assert!(zone_widget_arrow_css("a", "red", 19.0).contains("bottom: -6px !important"));
     }
 
     #[test]

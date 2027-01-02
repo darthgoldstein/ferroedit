@@ -5160,6 +5160,16 @@ pub fn unusual_line_terminators_decision(input: JsValue) -> JsValue {
     json_to_js(&c2::unusual_line_terminators_decision(&hn_json(&input)))
 }
 
+#[wasm_bindgen(js_name = zoneWidgetArrowCss)]
+pub fn zone_widget_arrow_css(class: &str, color: &str, line_height: f64) -> String {
+    c2::zone_widget_arrow_css(class, color, line_height)
+}
+
+#[wasm_bindgen(js_name = zoneWidgetResize)]
+pub fn zone_widget_resize(delta_px: f64, line_height: f64, start: f64, current: f64, min: f64, max: f64) -> Option<f64> {
+    c2::zone_widget_resize(delta_px, line_height, start, current, min, max)
+}
+
 #[wasm_bindgen(js_name = zoneWidgetLayout)]
 pub fn zone_widget_layout(input: JsValue) -> JsValue {
     json_to_js(&c2::zone_widget_layout(&hn_json(&input)))

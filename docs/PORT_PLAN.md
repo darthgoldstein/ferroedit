@@ -1832,7 +1832,12 @@ divergences.
       hidden, without focus, as in Monaco.
     - Event routing (2027-01-02): which features hear a key, press, move, release, wheel, context
       menu or resize event, in what order, and what ends it there are Rust (`view_events.rs`).
-    - Timers stay in JavaScript (`setTimeout` calls whose delays Rust computes).
+    - The zone widget's arrow style rule and sash resize arithmetic are Rust (`contrib2.rs`); the
+      peek view's DOM was already `goto_widget.rs`.
+    - **Leftovers finished (2027-01-02).** Still in JavaScript, by the definition: the Monaco API,
+      provider calls, event firing, timers (`setTimeout` calls whose delays Rust computes), and the
+      bare containers those need (a view zone's node, the content widgets' layer, the ARIA alert
+      regions, dynamic CSS rules).
 13. **Recorded gaps.** Make the divergence register true (section 5). Started 2027-01-02: the gap list is
     in section 5.
     - Go through every "recorded gaps" or "known gaps" note in milestones 3 and 5 to 9 (about 30

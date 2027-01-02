@@ -42,7 +42,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
   miscMarkerMove, miscUnicodeHighlights,
   middleScrollFrame,
-  unusualLineTerminatorsDecision, zoneWidgetLayout,
+  unusualLineTerminatorsDecision, zoneWidgetLayout, zoneWidgetArrowCss, zoneWidgetResize,
   quickAccessProvider, quickAccessHelpPicks, quickAccessGotoParse,
   quickAccessGotoColumn, quickAccessVisibleColumn,
   quickAccessRows, quickAccessGotoOffsetLabel,
@@ -13800,18 +13800,12 @@ export class StandaloneEditor {
         onLayout(this);
       },
       showArrow() {
-        const lh = editor.#lineHeight();
-        const arrowHeight = Math.round(lh / 3);
         if (!this.arrowRule) {
           const id = ++arrowDecorationCount;
           this.arrowClass = `arrow-decoration-${id}`;
           const style = document.createElement('style');
-          style.textContent = `.monaco-editor .${this.arrowClass} {`
-            + 'border-style: solid; border-color: transparent;'
-            + `border-bottom-color: ${this.options.arrowColor};`
-            + `border-width: ${arrowHeight}px;`
-            + `bottom: ${-arrowHeight}px !important;`
-            + `margin-left: ${-arrowHeight}px; }`;
+          style.textContent = zoneWidgetArrowCss(
+            this.arrowClass, this.options.arrowColor, editor.#lineHeight());
           document.head.append(style);
           this.arrowRule = style;
         }
@@ -13849,27 +13843,18 @@ export class StandaloneEditor {
       style(colors) {
         Object.assign(this.options, colors);
         if (this.arrowRule) {
-          const arrowHeight = Math.round(editor.#lineHeight() / 3);
-          this.arrowRule.textContent = `.monaco-editor .${this.arrowClass} {`
-            + 'border-style: solid; border-color: transparent;'
-            + `border-bottom-color: ${this.options.arrowColor};`
-            + `border-width: ${arrowHeight}px;`
-            + `bottom: ${-arrowHeight}px !important;`
-            + `margin-left: ${-arrowHeight}px; }`;
+          this.arrowRule.textContent = zoneWidgetArrowCss(
+            this.arrowClass, this.options.arrowColor, editor.#lineHeight());
         }
         onLayout(this);
       },
       /** Sash resize: whole lines, strictly inside the bounds. */
       resize(deltaPx, startHeightInLines) {
         if (!this.options.isResizeable) return;
-        const lh = editor.#lineHeight();
-        const deltaLines = deltaPx < 0
-          ? Math.ceil(deltaPx / lh) : Math.floor(deltaPx / lh);
-        const bounds = this.options.resizeBounds
-          ?? { minLines: 5, maxLines: 35 };
-        const next = startHeightInLines + deltaLines;
-        if (next <= bounds.minLines || next >= bounds.maxLines) return;
-        if (next === this.heightInLines) return;
+        const bounds = this.options.resizeBounds ?? { minLines: 5, maxLines: 35 };
+        const next = zoneWidgetResize(deltaPx, editor.#lineHeight(), startHeightInLines,
+          this.heightInLines, bounds.minLines, bounds.maxLines);
+        if (next === undefined) return;
         this.heightInLines = next;
         this.layout();
         if (this.zone) {

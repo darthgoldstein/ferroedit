@@ -221,6 +221,55 @@ const CASES = [
     ],
   },
   {
+    name: 'sticky scroll: folding provider, folding off',
+    // A name of its own: both workers keep an earlier model's text for a reused one.
+    uriName: 'folding1',
+    value: STICKY_VALUE,
+    options: { folding: false, stickyScroll: { defaultModel: 'foldingProviderModel' } },
+    folding: [[3, 20], [6, 14]],
+    steps: [
+      { wait: 1200 },
+      { act: ['setScrollTop', 100], wait: 400 },
+      { act: ['setScrollTop', 240], wait: 400 },
+    ],
+  },
+  {
+    name: 'sticky scroll: folding provider with no outline, indentation strategy',
+    uriName: 'folding2',
+    value: STICKY_VALUE,
+    options: { foldingStrategy: 'indentation' },
+    folding: [[3, 20], [6, 14]],
+    steps: [
+      { wait: 1200 },
+      { act: ['setScrollTop', 100], wait: 400 },
+      { act: ['setScrollTop', 240], wait: 400 },
+    ],
+  },
+  {
+    name: 'sticky scroll: folding provider with no ranges: no sticky lines',
+    uriName: 'folding3',
+    value: STICKY_VALUE,
+    options: { stickyScroll: { defaultModel: 'foldingProviderModel' } },
+    folding: [],
+    steps: [
+      { wait: 1200 },
+      { act: ['setScrollTop', 100], wait: 400 },
+      { act: ['setScrollTop', 240], wait: 400 },
+    ],
+  },
+  {
+    name: 'sticky scroll: folding provider that answers nothing: indentation',
+    uriName: 'folding4',
+    value: STICKY_VALUE,
+    options: { stickyScroll: { defaultModel: 'foldingProviderModel' } },
+    folding: null,
+    steps: [
+      { wait: 1200 },
+      { act: ['setScrollTop', 100], wait: 400 },
+      { act: ['setScrollTop', 240], wait: 400 },
+    ],
+  },
+  {
     name: 'peek zone widget reserves height',
     value: lines(40, (i) => `call${i}();`),
     selections: [[3, 2, 3, 2]],
@@ -345,7 +394,7 @@ async function main() {
     await page.goto(`http://localhost:${PORT}/tests/conformance/contrib2-page.html`);
     await page.evaluate(() => window.ready);
     for (const c of CASES) {
-      if (filter && !c.name.includes(filter)) continue;
+      if (filter && !new RegExp(filter).test(c.name)) continue;
       ran++;
       dialogAction = c.dialog ?? 'dismiss';
       if (c.reload) {

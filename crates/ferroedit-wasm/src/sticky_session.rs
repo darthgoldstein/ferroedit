@@ -5,13 +5,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
-use crate::{hn_json, json_to_js, FerroeditEditor};
+use crate::{hn_json, json_to_js, provider_ranges_from, FerroeditEditor};
 
 #[wasm_bindgen(js_name = StickyScroll)]
 #[derive(Default)]
 pub struct StickyScroll {
     indentation: ss::IndentRegions,
     outline: Option<ss::StickyOutline>,
+    /// The folding providers' regions, when one answered.
+    folding: Option<Vec<(i64, i64)>>,
 }
 
 #[derive(Deserialize)]
@@ -36,10 +38,30 @@ impl StickyScroll {
     }
 
     /// Keeps the providers' outline (`[providerId, symbols]` rows, or
-    /// null) until the next one arrives.
+    /// null) until the next one arrives. Returns whether it has symbols.
     #[wasm_bindgen(js_name = setSymbols)]
-    pub fn set_symbols(&mut self, symbol_groups: JsValue) {
+    pub fn set_symbols(&mut self, symbol_groups: JsValue) -> bool {
         self.outline = ss::StickyOutline::new(hn_json(&symbol_groups));
+        self.outline.is_some()
+    }
+
+    /// Keeps the folding providers' ranges (`[start, end, kind, rank]`
+    /// rows, or null when none answered) until the next ones arrive.
+    #[wasm_bindgen(js_name = setFoldingRanges)]
+    pub fn set_folding_ranges(
+        &mut self,
+        editor: &FerroeditEditor,
+        ranges: JsValue,
+    ) -> Result<(), JsValue> {
+        self.folding = provider_ranges_from(ranges)?.map(|ranges| {
+            editor
+                .ed()
+                .provider_folding_regions(ranges)
+                .into_iter()
+                .map(|(start, end)| (start as i64, end as i64))
+                .collect()
+        });
+        Ok(())
     }
 
     /// The sticky state from the first model that applies. `base` is
@@ -58,13 +80,7 @@ impl StickyScroll {
             &base,
             default_model,
             self.outline.as_ref(),
-            || {
-                editor
-                    .folding_regions()
-                    .into_iter()
-                    .map(|(start, end, ..)| (start as i64, end as i64))
-                    .collect()
-            },
+            || self.folding.clone(),
             || {
                 self.indentation
                     .get(indent_key, || {

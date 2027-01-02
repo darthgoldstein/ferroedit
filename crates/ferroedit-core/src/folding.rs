@@ -919,6 +919,21 @@ impl Editor {
             .collect()
     }
 
+    /// The folding providers' regions for sticky scroll
+    /// (`StickyModelFromCandidateSyntaxFoldingProvider`), which asks them
+    /// itself, whatever the folding options say.
+    pub fn provider_folding_regions(&self, ranges: Vec<ProviderRange>) -> Vec<(usize, usize)> {
+        let limit = self
+            .folding_options()
+            .maximum_regions
+            .min(MAX_FOLDING_REGIONS);
+        FoldingRegions::from_ranges(syntax_ranges(ranges, self.model.line_count(), limit))
+            .ranges
+            .iter()
+            .map(|range| (range.start, range.end))
+            .collect()
+    }
+
     /// Folding turned off, or the model went away: the decorations and the
     /// hidden areas go with it (`FoldingController.onModelChanged`).
     pub fn folding_disable(&mut self) {

@@ -1006,6 +1006,32 @@ fn parse_command(id: &str) -> Result<Command, JsValue> {
     })
 }
 
+/// The folding providers' `[start, end, kind, rank]` rows; `None` for null.
+pub(crate) fn provider_ranges_from(
+    provider_ranges: JsValue,
+) -> Result<Option<Vec<ProviderRange>>, JsValue> {
+    Ok(if provider_ranges.is_null() || provider_ranges.is_undefined() {
+        None
+    } else {
+        let list: Array = provider_ranges
+            .dyn_into()
+            .map_err(|_| JsValue::from_str("providerRanges must be an array"))?;
+        let mut ranges = Vec::with_capacity(list.length() as usize);
+        for item in list.iter() {
+            let row: Array = item
+                .dyn_into()
+                .map_err(|_| JsValue::from_str("provider range must be an array"))?;
+            ranges.push(ProviderRange {
+                start: row.get(0).as_f64().unwrap_or(0.0) as i64,
+                end: row.get(1).as_f64().unwrap_or(0.0) as i64,
+                kind: row.get(2).as_string(),
+                rank: row.get(3).as_f64().unwrap_or(0.0) as usize,
+            });
+        }
+        Some(ranges)
+    })
+}
+
 /// A text editor model with cursors and undo history.
 #[wasm_bindgen(js_name = FerroeditEditor)]
 pub struct FerroeditEditor {
@@ -2186,26 +2212,7 @@ impl FerroeditEditor {
         provider_ranges: JsValue,
         provider_id: &str,
     ) -> Result<Vec<u32>, JsValue> {
-        let ranges = if provider_ranges.is_null() || provider_ranges.is_undefined() {
-            None
-        } else {
-            let list: Array = provider_ranges
-                .dyn_into()
-                .map_err(|_| JsValue::from_str("providerRanges must be an array"))?;
-            let mut ranges = Vec::with_capacity(list.length() as usize);
-            for item in list.iter() {
-                let row: Array = item
-                    .dyn_into()
-                    .map_err(|_| JsValue::from_str("provider range must be an array"))?;
-                ranges.push(ProviderRange {
-                    start: row.get(0).as_f64().unwrap_or(0.0) as i64,
-                    end: row.get(1).as_f64().unwrap_or(0.0) as i64,
-                    kind: row.get(2).as_string(),
-                    rank: row.get(3).as_f64().unwrap_or(0.0) as usize,
-                });
-            }
-            Some(ranges)
-        };
+        let ranges = provider_ranges_from(provider_ranges)?;
         let mut editor = self.ed();
         editor.folding_update(ranges, provider_id);
         Ok(editor

@@ -72,6 +72,13 @@
           provideDocumentSymbols: () => c.symbols.map(symbolOf),
         }));
     }
+    if (c.folding !== undefined) {
+      disposables[side].push(api.languages.registerFoldingRangeProvider(
+        c.language ?? 'javascript', {
+          provideFoldingRanges: () => c.folding
+            && c.folding.map(([start, end]) => ({ start, end })),
+        }));
+    }
     if (c.definition) {
       disposables[side].push(api.languages.registerDefinitionProvider(
         c.language ?? 'javascript', {

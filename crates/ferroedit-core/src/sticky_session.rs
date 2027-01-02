@@ -50,13 +50,13 @@ impl StickyOutline {
 
 /// The sticky state from the first model that applies, starting at
 /// `default_model`: the outline (when a provider gave symbols), the
-/// folding regions, then the indentation. `base` is `sticky_state`'s
-/// input without the model.
+/// folding providers' regions (when one answered), then the indentation.
+/// `base` is `sticky_state`'s input without the model.
 pub fn model_state(
     base: &Value,
     default_model: &str,
     outline: Option<&StickyOutline>,
-    folding: impl FnOnce() -> Vec<(i64, i64)>,
+    folding: impl FnOnce() -> Option<Vec<(i64, i64)>>,
     indentation: impl FnOnce() -> Vec<(i64, i64)>,
 ) -> Value {
     if default_model == "outlineModel" {
@@ -65,8 +65,8 @@ pub fn model_state(
         }
     }
     if default_model != "indentationModel" {
-        let regions = folding();
-        if !regions.is_empty() {
+        // Providers that answer with no ranges still make the model.
+        if let Some(regions) = folding() {
             return with(base, "foldingProviderModel", &regions);
         }
     }

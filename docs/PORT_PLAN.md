@@ -169,7 +169,7 @@ compared with the current build. Items that repeat across features are listed on
 | G-26 | Diff editor: breadcrumbs, structural diff, worker offload, moved-block compare, syntax tokens in deleted lines, word wrap | 8 | Moves to milestone 14 |
 | G-27 | Workers: provider registration beyond diagnostics, some computations run in the core | 8, 9 | Check |
 | G-28 | Pixel parity is not gated for any widget | most of 7 | Check |
-| G-29 | Sticky lines from a folding provider come from the folding model; Monaco asks the providers again for them (also with folding off or the indentation strategy) | sticky | Check |
+| G-29 | Sticky lines from a folding provider come from the folding model; Monaco asks the providers again for them (also with folding off or the indentation strategy) | sticky | Closed 2027-01-02 (`contrib2-run.cjs`, 4 cases) |
 | G-30 | Mouse column selection (Shift+Alt drag, the `columnSelection` option) was not wired up; a press with the multi-cursor modifier did not remove a cursor, its drag replaced the wrong one, and the empty space past a line's end was reported as text (found 2027-01-02) | none | Closed 2027-01-02 (`wrapcursor-run.cjs`, `mouse-run.cjs`). Still open: the middle-button column selection on platforms without a selection clipboard |
 | G-31 | `fontWeight`, `fontLigatures`, `fontVariations` and the fallback font family were not applied to the text, and fonts were measured by ten letters, not by Monaco's probes (found 2027-01-02) | none | Closed 2027-01-02 (`fonts-run.cjs`). Still open: the popups that take the family from the option alone |
 

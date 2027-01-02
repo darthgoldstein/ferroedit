@@ -5929,7 +5929,9 @@ export class StandaloneEditor {
   /** A provider was registered, changed or disposed. */
   scheduleFoldingUpdateForProvider(entry) {
     if (!this.#model || this.#disposed) return;
-    if (selectorMatches(entry.selector, this.#model)) this.#scheduleFoldingUpdate();
+    if (!selectorMatches(entry.selector, this.#model)) return;
+    this.#scheduleFoldingUpdate();
+    this.#scheduleStickyOutline();
   }
 
   /** Waits for the pending recomputation, as a folding action does. */
@@ -14489,11 +14491,11 @@ export class StandaloneEditor {
     };
   }
 
-  /** Sticky scroll asks the document symbol providers for its
-   * outline model (on attach, on provider changes, and debounced
-   * after content changes), bypassing the outline cache. The
-   * symbols are kept for the sticky lines; the request itself is
-   * Monaco's, so provider traces match. */
+  /** Builds the sticky lines' model (`StickyModelProvider`): the
+   * document symbol providers are asked for an outline (bypassing the
+   * outline cache), and the folding providers when there is none. Runs
+   * on attach, on provider changes, and debounced after content
+   * changes; what they answer is kept for the sticky lines. */
   #scheduleStickyOutline() {
     if (this.#options.stickyScroll?.enabled === false) return;
     clearTimeout(this.#goto.stickyTimer);
@@ -14505,36 +14507,46 @@ export class StandaloneEditor {
   async #stickyOutline() {
     const model = this.#model;
     if (!model || this.#disposed) return;
-    if (!documentSymbolProviders.has(model)) {
-      this.#sticky.scroll?.setSymbols(null);
-      this.#sticky.treeVersion++;
-      this.#render();
-      return;
-    }
-    const token = new CancellationTokenSource().token;
-    const providers = documentSymbolProviders.ordered(model);
-    const groups = [];
-    for (const provider of providers) {
-      let symbols = [];
-      try {
-        symbols = await provider.provideDocumentSymbols(model, token) ?? [];
-      } catch (error) {
-        setTimeout(() => { throw error; });
-      }
-      groups.push({
-        displayName: provider.displayName ?? null,
-        symbols,
-      });
-    }
-    if (this.#model !== model || this.#disposed) return;
-    // Sticky scroll reads only the compact rows below; building
-    // the full outline model here (as quick outline does) would
-    // round-trip every symbol through the core on each edit.
+    const { defaultModel } = this.#stickyOptions();
+    // What is still being asked for is out of date.
+    this.#sticky.request?.dispose(true);
+    const source = this.#sticky.request = new CancellationTokenSource();
+    const { token } = source;
+    const outdated = () => this.#model !== model || this.#disposed || this.#sticky.request !== source;
     this.#sticky.scroll ??= new StickyScroll();
-    this.#sticky.scroll.setSymbols(groups.map((group) => [
-      group.displayName ?? '',
-      this.#stickySymbolRows(group.symbols),
-    ]));
+    let outline = null;
+    if (defaultModel === 'outlineModel' && documentSymbolProviders.has(model)) {
+      outline = [];
+      for (const provider of documentSymbolProviders.ordered(model)) {
+        let symbols = [];
+        try {
+          symbols = await provider.provideDocumentSymbols(model, token) ?? [];
+        } catch (error) {
+          setTimeout(() => { throw error; });
+        }
+        // Sticky scroll reads only the compact rows; building the full
+        // outline model here (as quick outline does) would round-trip
+        // every symbol through the core on each edit.
+        outline.push([provider.displayName ?? '', this.#stickySymbolRows(symbols)]);
+      }
+      if (outdated()) return;
+    }
+    if (!this.#sticky.scroll.setSymbols(outline) && defaultModel !== 'indentationModel') {
+      const entries = foldingProvidersFor(model);
+      const results = await Promise.all(entries.map(async (entry) => {
+        try {
+          return await entry.provider.provideFoldingRanges(model, {}, token);
+        } catch (error) {
+          setTimeout(() => { throw error; });
+          return null;
+        }
+      }));
+      if (outdated()) return;
+      this.#sticky.scroll.setFoldingRanges(this.#core, results.some(Array.isArray)
+        ? results.flatMap((ranges, rank) => (Array.isArray(ranges) ? ranges : [])
+          .map((range) => [range.start, range.end, null, rank]))
+        : null);
+    }
     this.#sticky.treeVersion++;
     this.#render();
   }

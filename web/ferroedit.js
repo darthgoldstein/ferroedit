@@ -15,7 +15,7 @@ import { KeyCode, KeyMod } from './keys.js';
 import { flatSelections, FindMatch, modelApi, modelService, TextModelResolvedOptions, whenIdle } from './model.js';
 import { localizeString } from './nls.js';
 import { CursorEvent, OutgoingEvent, OutgoingEvents } from './outgoing.js';
-import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, mouseNearestColumn, mouseZonePosition, viewEventRoute, zoomedFontSize, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
+import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detectLanguage, monarchTokenize, monacoCss, SuggestSession, PeekSession, gotoKeyCommand, FindSession, findWidgetHeight, foldingArgsValid, codeLensReconcile, codeLensKept, codeLensMenuLabel, LinkGesture, linkKey, linkFragmentSelection, ColorSession, colorHoverWanted, colorAnchorHits, QuickInput, CommandHistory, showMenu, contextMenuItems, unicodeBannerMessage, showUnicodeBanner, unicodeExcludeOptions, postEditButton, postEditSelector, StickyScroll, stickyFocusTarget, stickyFoldScrollTop, SnippetSession, snippetCursorInside, snippetChoiceKeys, Keymap, postEditKey, functionKey, defaultKey, mousePress, mouseTarget, mouseNearestColumn, mouseDragsColumns, mouseZonePosition, viewEventRoute, zoomedFontSize, mouseDragSelection, mouseDragScroll, mouseOutside, mouseDropped, messageNode, placeholderNode, LayoutComputer, ParameterHintsSession, RenameSession, LinkedSession, linkedMirrorsChange, inlayKeptLengths, inlayHintsVisible, inlayHintsGesture, inlayHintsMenu, suggestShouldAutoTrigger, suggestAcceptOverwrites, expandSnippet, hoverValidateOptions, hoverShouldShow, hoverTriggerModifier, hoverMarkdown, hoverMarkdownText, hoverFilterLineDecorations, hoverMarkerOrder, hoverComputePositions, codeActionProvidersToAsk, codeActionFilterActions, codeActionSort,
   codeActionSetFlags, codeActionDocumentation, codeActionValidateLightbulb,
   codeActionOracleShouldTrigger, codeActionRangesTouch, CodeActionSession,
   codeActionNearbyWanted, codeActionHasQuickFix, codeActionNearbyMerge,
@@ -18796,6 +18796,9 @@ export class StandaloneEditor {
   #render(force = false, bypass = false) {
     if (this.#disposed || !this.#rustView) return;
     const selections = this.#model ? this.#core.getSelections() : [];
+    // Cursors at a wrapping point may show at the end of the line before.
+    const rowEnds = this.#model && this.#wrapped
+      ? Array.from(this.#core.cursorRowEnds(), Boolean) : [];
     if (this.#model) this.#refreshHiddenRanges();
     this.#syncWrapping();
     if (this.#model && !bypass) {
@@ -18813,7 +18816,7 @@ export class StandaloneEditor {
         this.#bannerHeight, this.#root.clientWidth, this.#root.clientHeight,
         [...this.#glyphMarginWidgets.keys()].join(','),
         this.hasTextFocus(), this.#themeVersion, this.#themeInfo?.base, this.#tabSize,
-        JSON.stringify(selections),
+        JSON.stringify(selections), rowEnds.join(''),
         JSON.stringify([
           o.fontSize, o.lineHeight, o.lineNumbers, o.wordWrap, o.wordWrapColumn, o.renderWhitespace,
           o.wrappingIndent, o.wordBreak, o.wrapOnEscapedLineFeeds,
@@ -18889,6 +18892,8 @@ export class StandaloneEditor {
         zones: zoneLayout.entries.map((entry) => [entry.key, entry.height]),
         selections: selections.map((s) => [s.startLineNumber, s.startColumn,
           s.endLineNumber, s.endColumn, s.positionLineNumber, s.positionColumn]),
+        rowEnds: selections.filter((_, i) => rowEnds[i])
+          .map((s) => [s.positionLineNumber, s.positionColumn]),
         tabSize: this.#tabSize || 4,
         finalNewline: this.#options.renderFinalNewline ?? '',
         segments: this.#wrapped ? this.#viewSegments(first, last) : [],
@@ -18920,6 +18925,7 @@ export class StandaloneEditor {
       // before it, where it is on screen.
       selections: selections.map((s) => [...this.#shownPosition(s.startLineNumber, s.startColumn),
         ...this.#shownPosition(s.endLineNumber, s.endColumn), s.positionLineNumber, s.positionColumn]),
+      rowEnds,
       focused: this.hasTextFocus(),
       lineNumbers: typeof o.lineNumbers === 'string' ? o.lineNumbers : 'on',
       glyphMargin: o.glyphMargin !== false,
@@ -19316,14 +19322,33 @@ export class StandaloneEditor {
       op.wordAnchor ?? [], !!op.multi, [pos.lineNumber, pos.column],
       word ? [word.startColumn, word.endColumn] : []);
     if (op.multi && op.count < 2 && !anchorLine) {
-      const sels = this.getSelections() ?? [];
-      if (sels.length) {
-        sels[sels.length - 1] = new Selection(...selection);
-        this.setSelections(sels, 'mouse', CursorChangeReason.Explicit);
-        return;
-      }
+      this.#act('mouse', CursorChangeReason.Explicit,
+        () => this.#core.selectLastCursorTo(pos.lineNumber, pos.column));
+      this.#renderSelections();
+      this.#showAtRow(op.lastEvent);
+      return;
     }
-    this.#select(...selection);
+    if (!this.#wrapped) {
+      this.#select(...selection);
+      return;
+    }
+    this.#act('mouse', CursorChangeReason.Explicit,
+      () => this.#core.selectByMouse(flatSelections([new Selection(...selection)])));
+    this.#renderSelections();
+    if (op.count < 2 && !anchorLine) this.#showAtRow(op.lastEvent);
+  }
+
+  #viewLineAtClientY(y) {
+    return this.#firstViewLineBelow(
+      y - this.#root.getBoundingClientRect().top + this.#scroller.scrollTop);
+  }
+
+  /** A press past a wrapped line's end leaves the cursor on that line. */
+  #showAtRow(e) {
+    if (!this.#wrapped) return;
+    this.#core.showAtViewLine(this.#viewLineAtClientY(e.y));
+    this.#render();
+    this.#renderSelections();
   }
 
   #startMouseOp(op) {
@@ -19499,7 +19524,7 @@ export class StandaloneEditor {
     const pos = this.#positionFromPoint(e.x, e.y);
     if (!pos) return undefined;
     this.#foldingMouseDown(e, pos);
-    const multiModifier = this.#multiCursorModifier();
+    const { multi, alt, otherModifier, columnSelection } = this.#mouseModifiers(e);
     // Monaco's drag-and-drop of a selection: a single click on a
     // non-empty selection (not read-only, no column selection, no
     // Alt) starts it instead of collapsing the cursor.
@@ -19510,8 +19535,10 @@ export class StandaloneEditor {
       selectOnLineNumbers: this.getOption('selectOnLineNumbers') !== false,
       detail: e.detail || 1,
       shift: !!e.shift,
-      multi: !!(multiModifier === 'altKey' ? e.alt
-        : multiModifier === 'metaKey' ? e.meta : e.ctrl),
+      multi,
+      alt,
+      otherModifier,
+      columnSelection,
       canDragText: !this.#options.readOnly && this.getOption('dragAndDrop') !== false
         && !this.getOption('columnSelection') && !e.alt
         && !this.#mouseOp && !!current && !current.isEmpty()
@@ -19555,9 +19582,10 @@ export class StandaloneEditor {
       }
       case 'addCursor': {
         // Multi-cursor modifier (Alt by default): add a cursor.
-        const sels = this.getSelections();
-        sels.push(new Selection(pos.lineNumber, pos.column, pos.lineNumber, pos.column));
-        this.setSelections(sels, 'mouse', CursorChangeReason.Explicit);
+        this.#act('mouse', CursorChangeReason.Explicit,
+          () => this.#core.toggleCursor(pos.lineNumber, pos.column));
+        this.#renderSelections();
+        this.#showAtRow(e);
         drag({ anchor: pos, count: 1, multi: true });
         break;
       }
@@ -19569,6 +19597,9 @@ export class StandaloneEditor {
         this.#dispatchMouseSelect(drag({ anchor, count: 1 }), pos);
         break;
       }
+      case 'columnSelect':
+        this.#columnSelect(drag({ anchor: pos, count: 1 }).lastEvent, pos);
+        break;
       default:
         break;
     }
@@ -19577,6 +19608,28 @@ export class StandaloneEditor {
 
   #select(...ends) {
     this.setSelections([new Selection(...ends)], 'mouse', CursorChangeReason.Explicit);
+  }
+
+  /** The modifiers of a mouse event, as Monaco's dispatch reads them. */
+  #mouseModifiers(e) {
+    const held = { altKey: !!e.alt, ctrlKey: !!e.ctrl, metaKey: !!e.meta };
+    const name = this.#multiCursorModifier();
+    const others = Object.keys(held).filter((key) => key !== name);
+    return {
+      multi: !!held[name],
+      alt: held.altKey,
+      otherModifier: others.some((key) => held[key]),
+      columnSelection: !!this.getOption('columnSelection'),
+    };
+  }
+
+  /** Monaco's mouse `ColumnSelect`, to the column under the pointer. */
+  #columnSelect(e, pos) {
+    const column = this.getTargetAtClientPoint(e.x, e.y)?.mouseColumn
+      ?? this.#mouseColumnAt(e.x);
+    this.#act('mouse', CursorChangeReason.Explicit, () => this.#core.columnSelect(
+      pos.lineNumber, column, true, this.#wrapped ? this.#viewLineAtClientY(e.y) : undefined));
+    this.#renderSelections();
   }
 
   #onMouseMove(e) {
@@ -19606,7 +19659,11 @@ export class StandaloneEditor {
     }
     this.#stopDragScrolling(op);
     const pos = this.#positionFromPoint(e.x, e.y);
-    if (pos) this.#dispatchMouseSelect(op, pos);
+    const held = this.#mouseModifiers(e);
+    const columns = op.count === 1 && !op.startedOnLineNumbers && mouseDragsColumns(
+      held.alt, !!e.shift, held.multi, held.otherModifier, held.columnSelection);
+    if (pos && columns) this.#columnSelect(e, pos);
+    else if (pos) this.#dispatchMouseSelect(op, pos);
     return undefined;
   }
 

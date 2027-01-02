@@ -302,6 +302,10 @@ struct RenderData {
     scroll_left: f64,
     /// [startLine, startCol, endLine, endCol, positionLine, positionCol]
     selections: Vec<[u32; 6]>,
+    /// For each selection, whether its cursor shows at the end of the
+    /// view line before its position's.
+    #[serde(default)]
+    row_ends: Vec<bool>,
     focused: bool,
     line_numbers: String,
     glyph_margin: bool,
@@ -3274,7 +3278,13 @@ fn render_selections(inner: &mut Inner, data: &RenderData, lh: f64, overlay_frag
         }
         // Monaco keeps the cursor elements without focus, hidden.
         {
-            if let Some((left, top)) = caret_box(inner, pl, pc) {
+            let caret = if data.row_ends.get(sel_index) == Some(&true) {
+                line_el(inner, pl, pc.saturating_sub(1))
+                    .and_then(|(el, view_column)| caret_in(inner, el, view_column + 1, pc))
+            } else {
+                caret_box(inner, pl, pc)
+            };
+            if let Some((left, top)) = caret {
                 // Monaco's cursor geometry is integral: the line
                 // cursor sits one pixel left of the column offset
                 // with 1px padding (so it straddles the offset),
@@ -3445,7 +3455,11 @@ fn position_from_point(inner: &Inner, x: f64, y: f64) -> JsValue {
                     if injected_hit.is_none() && line_el.has_attribute("data-start") {
                         column = start + column.saturating_sub(indent).max(1);
                     }
-                    let past_text = node.node_type() != 3 && offset > 0;
+                    // Monaco's hit test is empty past the line's width.
+                    let past_text = (node.node_type() != 3 && offset > 0)
+                        || line_el.last_element_child().is_some_and(|last| {
+                            x > last.get_bounding_client_rect().right()
+                        });
                     // Past a view line that wraps is its end, not the line's.
                     if past_text && line_el.has_attribute("data-end") {
                         column = line_part(&line_el.clone().unchecked_into()).0;

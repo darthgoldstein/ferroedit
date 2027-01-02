@@ -140,7 +140,7 @@ compared with the current build. Items that repeat across features are listed on
 | ID | Gap | Noted under | State |
 |---|---|---|---|
 | G-1 | Soft wrapping: break points, wrapping column, continuation indent and the positions of wrapped lines | 6, folding | Closed for what `wrap-run.cjs` (12 cases) and `linebreaks-run.cjs` compare: drawing, selections, clicks, positions, scrolling. Still open: injected text does not count towards breaks, `wrappingStrategy: 'advanced'`, view zones inside a wrapped line (G-3) |
-| G-2 | With wrapping on, cursor movement, Home/End and selections go by model lines, not view lines (found 2027-01-02) | none | Open |
+| G-2 | With wrapping on, cursor movement, Home/End and selections go by model lines, not view lines (found 2027-01-02) | none | Closed 2027-01-02 (`wrapcursor-run.cjs`, 24 cases): cursor keys, paging, Home/End, clicks past a row end and column selection go by view lines. Still open: folded lines without wrapping do not shape column selection |
 | G-3 | A view zone's `afterColumn` does not place it after a wrapped segment | 6, sticky | Check |
 | G-4 | Whitespace rendering marks whole segments, not each character; control characters are not rendered specially; tabs are drawn as tab characters where Monaco writes spaces (same look) | 6 | Check |
 | G-5 | Content, overlay and glyph-margin widgets are positioned approximately; glyph lane count comes from the rendered window | 6 | Check |
@@ -168,6 +168,7 @@ compared with the current build. Items that repeat across features are listed on
 | G-27 | Workers: provider registration beyond diagnostics, some computations run in the core | 8, 9 | Check |
 | G-28 | Pixel parity is not gated for any widget | most of 7 | Check |
 | G-29 | Sticky lines from a folding provider come from the folding model; Monaco asks the providers again for them (also with folding off or the indentation strategy) | sticky | Check |
+| G-30 | Mouse column selection (Shift+Alt drag, the `columnSelection` option) was not wired up; a press with the multi-cursor modifier did not remove a cursor, its drag replaced the wrong one, and the empty space past a line's end was reported as text (found 2027-01-02) | none | Closed 2027-01-02 (`wrapcursor-run.cjs`, `mouse-run.cjs`). Still open: the middle-button column selection on platforms without a selection clipboard |
 
 Already closed, with the notes still standing in the milestone entries: codicon glyphs, the painted
 minimap, overview ruler and section headers, the registered colour defaults, `FontInfo` and `EditorZoom`,

@@ -32,6 +32,8 @@ pub struct Projection {
     /// The view lines before each model line, and one past the last.
     starts: Vec<usize>,
     hidden: Vec<(usize, usize)>,
+    /// Counts the rebuilds.
+    version: u64,
 }
 
 impl Projection {
@@ -93,6 +95,7 @@ impl Projection {
             });
         }
         self.breaks = breaks;
+        self.version += 1;
         self.stamps = stamps.to_vec();
         self.options = options.clone();
         self.hidden = hidden.to_vec();
@@ -123,6 +126,11 @@ impl Projection {
         }
         starts.push(total);
         self.starts = starts;
+    }
+
+    /// A number that changes whenever the view lines do.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn view_line_count(&self) -> usize {

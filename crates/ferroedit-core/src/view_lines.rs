@@ -122,6 +122,9 @@ pub struct Window {
     /// `[startLine, startColumn, endLine, endColumn, positionLine,
     /// positionColumn]`, the primary first.
     pub selections: Vec<[usize; 6]>,
+    /// The cursor positions shown at the end of the view line before.
+    #[serde(default)]
+    pub row_ends: Vec<[usize; 2]>,
     pub tab_size: usize,
     /// `renderFinalNewline`.
     pub final_newline: String,
@@ -441,7 +444,8 @@ pub fn build(
                 .collect();
             piece.current = current_lines.contains_key(&n)
                 && (window.selections.iter().any(|selection| {
-                    let offset = selection[5].saturating_sub(1);
+                    let at_end = window.row_ends.contains(&[selection[4], selection[5]]);
+                    let offset = selection[5].saturating_sub(1 + usize::from(at_end));
                     selection[4] == n && offset >= start && (offset < end || (offset >= end && last))
                 }) || (index == 0 && !window.selections.iter().any(|s| s[4] == n)));
             let mut piece_text = vec![u16::from(b' '); pad];

@@ -314,6 +314,9 @@ pub fn validate_state(model: &TextModel, s: CursorState) -> CursorState {
 pub struct Cursors {
     states: Vec<CursorState>,
     last_added: usize,
+    /// The positions at a wrapping point that show at the end of the view
+    /// line before, and the version of the view lines this holds for.
+    row_ends: (u64, Vec<Position>),
 }
 
 impl Default for Cursors {
@@ -321,6 +324,7 @@ impl Default for Cursors {
         Self {
             states: vec![CursorState::caret(Position::new(1, 1))],
             last_added: 0,
+            row_ends: (0, Vec::new()),
         }
     }
 }
@@ -330,8 +334,39 @@ impl Cursors {
         &self.states
     }
 
+    /// Whether the cursor at `position` shows at a view line's end.
+    pub fn at_row_end(&self, position: Position, version: u64) -> bool {
+        self.row_ends.0 == version && self.row_ends.1.contains(&position)
+    }
+
+    /// Records which cursors show at a view line's end. Any other setting
+    /// of the cursors forgets it.
+    pub fn set_row_ends(&mut self, version: u64, positions: Vec<Position>) {
+        self.row_ends = (version, positions);
+    }
+
     pub fn primary(&self) -> CursorState {
         self.states[0]
+    }
+
+    /// Monaco's `getLastAddedCursorIndex`.
+    pub fn last_added(&self) -> usize {
+        self.last_added.min(self.states.len() - 1)
+    }
+
+    /// Sets the cursors, leaving the selection ends that `keeps` accepts
+    /// where they show at a wrapping point.
+    pub fn set_states_keeping_row_ends(
+        &mut self,
+        model: &TextModel,
+        config: &CursorConfig,
+        states: &[CursorState],
+        keeps: impl Fn(Position) -> bool,
+    ) {
+        let mut row_ends = self.row_ends.1.clone();
+        row_ends.retain(|&p| keeps(p));
+        self.set_states(model, config, states);
+        self.row_ends.1 = row_ends;
     }
 
     /// Monaco's `getSelections`: one selection per cursor, in cursor order.
@@ -343,6 +378,7 @@ impl Cursors {
     /// `states` must not be empty, as Monaco's callers always pass at least the primary cursor.
     pub fn set_states(&mut self, model: &TextModel, config: &CursorConfig, states: &[CursorState]) {
         let states = &states[..states.len().min(config.multi_cursor_limit.max(1))];
+        self.row_ends.1.clear();
         self.states[0] = validate_state(model, states[0]);
         self.set_secondary_states(model, &states[1..]);
         self.normalize(model, config);

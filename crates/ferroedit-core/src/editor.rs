@@ -650,6 +650,61 @@ impl Editor {
         self.cursors_changed(before, reason);
     }
 
+    /// Monaco's `CreateCursor`, a press with the multi-cursor modifier:
+    /// removes the cursor whose selection holds `position`, if there are
+    /// several, and otherwise adds one there.
+    pub fn toggle_cursor(&mut self, position: Position) {
+        let position = self.model.validate_position(position);
+        let mut states = self.cursors.states().to_vec();
+        let held = (states.len() > 1)
+            .then(|| {
+                states.iter().position(|s| {
+                    let selection = s.selection();
+                    let ends = [selection.anchor, selection.active];
+                    let key = |p: Position| (p.line, p.column);
+                    let (start, end) = (key(ends[0]).min(key(ends[1])), key(ends[0]).max(key(ends[1])));
+                    start <= key(position) && key(position) <= end
+                })
+            })
+            .flatten();
+        match held {
+            Some(index) => {
+                self.model.push_stack_element();
+                states.remove(index);
+            }
+            None => states.push(CursorState::caret(position)),
+        }
+        self.set_cursor_states_keeping_row_ends(&states, |_| true);
+    }
+
+    /// A press or drag of the mouse's selection: its anchor stays where
+    /// it shows.
+    pub fn select_by_mouse(&mut self, selection: Selection) {
+        let states = [CursorState::from_selection(selection)];
+        self.set_cursor_states_keeping_row_ends(&states, |p| p == selection.anchor);
+    }
+
+    fn set_cursor_states_keeping_row_ends(&mut self, states: &[CursorState], keeps: impl Fn(Position) -> bool) {
+        let before = self.before();
+        self.column_select = None;
+        self.cursors.set_states_keeping_row_ends(&self.model, &self.config, states, keeps);
+        self.validate_auto_closed();
+        self.cursors_changed(before, Reason::Explicit);
+    }
+
+    /// Monaco's `LastCursorMoveToSelect`, a drag with the multi-cursor
+    /// modifier: the last added cursor selects to `position`.
+    pub fn select_last_cursor_to(&mut self, position: Position) {
+        let mut states = self.cursors.states().to_vec();
+        let last = self.cursors.last_added();
+        let anchor = states[last].selection().anchor;
+        states[last] = CursorState::from_selection(Selection {
+            anchor,
+            active: self.model.validate_position(position),
+        });
+        self.set_cursor_states_keeping_row_ends(&states, |_| true);
+    }
+
     /// Monaco's `ColumnSelectCommand`: a keyboard column move, which pushes an undo stop first.
     pub fn column_select_move(&mut self, kind: ColumnMove) {
         self.model.push_stack_element();
@@ -1220,6 +1275,137 @@ impl Editor {
             &hidden,
         );
         self.set_cursor_states(&states, Reason::Explicit);
+    }
+
+    /// [`Editor::run_cursor_command`] on wrapped text: the moves by view
+    /// line go over `rows`.
+    pub fn run_wrapped_cursor_command(&mut self, command: Command, select: bool, rows: &crate::view_model::Projection) {
+        let version = rows.version();
+        let view = crate::row_moves::Rows {
+            model: &self.model,
+            projection: rows,
+        };
+        let moved: Vec<Option<crate::row_moves::Outcome>> = self
+            .cursors
+            .states()
+            .iter()
+            .map(|s| {
+                let at_end = |p| self.cursors.at_row_end(p, version);
+                let row_ends = (at_end(s.selection().anchor), at_end(s.position));
+                view.run(&self.config, *s, row_ends, command, select)
+            })
+            .collect();
+        if moved.iter().any(Option::is_none) {
+            // A move by the model.
+            let keeps_row_ends = matches!(command, Command::CancelSelection | Command::RemoveSecondaryCursors);
+            let row_ends: Vec<Position> = self
+                .cursors
+                .states()
+                .iter()
+                .map(|s| s.position)
+                .filter(|&p| keeps_row_ends && self.cursors.at_row_end(p, version))
+                .collect();
+            self.run_cursor_command(command, select);
+            self.cursors.set_row_ends(version, row_ends);
+            return;
+        }
+        let row_ends = moved
+            .iter()
+            .flatten()
+            .flat_map(|o| {
+                // The anchor stays where it showed.
+                let anchor = o.state.selection().anchor;
+                let kept = (o.state.has_selection() && self.cursors.at_row_end(anchor, version)).then_some(anchor);
+                o.row_end.then_some(o.state.position).into_iter().chain(kept)
+            })
+            .collect();
+        let states: Vec<CursorState> = moved.iter().flatten().map(|o| o.state).collect();
+        self.model.push_stack_element();
+        self.set_cursor_states(&states, Reason::Explicit);
+        self.cursors.set_row_ends(version, row_ends);
+    }
+
+    /// A column selection on wrapped text, over `rows`: a key's move, or
+    /// with `mouse` the rectangle to a view line and visible column.
+    pub fn wrapped_column_select(
+        &mut self,
+        kind: Option<ColumnMove>,
+        mouse: Option<(usize, i64, bool)>,
+        rows: &crate::view_model::Projection,
+    ) {
+        let version = rows.version();
+        self.model.push_stack_element();
+        let view = crate::row_moves::Rows {
+            model: &self.model,
+            projection: rows,
+        };
+        let previous = self.column_select.unwrap_or_else(|| {
+            let primary = self.cursors.primary().selection();
+            let row = |p: Position| {
+                let (line, column) = view.view_position(p, self.cursors.at_row_end(p, version));
+                Position { line, column }
+            };
+            column_select::data_from_primary(
+                &view,
+                &self.config,
+                Selection {
+                    anchor: row(primary.anchor),
+                    active: row(primary.active),
+                },
+            )
+        });
+        let result = match (kind, mouse) {
+            (Some(kind), _) => column_select::column_move(&view, &self.config, previous, kind, self.config.page_size),
+            (None, Some((line, column, extend))) => {
+                column_select::mouse_column_select(&view, &self.config, previous, line, column, extend)
+            }
+            (None, None) => return,
+        };
+        let mut row_ends = Vec::new();
+        let selections = result
+            .selections
+            .iter()
+            .map(|&s| {
+                let (selection, at_end) = view.model_selection(s);
+                row_ends.extend(at_end);
+                selection
+            })
+            .collect();
+        self.apply_column_selection(ColumnSelection {
+            selections,
+            data: result.data,
+        });
+        self.cursors.set_row_ends(version, row_ends);
+    }
+
+    /// Records that a press on view line `view_line` left a cursor at its
+    /// end, where the position is also the next view line's start.
+    pub fn show_cursors_at_view_line(&mut self, view_line: usize, rows: &crate::view_model::Projection) {
+        let version = rows.version();
+        let view = crate::row_moves::Rows {
+            model: &self.model,
+            projection: rows,
+        };
+        let row_ends = self
+            .cursors
+            .states()
+            .iter()
+            .flat_map(|s| [s.selection().anchor, s.position])
+            .filter(|&p| {
+                self.cursors.at_row_end(p, version) || view.view_position(p, true).0 == view_line && view.view_position(p, false).0 == view_line + 1
+            })
+            .collect();
+        self.cursors.set_row_ends(version, row_ends);
+    }
+
+    /// Whether each cursor shows at the end of the view line before its
+    /// position's.
+    pub fn cursor_row_ends(&self, version: u64) -> Vec<bool> {
+        self.cursors
+            .states()
+            .iter()
+            .map(|s| self.cursors.at_row_end(s.position, version))
+            .collect()
     }
 
     /// Monaco's `CursorMoveImpl._runCursorMove`: pushes an undo stop, then moves every cursor. Returns

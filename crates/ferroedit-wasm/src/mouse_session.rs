@@ -38,7 +38,8 @@ fn serde_wasm_input(input: &JsValue) -> Result<serde_json::Value, JsValue> {
 }
 
 /// What a left press starts: `{ kind, count?, extend? }`, `kind` one
-/// of `nothing`, `lines`, `dragText`, `clicks`, `addCursor`, `select`.
+/// of `nothing`, `lines`, `dragText`, `clicks`, `addCursor`, `select`,
+/// `columnSelect`.
 #[wasm_bindgen(js_name = mousePress)]
 pub fn mouse_press(down: JsValue) -> Result<JsValue, JsValue> {
     #[derive(Deserialize, Default)]
@@ -50,6 +51,9 @@ pub fn mouse_press(down: JsValue) -> Result<JsValue, JsValue> {
         detail: u32,
         shift: bool,
         multi: bool,
+        alt: bool,
+        other_modifier: bool,
+        column_selection: bool,
         can_drag_text: bool,
     }
     let down: Down = serde_wasm_bindgen::from_value(down)?;
@@ -60,6 +64,15 @@ pub fn mouse_press(down: JsValue) -> Result<JsValue, JsValue> {
         detail: down.detail,
         shift: down.shift,
         multi: down.multi,
+        column: ms::selects_columns(
+            down.shift,
+            down.alt,
+            down.shift,
+            down.multi,
+            down.other_modifier,
+            down.column_selection,
+        ),
+        other_modifier: down.other_modifier,
         can_drag_text: down.can_drag_text,
     });
     Ok(json_to_js(&match press {
@@ -69,6 +82,7 @@ pub fn mouse_press(down: JsValue) -> Result<JsValue, JsValue> {
         ms::Press::Clicks(count) => json!({ "kind": "clicks", "count": count }),
         ms::Press::AddCursor => json!({ "kind": "addCursor" }),
         ms::Press::Select { extend } => json!({ "kind": "select", "extend": extend }),
+        ms::Press::ColumnSelect => json!({ "kind": "columnSelect" }),
     }))
 }
 
@@ -77,6 +91,12 @@ fn pair(values: &[u32]) -> (i64, i64) {
         [a, b, ..] => ((*a).into(), (*b).into()),
         _ => (1, 1),
     }
+}
+
+/// Whether a drag's move selects columns.
+#[wasm_bindgen(js_name = mouseDragsColumns)]
+pub fn mouse_drags_columns(alt: bool, shift: bool, multi: bool, other_modifier: bool, column_selection: bool) -> bool {
+    ms::selects_columns(true, alt, shift, multi, other_modifier, column_selection)
 }
 
 /// The selection a drag to `to` makes, as anchor then position.

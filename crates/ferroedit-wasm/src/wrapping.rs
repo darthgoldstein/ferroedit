@@ -1,7 +1,7 @@
 //! The view's soft wrapping and view lines for JavaScript.
 
 use ferroedit_core::line_breaks as lb;
-use ferroedit_core::TextModel;
+use ferroedit_core::{ColumnMove, Command, TextModel};
 use ferroedit_core::view_model::Projection;
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
@@ -95,6 +95,73 @@ impl FerroeditEditor {
             wrap_escaped_line_feeds, break_before, break_after,
         );
         self.view_lines.borrow_mut().1 = breaker.0;
+    }
+
+    /// Runs a cursor command, by view lines when the text wraps.
+    pub(crate) fn run_command_over_rows(&self, command: Command, select: bool) {
+        let mut editor = self.ed();
+        let hidden = editor.view_hidden_ranges();
+        let mut view = self.view_lines.borrow_mut();
+        let (projection, options) = &mut *view;
+        if options.column == -1 {
+            editor.run_cursor_command(command, select);
+            return;
+        }
+        projection.update(editor.model(), options, &hidden);
+        editor.run_wrapped_cursor_command(command, select, projection);
+    }
+
+    /// A column selection key, by view lines when the text wraps.
+    pub(crate) fn column_select_key(&self, kind: ColumnMove) -> Result<(), JsValue> {
+        if !self.column_select_over_rows(Some(kind), None) {
+            self.ed().column_select_move(kind);
+        }
+        Ok(())
+    }
+
+    /// Runs a column selection by view lines when the text wraps, and
+    /// says whether it did.
+    pub(crate) fn column_select_over_rows(
+        &self,
+        kind: Option<ColumnMove>,
+        mouse: Option<(usize, i64, bool)>,
+    ) -> bool {
+        let mut editor = self.ed();
+        let hidden = editor.view_hidden_ranges();
+        let mut view = self.view_lines.borrow_mut();
+        let (projection, options) = &mut *view;
+        if options.column == -1 {
+            return false;
+        }
+        projection.update(editor.model(), options, &hidden);
+        editor.wrapped_column_select(kind, mouse, projection);
+        true
+    }
+
+    /// A press on a view line: a cursor it put at a wrapping point shows
+    /// at that line's end.
+    #[wasm_bindgen(js_name = showAtViewLine)]
+    pub fn show_at_view_line(&self, view_line: usize) {
+        let mut editor = self.ed();
+        let hidden = editor.view_hidden_ranges();
+        let mut view = self.view_lines.borrow_mut();
+        let (projection, options) = &mut *view;
+        if options.column != -1 {
+            projection.update(editor.model(), options, &hidden);
+            editor.show_cursors_at_view_line(view_line, projection);
+        }
+    }
+
+    /// Which cursors show at the end of the view line before their
+    /// position's.
+    #[wasm_bindgen(js_name = cursorRowEnds)]
+    pub fn cursor_row_ends(&self) -> Vec<u8> {
+        let editor = self.ed();
+        let hidden = editor.view_hidden_ranges();
+        let mut view = self.view_lines.borrow_mut();
+        let (projection, options) = &mut *view;
+        projection.update(editor.model(), options, &hidden);
+        editor.cursor_row_ends(projection.version()).into_iter().map(u8::from).collect()
     }
 
     /// The view lines as the model, the folding and the settings are now.

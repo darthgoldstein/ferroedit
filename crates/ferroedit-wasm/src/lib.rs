@@ -1208,6 +1208,28 @@ impl FerroeditEditor {
         self.ed().set_selections(&selections_from(&selections));
     }
 
+    /// A press or drag that makes the only selection.
+    #[wasm_bindgen(js_name = selectByMouse)]
+    pub fn select_by_mouse(&self, selection: Vec<u32>) {
+        if let Some(&selection) = selections_from(&selection).first() {
+            self.ed().select_by_mouse(selection);
+        }
+    }
+
+    /// A press with the multi-cursor modifier.
+    #[wasm_bindgen(js_name = toggleCursor)]
+    pub fn toggle_cursor(&self, line: u32, column: u32) {
+        self.ed()
+            .toggle_cursor(ferroedit_core::Position::new(line as usize, column as usize));
+    }
+
+    /// A drag with the multi-cursor modifier.
+    #[wasm_bindgen(js_name = selectLastCursorTo)]
+    pub fn select_last_cursor_to(&self, line: u32, column: u32) {
+        self.ed()
+            .select_last_cursor_to(ferroedit_core::Position::new(line as usize, column as usize));
+    }
+
     /// The options of the editor have changed. `settings` are all options, and `changed` the names of those with a new
     /// value.
     #[wasm_bindgen(js_name = configureModel)]
@@ -1825,9 +1847,15 @@ impl FerroeditEditor {
 
     /// Monaco's mouse `ColumnSelect` command, with a 1-based mouse column in visual columns.
     #[wasm_bindgen(js_name = columnSelect)]
-    pub fn column_select(&mut self, line: u32, mouse_column: u32, do_column_select: bool) {
-        self.ed()
-            .column_select_mouse(line as usize, mouse_column as i64, do_column_select);
+    pub fn column_select(&mut self, line: u32, mouse_column: u32, do_column_select: bool, view_line: Option<u32>) {
+        let column = mouse_column as i64;
+        let over_rows = view_line.is_some_and(|row| {
+            self.column_select_over_rows(None, Some((row as usize, column, do_column_select)))
+        });
+        if !over_rows {
+            self.ed()
+                .column_select_mouse(line as usize, column, do_column_select);
+        }
     }
 
     /// Monaco's `cursorMove` command, given its arguments object `{ to, by?, value?, select? }`. A missing
@@ -1860,30 +1888,12 @@ impl FerroeditEditor {
         let (id, select) = select_form(id, select);
         match id {
             "tab" => self.ed().tab().map(|_| ()).map_err(edit_error),
-            "cursorColumnSelectLeft" => {
-                self.ed().column_select_move(ColumnMove::Left);
-                Ok(())
-            }
-            "cursorColumnSelectRight" => {
-                self.ed().column_select_move(ColumnMove::Right);
-                Ok(())
-            }
-            "cursorColumnSelectUp" => {
-                self.ed().column_select_move(ColumnMove::Up);
-                Ok(())
-            }
-            "cursorColumnSelectPageUp" => {
-                self.ed().column_select_move(ColumnMove::PageUp);
-                Ok(())
-            }
-            "cursorColumnSelectDown" => {
-                self.ed().column_select_move(ColumnMove::Down);
-                Ok(())
-            }
-            "cursorColumnSelectPageDown" => {
-                self.ed().column_select_move(ColumnMove::PageDown);
-                Ok(())
-            }
+            "cursorColumnSelectLeft" => self.column_select_key(ColumnMove::Left),
+            "cursorColumnSelectRight" => self.column_select_key(ColumnMove::Right),
+            "cursorColumnSelectUp" => self.column_select_key(ColumnMove::Up),
+            "cursorColumnSelectPageUp" => self.column_select_key(ColumnMove::PageUp),
+            "cursorColumnSelectDown" => self.column_select_key(ColumnMove::Down),
+            "cursorColumnSelectPageDown" => self.column_select_key(ColumnMove::PageDown),
             "outdent" => self.ed().outdent().map(|_| ()).map_err(edit_error),
             "undo" => {
                 self.ed().undo();
@@ -1894,7 +1904,8 @@ impl FerroeditEditor {
                 Ok(())
             }
             _ => {
-                self.ed().run_cursor_command(parse_command(id)?, select);
+                let command = parse_command(id)?;
+                self.run_command_over_rows(command, select);
                 Ok(())
             }
         }

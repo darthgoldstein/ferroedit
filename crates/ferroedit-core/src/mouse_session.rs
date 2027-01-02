@@ -277,6 +277,8 @@ pub enum Press {
     /// A plain selection drag, from the primary selection's start when
     /// `extend`.
     Select { extend: bool },
+    /// A column selection drag.
+    ColumnSelect,
 }
 
 /// What is under the pointer and held down at a left press.
@@ -291,6 +293,10 @@ pub struct Down<'a> {
     pub shift: bool,
     /// The multi-cursor modifier is held.
     pub multi: bool,
+    /// The press makes a column selection ([`selects_columns`]).
+    pub column: bool,
+    /// Another of Ctrl, Alt and Meta is held beside the multi-cursor one.
+    pub other_modifier: bool,
     /// The press is inside a non-empty selection that may be dragged.
     pub can_drag_text: bool,
 }
@@ -311,6 +317,10 @@ pub fn press(down: Down<'_>) -> Press {
         Press::DragText
     } else if detail >= 2 {
         Press::Clicks(detail)
+    } else if down.column {
+        Press::ColumnSelect
+    } else if down.multi && down.other_modifier {
+        Press::Nothing
     } else if down.multi && !down.shift {
         Press::AddCursor
     } else {
@@ -329,6 +339,24 @@ pub struct Drag {
     pub word: Option<(i64, i64, i64)>,
     /// The drag moves the last cursor only.
     pub multi: bool,
+}
+
+/// `ViewController.dispatchMouse` for one click in the text: whether it
+/// selects columns. `extending` is Shift at the press, and any later
+/// move of a drag.
+pub fn selects_columns(
+    extending: bool,
+    alt: bool,
+    shift: bool,
+    multi: bool,
+    other_modifier: bool,
+    column_selection: bool,
+) -> bool {
+    if multi {
+        !other_modifier && shift
+    } else {
+        extending && (alt || column_selection)
+    }
 }
 
 /// `ViewController.dispatchMouse`: the selection a drag to `to` makes.

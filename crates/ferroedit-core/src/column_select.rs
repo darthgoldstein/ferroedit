@@ -6,12 +6,32 @@
 //!   `...PageUp`, `...Down`, `...PageDown`, and the mouse `ColumnSelect`): each one pushes an undo stop, then
 //!   sets the cursors and remembers the rectangle for the next column move.
 //!
-//! The rectangle is kept in view coordinates in Monaco. Wrapped and folded lines are not ported, so a view line
-//! is a model line here, which is exact while word wrap and folding are off.
+//! The rectangle is kept in view coordinates, as in Monaco: the lines here are view lines when the text wraps,
+//! and model lines otherwise. Folded lines without wrapping are not ported.
 
 use crate::cursor::{column_from_visible_column, visible_column_from_column, CursorConfig};
 use crate::model::TextModel;
 use crate::position::{Position, Selection};
+
+/// The lines a rectangle is over.
+pub(crate) trait Lines {
+    fn rows(&self) -> usize;
+    fn row_units(&self, line: usize) -> Vec<u16>;
+    /// The first column a cursor can be at.
+    fn row_start(&self, _line: usize) -> usize {
+        1
+    }
+}
+
+impl Lines for TextModel {
+    fn rows(&self) -> usize {
+        self.line_count()
+    }
+
+    fn row_units(&self, line: usize) -> Vec<u16> {
+        self.line_content_units(line).unwrap_or_default()
+    }
+}
 
 /// Monaco's `_columnSelectData`: the rectangle a column move continues from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +63,7 @@ pub enum ColumnMove {
 
 /// Monaco's `ColumnSelection.columnSelect`.
 pub(crate) fn column_select(
-    model: &TextModel,
+    model: &dyn Lines,
     config: &CursorConfig,
     from_line: usize,
     from_visible: i64,
@@ -107,7 +127,7 @@ pub(crate) fn column_select(
 /// Monaco's `ColumnSelection.columnSelectLeft`, `columnSelectRight`, `columnSelectUp` and `columnSelectDown`.
 /// `page_size` is the line count of a page move, which Monaco reads from the cursor configuration.
 pub(crate) fn column_move(
-    model: &TextModel,
+    model: &dyn Lines,
     config: &CursorConfig,
     previous: ColumnSelectData,
     kind: ColumnMove,
@@ -155,7 +175,7 @@ pub(crate) fn column_move(
             } else {
                 1
             };
-            let to = (to_line + lines).min(model.line_count());
+            let to = (to_line + lines).min(model.rows());
             column_select(model, config, from_line, from_visible, to, to_visible)
         }
     }
@@ -164,14 +184,14 @@ pub(crate) fn column_move(
 /// Monaco's `ColumnSelectCommand._getColumnSelectResult` for the mouse form: the mouse column is a visual
 /// column, and `do_column_select` continues the rectangle from its previous anchor.
 pub(crate) fn mouse_column_select(
-    model: &TextModel,
+    model: &dyn Lines,
     config: &CursorConfig,
     previous: ColumnSelectData,
     line: usize,
     mouse_column: i64,
     do_column_select: bool,
 ) -> ColumnSelection {
-    let line = line.clamp(1, model.line_count());
+    let line = line.clamp(1, model.rows());
     let from_line = if do_column_select {
         previous.from_line
     } else {
@@ -195,7 +215,7 @@ pub(crate) fn mouse_column_select(
 /// Monaco's `getCursorColumnSelectData` when no rectangle is remembered: it starts from the primary cursor's
 /// `selectionStart`, which is the anchor (not the start of the ordered range), and ends at its position.
 pub(crate) fn data_from_primary(
-    model: &TextModel,
+    model: &dyn Lines,
     config: &CursorConfig,
     primary: Selection,
 ) -> ColumnSelectData {
@@ -208,24 +228,20 @@ pub(crate) fn data_from_primary(
     }
 }
 
-fn visible_column(model: &TextModel, config: &CursorConfig, line: usize, column: usize) -> i64 {
-    visible_column_from_column(&line_units(model, line), column, config.tab_size)
+fn visible_column(model: &dyn Lines, config: &CursorConfig, line: usize, column: usize) -> i64 {
+    visible_column_from_column(&model.row_units(line), column, config.tab_size)
 }
 
 /// Monaco's `CursorConfiguration.columnFromVisibleColumn`, which never returns less than the minimum column.
 fn column_from_visible(
-    model: &TextModel,
+    model: &dyn Lines,
     config: &CursorConfig,
     line: usize,
     visible: i64,
 ) -> usize {
-    column_from_visible_column(&line_units(model, line), visible, config.tab_size).max(1)
+    column_from_visible_column(&model.row_units(line), visible, config.tab_size).max(model.row_start(line))
 }
 
-fn max_column(model: &TextModel, line: usize) -> usize {
-    model.line_max_column(line).unwrap_or(1)
-}
-
-fn line_units(model: &TextModel, line: usize) -> Vec<u16> {
-    model.line_content_units(line).unwrap_or_default()
+fn max_column(model: &dyn Lines, line: usize) -> usize {
+    model.row_units(line).len() + 1
 }

@@ -28,8 +28,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   gotoValidateOptions, gotoPreference, gotoIncludeLocation, gotoCompact, gotoTitle,
   gotoNoResultMessage, gotoDecision, gotoReferencesModel, gotoNextReference, gotoPreviewText, gotoSymbolMessage, gotoSymbolResets,
   gotoLinkRange, gotoLinkHoverText, gotoPreviewRange, gotoStripPreview,
-  gotoLinkEnabled, gotoOutlineModel, gotoSymbolKindInfo, gotoSymbolPicks,
-  gotoOutlineLabel,
+  gotoLinkEnabled, gotoOutlineModel, gotoSymbolKindInfo,
   parameterHintsValidateOptions, inlayHintsValidateOptions,
   parameterHintsNextSignature,
   parameterHintsRender, inlayAnchor, inlayHintsRanges, inlayLayoutInfo,
@@ -39,17 +38,17 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   computeDefaultColors, defaultColorPresentations,
   applySemanticTokenEdits,
   inlineSuggestValidateOptions, inlineEditKind, inlineEndOfEdit, InlineSession,
-  HoverSession, hoverHitIsText, hoverLongLineWarnings, hoverUnicodeReason,
+  HoverSession, hoverHitIsText, hoverSyncParts, hoverMarkerText, 
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
   miscMarkerMove, miscUnicodeHighlights,
   middleScrollFrame,
   unusualLineTerminatorsDecision, zoneWidgetLayout,
   quickAccessProvider, quickAccessHelpPicks, quickAccessGotoParse,
   quickAccessGotoColumn, quickAccessVisibleColumn,
-  quickAccessGotoOffsetLabel, quickAccessFilterPicks,
-  quickAccessCommandPicks, quickAccessIndentationPicks,
+  quickAccessRows, quickAccessGotoOffsetLabel,
+  quickAccessIndentationPicks,
   quickAccessFindMatchIndex,
-  quickAccessKeybindingLabel, debounceGet, debounceUpdate,
+  debounceGet, debounceUpdate,
 } from './pkg/ferroedit_wasm.js';
 import { heightBeyondLastLine, RevealType, scrollTopToReveal } from './reveal.js';
 import { ApplyUpdateResult, ConfigurationChangedEvent, EditorOption, EditorOptions } from './editor-options.js';
@@ -925,45 +924,22 @@ const QUICK_ACCESS_IDS = new Set([
 // across editors; they live on the editor's goto state.)
 
 /** Highlight spans (`{start, end}`) over a label, as sync parts. */
-function quickInputParts(text, spans) {
-  if (!text) return [];
-  if (!spans?.length) return [{ text, highlight: false }];
-  const out = [];
-  let at = 0;
-  for (const span of spans) {
-    if (span.start > at) {
-      out.push({ text: text.slice(at, span.start), highlight: false });
-    }
-    out.push({ text: text.slice(span.start, span.end), highlight: true });
-    at = span.end;
-  }
-  if (at < text.length) out.push({ text: text.slice(at), highlight: false });
-  return out;
-}
-
 /** A plain label row (the go-to line provider's only row). */
 function quickInputLabelRow(item, label) {
-  return {
-    item,
-    separator: '',
-    ariaLabel: item.ariaLabel ?? label,
-    label: quickInputParts(label, null),
-    description: [],
-    detail: [],
-    icon: '',
-    id: '',
-    tooltip: '',
-    keybinding: [],
-    keybindingAria: '',
-    deprecated: false,
-    buttons: [],
-    height: 22,
-  };
+  const [{ source, ...row }] = quickAccessRows({
+    provider: 'label', label, ariaLabel: item.ariaLabel,
+  }).rows;
+  return { item, ...row };
 }
 
-/** `stripIcons`: remove `$(icon)` codicon references from a label. */
-function stripIcons(label) {
-  return label.replace(/\$\([^)]*\)\s?/g, '').trim();
+/** A marker's related locations, as the hover shows them. */
+function markerRelated(marker) {
+  return (marker.relatedInformation ?? []).map((related) => ({
+    path: related.resource.path,
+    line: related.startLineNumber,
+    column: related.startColumn,
+    message: related.message,
+  }));
 }
 
 // Monaco's action registration order (`getActions` order): the
@@ -10585,18 +10561,12 @@ export class StandaloneEditor {
         const code = marker.code;
         return {
           kind: 'marker',
-          severityLabel: marker.severity === 1 ? 'Hint'
-            : ({ 2: 'Info', 4: 'Warning', 8: 'Error' })[marker.severity] ?? '',
-          iconClass: ({ 8: 'codicon codicon-error', 4: 'codicon codicon-warning',
-            2: 'codicon codicon-info' })[marker.severity] ?? 'codicon codicon-lightbulb',
+          severity: marker.severity,
           message: marker.message,
           source: marker.source ?? '',
           codeValue: code ? (typeof code === 'string' ? code : code.value) : '',
           codeHref: code && typeof code !== 'string' ? code.target.toString(true) : '',
-          related: (marker.relatedInformation ?? []).map((related) => ({
-            label: `${related.resource.path.split('/').pop()}(${related.startLineNumber}, ${related.startColumn}): `,
-            message: related.message,
-          })),
+          related: markerRelated(marker),
         };
       }
       return {
@@ -10604,16 +10574,8 @@ export class StandaloneEditor {
         contents: part.contents
           .filter((content) => !isEmptyMarkdownString(content))
           .map((content) => markdownContentSync(content, this.#options.markdownImages?.allowedOrigins ?? [])),
-        // The verbosity actions render only when the provider
-        // offers either direction.
-        canIncreaseVerbosity: part.source
-          && (part.source.hover.canIncreaseVerbosity
-            || part.source.hover.canDecreaseVerbosity)
-          ? !!part.source.hover.canIncreaseVerbosity : null,
-        canDecreaseVerbosity: part.source
-          && (part.source.hover.canIncreaseVerbosity
-            || part.source.hover.canDecreaseVerbosity)
-          ? !!part.source.hover.canDecreaseVerbosity : null,
+        canIncreaseVerbosity: !!part.source?.hover.canIncreaseVerbosity,
+        canDecreaseVerbosity: !!part.source?.hover.canDecreaseVerbosity,
       };
     });
     // The caret box at a colour range start already sits half a
@@ -10773,112 +10735,59 @@ export class StandaloneEditor {
         showIfCollapsed: !!d.options.showIfCollapsed,
       })));
     const decorations = Array.from(kept, (i) => lineDecorations[i]);
-    const parts = [];
-    // Marker participant (ordinal 1).
-    if (model.isValidRange(anchor.range)) {
-      for (const d of decorations) {
-        const marker = modelService.getMarker(model, d.id);
-        if (!marker) continue;
-        const startColumn = d.range.startLineNumber === lineNumber
-          ? d.range.startColumn : 1;
-        const endColumn = d.range.endLineNumber === lineNumber
-          ? d.range.endColumn : maxColumn;
-        parts.push({
-          kind: 'marker', owner: 'marker', ordinal: 1,
-          range: new Range(lineNumber, startColumn, lineNumber, endColumn),
-          marker, isBeforeContent: false, source: null,
-        });
-      }
-    }
-    if (anchor.inlayPart) return parts;
-    // Inline completions hover participant (ordinal 4): only when
-    // the toolbar shows on hover and the anchor is over ghost text.
-    {
-      const inlineOptions = this.#inlineOptions();
-      const ghost = this.#inline.ghost;
-      if (inlineOptions.showToolbar === 'onHover' && ghost
-        && anchor.range.startLineNumber === ghost.edit.startLineNumber
-        && anchor.range.startColumn >= ghost.edit.endColumn) {
-        parts.push({
-          kind: 'inlineHints', owner: 'inlineHints', ordinal: 4,
-          range: new Range(ghost.edit.startLineNumber,
-            ghost.edit.endColumn, ghost.edit.startLineNumber,
-            ghost.edit.endColumn + ghost.parts.ghostText.length),
-          isBeforeContent: false, source: null,
-        });
-      }
-    }
-    // Markdown participant sync (ordinal 3; parts from 1000).
-    let index = 1000;
-    const lineLength = model.getLineLength(lineNumber);
+    const markers = decorations.map((d) => modelService.getMarker(model, d.id));
+    const inlineOptions = this.#inlineOptions();
+    const ghost = this.#inline.ghost;
     const maxTokenizationLineLength = this.#options.maxTokenizationLineLength ?? 20000;
-    for (const value of hoverLongLineWarnings(lineLength, anchor.range.startColumn,
-      this.#options.stopRenderingLineAfter ?? 10000,
-      typeof maxTokenizationLineLength === 'number' ? maxTokenizationLineLength : undefined,
-      !!this.#hoverOptions().showLongLineWarning)) {
-      parts.push({
-        kind: 'markdown', owner: 'markdown', ordinal: index++,
-        range: anchor.range,
-        contents: [{ value, isTrusted: true }],
-        isBeforeContent: false, source: null,
-      });
-    }
-    let isBeforeContent = false;
-    for (const d of decorations) {
-      const hoverMessage = d.options.hoverMessage;
-      if (!hoverMessage || isEmptyMarkdownString(hoverMessage)) continue;
-      if (d.options.beforeContentClassName) isBeforeContent = true;
-      const startColumn = d.range.startLineNumber === lineNumber
-        ? d.range.startColumn : 1;
-      const endColumn = d.range.endLineNumber === lineNumber
-        ? d.range.endColumn : maxColumn;
-      parts.push({
-        kind: 'markdown', owner: 'markdown', ordinal: index++,
-        range: new Range(lineNumber, startColumn, lineNumber, endColumn),
-        contents: Array.isArray(hoverMessage) ? hoverMessage : [hoverMessage],
-        isBeforeContent, source: null,
-      });
-    }
-    // Unicode highlighter participant (ordinal 5; parts from 300).
-    {
-      const seen = new Set();
-      let unicodeIndex = 300;
-      for (const d of decorations) {
+    const built = hoverSyncParts({
+      lineNumber,
+      maxColumn,
+      startColumn: anchor.range.startColumn,
+      validRange: model.isValidRange(anchor.range),
+      inlayPart: !!anchor.inlayPart,
+      decorations: decorations.map((d, i) => {
         const info = this.#misc.unicodeInfo.get(d.id);
-        if (!info) continue;
-        const codePoint = model.getValueInRange(d.range).codePointAt(0);
-        const { reason, kind: reasonKind } = hoverUnicodeReason(
-          codePoint, info.kind, info.confusableWith ?? '');
-        if (seen.has(reason)) continue;
-        seen.add(reason);
-        const tokenType = this.#suggestTokenType({
-          lineNumber: d.range.startLineNumber,
-          column: d.range.startColumn + 1,
-        }, false);
-        const args = {
-          codePoint,
-          reason: {
-            kind: reasonKind,
+        return {
+          ...d.range,
+          marker: !!markers[i],
+          message: !!d.options.hoverMessage && !isEmptyMarkdownString(d.options.hoverMessage),
+          beforeContent: !!d.options.beforeContentClassName,
+          unicode: info && !anchor.inlayPart ? {
+            codePoint: model.getValueInRange(d.range).codePointAt(0),
+            kind: info.kind,
             confusableWith: info.confusableWith ?? undefined,
-            notAmbiguousInLocales: info.notAmbiguousInLocales ?? [],
-          },
-          inComment: tokenType === 1,
-          inString: tokenType === 2,
+            notAmbiguousInLocales: info.notAmbiguousInLocales,
+            tokenType: this.#suggestTokenType({
+              lineNumber: d.range.startLineNumber,
+              column: d.range.startColumn + 1,
+            }, false),
+          } : null,
         };
-        const uri = 'command:editor.action.unicodeHighlight.showExcludeOptions?'
-          + encodeURIComponent(JSON.stringify(args));
-        parts.push({
-          kind: 'markdown', owner: 'markdown', ordinal: unicodeIndex++,
-          range: d.range,
-          contents: [{
-            value: `${reason} [Adjust settings](${uri} "Configure Unicode Highlight Options")`,
-            isTrusted: true,
-          }],
-          isBeforeContent: false, source: null,
-        });
+      }),
+      // The toolbar over ghost text, when it shows on hover.
+      ghost: inlineOptions.showToolbar === 'onHover' && ghost ? {
+        startLineNumber: ghost.edit.startLineNumber,
+        endColumn: ghost.edit.endColumn,
+        length: ghost.parts.ghostText.length,
+      } : null,
+      longLine: {
+        lineLength: model.getLineLength(lineNumber),
+        stopRenderingLineAfter: this.#options.stopRenderingLineAfter ?? 10000,
+        maxTokenizationLineLength: typeof maxTokenizationLineLength === 'number'
+          ? maxTokenizationLineLength : undefined,
+        show: !!this.#hoverOptions().showLongLineWarning,
+      },
+    });
+    return built.map(({ decoration, range, ...part }) => {
+      part.range = range ? new Range(...range) : anchor.range;
+      part.source = null;
+      if (part.kind === 'marker') part.marker = markers[decoration];
+      else if (part.kind === 'markdown' && !part.contents) {
+        const message = decorations[decoration].options.hoverMessage;
+        part.contents = Array.isArray(message) ? message : [message];
       }
-    }
-    return parts;
+      return part;
+    });
   }
 
   /** The accessible (copy) text of a rendered part. */
@@ -10887,12 +10796,7 @@ export class StandaloneEditor {
     if (part.kind === 'color') return 'There is a color picker here.';
     if (part.kind === 'marker') {
       const { marker } = part;
-      const label = marker.severity === 1 ? 'Hint'
-        : ({ 2: 'Info', 4: 'Warning', 8: 'Error' })[marker.severity] ?? '';
-      const related = (marker.relatedInformation ?? [])
-        .map((r) => `${r.resource.path.split('/').pop()}(${r.startLineNumber}, ${r.startColumn}): ${r.message}`)
-        .join('\n');
-      return [`${label}: ${marker.message}`, related].filter(Boolean).join('\n');
+      return hoverMarkerText(marker.severity, marker.message, markerRelated(marker));
     }
     return part.contents
       .filter((content) => !isEmptyMarkdownString(content))
@@ -14772,177 +14676,75 @@ export class StandaloneEditor {
   }
 
   /** The display rows for the current value, per provider. */
+  /** The list's rows for the current value; Rust builds them, and
+   * each row's `item` is what the callbacks take. */
   #quickInputRows(state) {
+    const model = this.#model;
+    let items;
+    const bindings = {};
+    const bind = (id) => {
+      const binding = id ? this.#actions.get(id)?.keybindings?.[0] : undefined;
+      if (binding) bindings[id] = binding;
+    };
     switch (state.provider) {
-      case 'help': {
-        const filtered = quickAccessFilterPicks(
-          state.items.map((item) => ({
-            label: item.label, description: item.description,
-          })),
-          {
-            query: state.value, matchOnLabel: true,
-            matchOnDescription: false, matchOnDetail: false,
-            sortByLabel: true,
-          });
-        return filtered.map((row) => {
-          const item = state.items[row.index];
-          const kb = item.commandId
-            ? this.#quickInputKeybinding(item.commandId) : null;
+      case 'help':
+        items = state.items.map((item) => {
+          bind(item.commandId);
           return {
-            item,
-            separator: row.separator ?? '',
-            ariaLabel: item.ariaLabel,
-            label: quickInputParts(item.label, row.label),
-            description: quickInputParts(item.description, row.description),
-            detail: [],
-            icon: '',
-            id: '',
-            tooltip: '',
-            keybinding: kb?.chords ?? [],
-            keybindingAria: kb?.ariaLabel ?? '',
-            deprecated: false,
-            buttons: [],
-            height: 22,
+            label: item.label, description: item.description,
+            ariaLabel: item.ariaLabel, commandId: item.commandId,
           };
         });
-      }
-      case 'commands': {
-        const commands = this.getSupportedActions().map((action) => ({
-          commandId: action.id,
-          label: stripIcons(action.label ?? action.id),
-          alias: action.alias,
-          description: typeof action.metadata?.description === 'string'
-            ? action.metadata.description
-            : action.metadata?.description?.value,
-        }));
-        const picks = quickAccessCommandPicks(
-          commands, state.value.slice(1),
-          this.#goto.commandsHistory.entries());
-        const rows = [];
-        let separator = '';
-        for (const pick of picks) {
-          if (pick.type === 'separator') {
-            separator = pick.label;
-            continue;
-          }
-          const kb = this.#quickInputKeybinding(pick.commandId);
-          rows.push({
-            item: pick,
-            separator,
-            ariaLabel: kb
-              ? `${pick.label}, ${kb.ariaLabel}` : pick.label,
-            label: quickInputParts(pick.label, pick.highlights),
-            description: pick.description
-              ? quickInputParts(pick.description, null) : [],
-            detail: [],
-            icon: '',
-            id: pick.commandId,
-            tooltip: commands[pick.index]?.description ?? '',
-            keybinding: kb?.chords ?? [],
-            keybindingAria: kb?.ariaLabel ?? '',
-            deprecated: false,
-            buttons: pick.recentlyUsed ? [{
-              icon: 'codicon-close',
-              tooltip: 'Remove from Recently Used',
-              toggle: false, checked: false,
-            }] : [],
-            height: 22,
-          });
-          separator = '';
-        }
-        return rows;
-      }
+        break;
+      case 'commands':
+        items = this.getSupportedActions().map((action) => {
+          bind(action.id);
+          return {
+            commandId: action.id,
+            label: action.label ?? action.id,
+            alias: action.alias,
+            description: typeof action.metadata?.description === 'string'
+              ? action.metadata.description
+              : action.metadata?.description?.value,
+          };
+        });
+        break;
       case 'gotoLine':
       case 'gotoOffset':
         return [this.#gotoLineRow(state)];
-      case 'outline': {
+      case 'outline':
         if (!state.symbols) return [];
-        const query = state.value.slice(1);
-        const { picks, separators } = gotoSymbolPicks(
-          state.symbols.map((symbol) => ({
-            ...symbol, range: symbol.range,
-            selectionRange: symbol.selectionRange,
-          })), query);
-        if (!picks.length) {
-          const label = gotoOutlineLabel(
-            query, !!this.#model && documentSymbolProviders.has(this.#model),
-            !!this.#model);
-          state.ariaLabel = label;
-          return [{
-            item: { label, labelPick: true },
-            separator: '',
-            ariaLabel: label,
-            label: quickInputParts(label, null),
-            description: [],
-            detail: [],
-            icon: '',
-            id: '',
-            tooltip: '',
-            keybinding: [],
-            keybindingAria: '',
-            deprecated: false,
-            buttons: [],
-            height: 22,
-          }];
-        }
-        state.ariaLabel = '';
-        const separatorAt = new Map(
-          separators.map((separator) => [separator.at, separator.label]));
-        return picks.map((pick, index) => ({
-          item: { ...pick, symbol: state.symbols[pick.index] },
-          separator: separatorAt.get(index) ?? '',
-          ariaLabel: pick.ariaLabel,
-          label: quickInputParts(pick.label, pick.highlights?.label),
-          description: pick.description
-            ? quickInputParts(pick.description, pick.highlights?.description)
-            : [],
-          detail: [],
-          icon: `codicon-${gotoSymbolKindInfo(pick.kind).icon}`,
-          id: '',
-          tooltip: '',
-          keybinding: [],
-          keybindingAria: '',
-          deprecated: !!pick.deprecated,
-          buttons: [],
-          height: 22,
+        items = state.symbols;
+        break;
+      case 'pick':
+        items = state.items.map((item) => ({
+          label: item.label, description: item.description ?? '',
+          detail: item.detail ?? '', ariaLabel: item.ariaLabel, id: item.id,
         }));
-      }
-      case 'pick': {
-        const filtered = quickAccessFilterPicks(
-          state.items.map((item) => ({
-            label: item.label, description: item.description ?? '',
-            detail: item.detail ?? '',
-          })),
-          {
-            query: state.value, matchOnLabel: true,
-            matchOnDescription: false, matchOnDetail: false,
-            sortByLabel: true,
-          });
-        return filtered.map((row) => {
-          const item = state.items[row.index];
-          return {
-            item,
-            separator: row.separator ?? '',
-            ariaLabel: item.ariaLabel ?? item.label,
-            label: quickInputParts(item.label, row.label),
-            description: item.description
-              ? quickInputParts(item.description, row.description) : [],
-            detail: item.detail
-              ? quickInputParts(item.detail, row.detail) : [],
-            icon: '',
-            id: item.id ?? '',
-            tooltip: '',
-            keybinding: [],
-            keybindingAria: '',
-            deprecated: false,
-            buttons: [],
-            height: item.detail ? 44 : 22,
-          };
-        });
-      }
+        break;
       default:
         return [];
     }
+    const built = quickAccessRows({
+      provider: state.provider,
+      value: state.value,
+      items,
+      history: state.provider === 'commands' ? this.#goto.commandsHistory.entries() : [],
+      bindings,
+      isMac: IS_MAC,
+      hasProvider: !!model && documentSymbolProviders.has(model),
+      hasEditor: !!model,
+    });
+    if (built.ariaLabel !== null) state.ariaLabel = built.ariaLabel;
+    return built.rows.map(({ source, pick, ...row }) => {
+      let item;
+      if (state.provider === 'outline') {
+        item = source === null ? pick : { ...pick, symbol: state.symbols[source] };
+      } else {
+        item = state.provider === 'commands' ? pick : state.items[source];
+      }
+      return { item, ...row };
+    });
   }
 
   /** The go-to line/offset provider's single row, updating the
@@ -15040,13 +14842,6 @@ export class StandaloneEditor {
     this.setSelection(range, 'code.jump');
     this.revealRangeInCenter(range);
     if (!preserveFocus) this.focus();
-  }
-
-  /** A command's keybinding label parts, or null. */
-  #quickInputKeybinding(commandId) {
-    const binding = this.#actions.get(commandId)?.keybindings?.[0];
-    if (!binding) return null;
-    return quickAccessKeybindingLabel(binding, IS_MAC);
   }
 
   /** Set the active row; navigation providers reveal and

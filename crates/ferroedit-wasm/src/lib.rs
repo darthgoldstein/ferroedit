@@ -3425,6 +3425,34 @@ pub fn hover_markdown_text(
     )
 }
 
+/// The synchronous hover participants' parts (`hover::sync_parts`).
+#[wasm_bindgen(js_name = hoverSyncParts)]
+pub fn hover_sync_parts(input: JsValue) -> JsValue {
+    let input = js_to_json(&input).unwrap_or(serde_json::Value::Null);
+    json_to_js(&ferroedit_core::hover::sync_parts(&input))
+}
+
+/// A marker's hover as plain text; `related` is `[{path, line,
+/// column, message}]`.
+#[wasm_bindgen(js_name = hoverMarkerText)]
+pub fn hover_marker_text(severity: i32, message: &str, related: JsValue) -> String {
+    let related = js_to_json(&related).unwrap_or(serde_json::Value::Null);
+    let rows: Vec<(&str, i64, i64, &str)> = related
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            (
+                row["path"].as_str().unwrap_or(""),
+                row["line"].as_i64().unwrap_or(0),
+                row["column"].as_i64().unwrap_or(0),
+                row["message"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    ferroedit_core::hover::marker_text(i64::from(severity), message, &rows)
+}
+
 /// `ContentHoverComputer._getLineDecorations` over JSON decorations:
 /// returns the indices that contain the anchor.
 #[wasm_bindgen(js_name = hoverFilterLineDecorations)]
@@ -4506,6 +4534,12 @@ pub fn quick_access_visible_column(line: JsValue, column: JsValue, tab_size: JsV
 #[wasm_bindgen(js_name = quickAccessGotoOffsetLabel)]
 pub fn quick_access_goto_offset_label(line: JsValue, visible_column: JsValue) -> JsValue {
     JsValue::from_str(&qa::goto_offset_label(qa_i64(&line), qa_i64(&visible_column)))
+}
+
+/// The quick input list's rows (`quick_access::rows`).
+#[wasm_bindgen(js_name = quickAccessRows)]
+pub fn quick_access_rows(input: JsValue) -> JsValue {
+    json_to_js(&qa::rows(&js_to_json(&input).unwrap_or(serde_json::Value::Null)))
 }
 
 /// `QuickInputList.filter` over `{label, description, detail,

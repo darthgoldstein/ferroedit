@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use ferroedit_core::hover::{related_label, severity_icon_class, severity_label};
 use serde::Deserialize;
 use serde_json::Value;
 use wasm_bindgen::closure::Closure;
@@ -43,7 +44,10 @@ pub struct MarkdownContentSync {
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RelatedSync {
-    pub label: String,
+    /// The resource's path.
+    pub path: String,
+    pub line: i64,
+    pub column: i64,
     pub message: String,
 }
 
@@ -53,10 +57,11 @@ pub struct RowSync {
     /// markdown | marker
     pub kind: String,
     pub contents: Vec<MarkdownContentSync>,
-    pub can_increase_verbosity: Option<bool>,
-    pub can_decrease_verbosity: Option<bool>,
-    pub severity_label: String,
-    pub icon_class: String,
+    /// What the provider's hover offers.
+    pub can_increase_verbosity: bool,
+    pub can_decrease_verbosity: bool,
+    /// The marker's `MarkerSeverity`.
+    pub severity: i64,
     pub message: String,
     pub source: String,
     pub code_value: String,
@@ -604,12 +609,13 @@ impl HoverWidgetDom {
         let element = el("div", "hover-row hover-row-with-copy");
         element.set_tab_index(0);
         let _ = element.set_attribute("data-hover-part", &index.to_string());
-        if row.can_increase_verbosity.is_some() || row.can_decrease_verbosity.is_some() {
+        // The actions show when the provider offers either direction.
+        if row.can_increase_verbosity || row.can_decrease_verbosity {
             let actions = el("div", "verbosity-actions");
             let inner = el("div", "verbosity-actions-inner");
             for (increase, enabled) in [
-                (true, row.can_increase_verbosity.unwrap_or(false)),
-                (false, row.can_decrease_verbosity.unwrap_or(false)),
+                (true, row.can_increase_verbosity),
+                (false, row.can_decrease_verbosity),
             ] {
                 let icon = el(
                     "div",
@@ -696,9 +702,9 @@ impl HoverWidgetDom {
                 sync.font_family, sync.font_size, sync.line_height
             ),
         );
-        let severity = el("span", &format!("marker-severity {}", row.icon_class));
+        let severity = el("span", &format!("marker-severity {}", severity_icon_class(row.severity)));
         let _ = severity.set_attribute("role", "img");
-        let _ = severity.set_attribute("aria-label", &row.severity_label);
+        let _ = severity.set_attribute("aria-label", severity_label(row.severity));
         let _ = container.append_child(&severity);
         let marker_element = el("div", "marker-message");
         let message = el("span", "");
@@ -754,7 +760,7 @@ impl HoverWidgetDom {
             let related_container = el("div", "");
             set_style(&related_container, "margin-top:8px;");
             let link = el("a", "");
-            link.set_text_content(Some(&related.label));
+            link.set_text_content(Some(&related_label(&related.path, related.line, related.column)));
             set_style(&link, "cursor:pointer;");
             let emit = self.emit.clone();
             let closure = Closure::wrap(Box::new(move |e: Event| {

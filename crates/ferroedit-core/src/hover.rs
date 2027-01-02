@@ -265,6 +265,175 @@ pub fn marker_severity_order(severities: &[i64]) -> Vec<usize> {
     order
 }
 
+/// `encodeURIComponent`.
+fn encode_uri_component(text: &str) -> String {
+    let mut out = String::new();
+    for &byte in text.as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The synchronous hover participants' parts over a line range: the
+/// markers, the inline suggestion's toolbar, the long-line warnings,
+/// the decorations' messages and the unicode highlights.
+///
+/// `input` is `{lineNumber, maxColumn, startColumn, validRange,
+/// inlayPart, decorations, ghost, longLine}`; a decoration is
+/// `{startLineNumber, startColumn, endLineNumber, endColumn,
+/// marker, message, beforeContent, unicode}`, and `unicode` is
+/// `{codePoint, kind, confusableWith, notAmbiguousInLocales,
+/// tokenType}`. A part names the decoration it came from; without a
+/// `range` it covers the anchor's.
+pub fn sync_parts(input: &Value) -> Value {
+    let int = |value: &Value, key: &str| value.get(key).and_then(Value::as_i64).unwrap_or(0);
+    let flag = |value: &Value, key: &str| value.get(key).and_then(Value::as_bool) == Some(true);
+    let line = int(input, "lineNumber");
+    let max_column = int(input, "maxColumn");
+    let anchor_column = int(input, "startColumn");
+    let decorations = input.get("decorations").and_then(Value::as_array).cloned().unwrap_or_default();
+    // The part of a decoration on the anchor's line.
+    let clipped = |decoration: &Value| {
+        let start = if int(decoration, "startLineNumber") == line {
+            int(decoration, "startColumn")
+        } else {
+            1
+        };
+        let end = if int(decoration, "endLineNumber") == line {
+            int(decoration, "endColumn")
+        } else {
+            max_column
+        };
+        json!([line, start, line, end])
+    };
+    let mut parts = Vec::new();
+    // Marker participant (ordinal 1).
+    if flag(input, "validRange") {
+        for (index, decoration) in decorations.iter().enumerate() {
+            if flag(decoration, "marker") {
+                parts.push(json!({
+                    "kind": "marker", "owner": "marker", "ordinal": 1,
+                    "range": clipped(decoration), "decoration": index, "isBeforeContent": false,
+                }));
+            }
+        }
+    }
+    if flag(input, "inlayPart") {
+        return Value::Array(parts);
+    }
+    // Inline completions participant (ordinal 4): the anchor is over
+    // ghost text and the toolbar shows on hover.
+    if let Some(ghost) = input.get("ghost").filter(|ghost| ghost.is_object()) {
+        let (start_line, end_column) = (int(ghost, "startLineNumber"), int(ghost, "endColumn"));
+        if line == start_line && anchor_column >= end_column {
+            parts.push(json!({
+                "kind": "inlineHints", "owner": "inlineHints", "ordinal": 4,
+                "range": [start_line, end_column, start_line, end_column + int(ghost, "length")],
+                "isBeforeContent": false,
+            }));
+        }
+    }
+    // Markdown participant (ordinal 3; parts from 1000).
+    let mut ordinal = 1000;
+    let long = &input["longLine"];
+    for warning in long_line_warnings(
+        int(long, "lineLength"),
+        anchor_column,
+        int(long, "stopRenderingLineAfter"),
+        long.get("maxTokenizationLineLength").and_then(Value::as_i64),
+        flag(long, "show"),
+    ) {
+        parts.push(json!({
+            "kind": "markdown", "owner": "markdown", "ordinal": ordinal,
+            "contents": [{ "value": warning, "isTrusted": true }], "isBeforeContent": false,
+        }));
+        ordinal += 1;
+    }
+    let mut before_content = false;
+    for (index, decoration) in decorations.iter().enumerate() {
+        if !flag(decoration, "message") {
+            continue;
+        }
+        before_content |= flag(decoration, "beforeContent");
+        parts.push(json!({
+            "kind": "markdown", "owner": "markdown", "ordinal": ordinal,
+            "range": clipped(decoration), "decoration": index, "isBeforeContent": before_content,
+        }));
+        ordinal += 1;
+    }
+    // Unicode highlighter participant (ordinal 5; parts from 300).
+    let mut seen = Vec::new();
+    for (index, decoration) in decorations.iter().enumerate() {
+        let Some(unicode) = decoration.get("unicode").filter(|unicode| unicode.is_object()) else {
+            continue;
+        };
+        let text = |key: &str| unicode.get(key).and_then(Value::as_str);
+        let code_point = int(unicode, "codePoint") as u32;
+        let (reason, kind) = unicode_reason(
+            code_point,
+            text("kind").unwrap_or(""),
+            text("confusableWith").unwrap_or(""),
+        );
+        if seen.contains(&reason) {
+            continue;
+        }
+        seen.push(reason.clone());
+        let mut why = serde_json::Map::new();
+        why.insert("kind".into(), json!(kind));
+        if let Some(other) = text("confusableWith") {
+            why.insert("confusableWith".into(), json!(other));
+        }
+        let locales = unicode.get("notAmbiguousInLocales").filter(|locales| locales.is_array());
+        why.insert("notAmbiguousInLocales".into(), locales.cloned().unwrap_or(json!([])));
+        let token = int(unicode, "tokenType");
+        let args = json!({
+            "codePoint": code_point,
+            "reason": why,
+            "inComment": token == 1,
+            "inString": token == 2,
+        });
+        let uri = format!(
+            "command:editor.action.unicodeHighlight.showExcludeOptions?{}",
+            encode_uri_component(&args.to_string())
+        );
+        parts.push(json!({
+            "kind": "markdown", "owner": "markdown", "ordinal": 300 + seen.len() - 1,
+            "range": [
+                int(decoration, "startLineNumber"), int(decoration, "startColumn"),
+                int(decoration, "endLineNumber"), int(decoration, "endColumn"),
+            ],
+            "decoration": index,
+            "contents": [{
+                "value": format!("{reason} [Adjust settings]({uri} \"Configure Unicode Highlight Options\")"),
+                "isTrusted": true,
+            }],
+            "isBeforeContent": false,
+        }));
+    }
+    Value::Array(parts)
+}
+
+/// A marker's hover as plain text, for copying.
+pub fn marker_text(severity: i64, message: &str, related: &[(&str, i64, i64, &str)]) -> String {
+    let mut out = format!("{}: {message}", severity_label(severity));
+    for (path, line, column, message) in related {
+        out.push('\n');
+        out.push_str(&related_label(path, *line, *column));
+        out.push_str(message);
+    }
+    out
+}
+
+/// A related location's link text: `file.ts(3, 5): `.
+pub fn related_label(path: &str, line: i64, column: i64) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    format!("{file}({line}, {column}): ")
+}
+
 /// `getSeverityLabel` / `MarkerSeverity.toString`.
 pub fn severity_label(severity: i64) -> &'static str {
     match severity {

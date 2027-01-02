@@ -1408,9 +1408,264 @@ pub fn keybinding_label(binding: u32, is_mac: bool) -> Value {
     })
 }
 
+/// `text` cut at the highlight spans (`{start, end}` in UTF-16
+/// units), as `[{text, highlight}]`.
+fn parts(text: &str, spans: Option<&Value>) -> Value {
+    if text.is_empty() {
+        return json!([]);
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let cut = |start: usize, end: usize, highlight: bool| {
+        let (start, end) = (start.min(units.len()), end.min(units.len()));
+        json!({
+            "text": String::from_utf16_lossy(&units[start..end.max(start)]),
+            "highlight": highlight,
+        })
+    };
+    let spans = spans.and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let mut out = Vec::new();
+    let mut at = 0;
+    for span in spans {
+        let start = span.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let end = span.get("end").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if start > at {
+            out.push(cut(at, start, false));
+        }
+        out.push(cut(start, end, true));
+        at = end;
+    }
+    if at < units.len() {
+        out.push(cut(at, units.len(), false));
+    }
+    Value::Array(out)
+}
+
+/// `$(icon)` codicon references removed from a label (`stripIcons`).
+fn strip_icons(label: &str) -> String {
+    let mut out = String::new();
+    let mut rest = label;
+    while let Some(open) = rest.find("$(") {
+        let Some(close) = rest[open + 2..].find(')') else { break };
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 2 + close + 1..];
+        if let Some(space) = rest.chars().next().filter(|c| c.is_whitespace()) {
+            rest = &rest[space.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// A row of the quick input list with nothing but its label.
+fn plain_row(label: Value) -> serde_json::Map<String, Value> {
+    let row = json!({
+        "source": null,
+        "separator": "",
+        "ariaLabel": "",
+        "label": label,
+        "description": [],
+        "detail": [],
+        "icon": "",
+        "id": "",
+        "tooltip": "",
+        "keybinding": [],
+        "keybindingAria": "",
+        "deprecated": false,
+        "buttons": [],
+        "height": 22,
+    });
+    match row {
+        Value::Object(row) => row,
+        _ => unreachable!(),
+    }
+}
+
+/// The quick input list's rows for a provider. `input` is
+/// `{provider, value, items, history, bindings, isMac, hasProvider,
+/// hasEditor}`. Each row's `source` is the index of the item (or
+/// command, or symbol) it shows, and `pick` what it was picked as.
+/// The answer is `{rows, ariaLabel}`; `ariaLabel` is the list's
+/// own (`null` leaves it as it is).
+pub fn rows(input: &Value) -> Value {
+    let str_of = |item: &Value, key: &str| {
+        item.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+    };
+    let list = |key: &str| input.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let value = str_of(input, "value");
+    let items = list("items");
+    let is_mac = input.get("isMac").and_then(Value::as_bool).unwrap_or(false);
+    let keybinding = |row: &mut serde_json::Map<String, Value>, command: &str| -> Option<String> {
+        let binding = input.get("bindings")?.get(command)?.as_u64()?;
+        let label = keybinding_label(binding as u32, is_mac);
+        if label.is_null() {
+            return None;
+        }
+        row.insert("keybinding".into(), label["chords"].clone());
+        let aria = str_of(&label, "ariaLabel");
+        row.insert("keybindingAria".into(), json!(aria));
+        Some(aria)
+    };
+    let filtered = |query: &str| {
+        filter_picks(&items, query, true, false, false, true)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut rows = Vec::new();
+    let mut list_label = Value::Null;
+    match str_of(input, "provider").as_str() {
+        provider @ ("help" | "pick") => {
+            for found in filtered(&value) {
+                let index = found["index"].as_u64().unwrap_or(0) as usize;
+                let item = &items[index];
+                let label = str_of(item, "label");
+                let mut row = plain_row(parts(&label, found.get("label")));
+                row.insert("source".into(), json!(index));
+                row.insert("separator".into(), json!(str_of(&found, "separator")));
+                let description = str_of(item, "description");
+                row.insert("description".into(), parts(&description, found.get("description")));
+                if provider == "help" {
+                    row.insert("ariaLabel".into(), item.get("ariaLabel").cloned().unwrap_or(Value::Null));
+                    keybinding(&mut row, &str_of(item, "commandId"));
+                } else {
+                    let aria = item.get("ariaLabel").and_then(Value::as_str).unwrap_or(&label);
+                    row.insert("ariaLabel".into(), json!(aria));
+                    let detail = str_of(item, "detail");
+                    row.insert("detail".into(), parts(&detail, found.get("detail")));
+                    row.insert("id".into(), json!(str_of(item, "id")));
+                    row.insert("height".into(), json!(if detail.is_empty() { 22 } else { 44 }));
+                }
+                rows.push(Value::Object(row));
+            }
+        }
+        "commands" => {
+            let commands: Vec<Value> = items
+                .iter()
+                .map(|command| {
+                    let mut command = command.clone();
+                    command["label"] = json!(strip_icons(&str_of(&command, "label")));
+                    command
+                })
+                .collect();
+            let query: String = value.chars().skip(1).collect();
+            let picks = command_picks(&commands, &query, &list("history"));
+            let mut separator = String::new();
+            for pick in picks.as_array().into_iter().flatten() {
+                if str_of(pick, "type") == "separator" {
+                    separator = str_of(pick, "label");
+                    continue;
+                }
+                let id = str_of(pick, "commandId");
+                let label = str_of(pick, "label");
+                let mut row = plain_row(parts(&label, pick.get("highlights")));
+                let aria = match keybinding(&mut row, &id) {
+                    Some(keys) => format!("{label}, {keys}"),
+                    None => label,
+                };
+                row.insert("separator".into(), json!(std::mem::take(&mut separator)));
+                row.insert("ariaLabel".into(), json!(aria));
+                row.insert("description".into(), parts(&str_of(pick, "description"), None));
+                row.insert("id".into(), json!(id));
+                let tooltip = pick["index"]
+                    .as_u64()
+                    .and_then(|index| commands.get(index as usize))
+                    .map(|command| str_of(command, "description"))
+                    .unwrap_or_default();
+                row.insert("tooltip".into(), json!(tooltip));
+                if pick.get("recentlyUsed").and_then(Value::as_bool) == Some(true) {
+                    row.insert(
+                        "buttons".into(),
+                        json!([{
+                            "icon": "codicon-close",
+                            "tooltip": "Remove from Recently Used",
+                            "toggle": false,
+                            "checked": false,
+                        }]),
+                    );
+                }
+                row.insert("pick".into(), pick.clone());
+                rows.push(Value::Object(row));
+            }
+        }
+        "outline" => {
+            let query: String = value.chars().skip(1).collect();
+            let found = crate::goto::symbol_picks(&items, &query);
+            let picks = found["picks"].as_array().cloned().unwrap_or_default();
+            if picks.is_empty() {
+                let flag = |key: &str| input.get(key).and_then(Value::as_bool).unwrap_or(false);
+                let label = crate::goto::outline_label(&query, flag("hasProvider"), flag("hasEditor"))
+                    .unwrap_or_default();
+                let mut row = plain_row(parts(label, None));
+                row.insert("ariaLabel".into(), json!(label));
+                row.insert("pick".into(), json!({ "label": label, "labelPick": true }));
+                rows.push(Value::Object(row));
+                list_label = json!(label);
+            } else {
+                list_label = json!("");
+                for (at, pick) in picks.iter().enumerate() {
+                    let highlights = &pick["highlights"];
+                    let mut row = plain_row(parts(&str_of(pick, "label"), highlights.get("label")));
+                    row.insert("source".into(), pick["index"].clone());
+                    let separator = found["separators"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|separator| separator["at"].as_u64() == Some(at as u64))
+                        .map(|separator| str_of(separator, "label"))
+                        .unwrap_or_default();
+                    row.insert("separator".into(), json!(separator));
+                    row.insert("ariaLabel".into(), pick["ariaLabel"].clone());
+                    row.insert(
+                        "description".into(),
+                        parts(&str_of(pick, "description"), highlights.get("description")),
+                    );
+                    let icon = crate::goto::symbol_kind_info(pick["kind"].as_i64().unwrap_or(0));
+                    row.insert("icon".into(), json!(format!("codicon-{}", str_of(&icon, "icon"))));
+                    row.insert(
+                        "deprecated".into(),
+                        json!(pick.get("deprecated").and_then(Value::as_bool).unwrap_or(false)),
+                    );
+                    row.insert("pick".into(), pick.clone());
+                    rows.push(Value::Object(row));
+                }
+            }
+        }
+        // The go-to line provider's only row.
+        "label" => {
+            let label = str_of(input, "label");
+            let mut row = plain_row(parts(&label, None));
+            let aria = input.get("ariaLabel").and_then(Value::as_str).unwrap_or(&label);
+            row.insert("ariaLabel".into(), json!(aria));
+            rows.push(Value::Object(row));
+        }
+        _ => {}
+    }
+    json!({ "rows": rows, "ariaLabel": list_label })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_cut_labels_at_the_highlights_and_drop_icon_references() {
+        assert_eq!(strip_icons("$(gear) Settings"), "Settings");
+        assert_eq!(
+            parts("abcd", Some(&json!([{ "start": 1, "end": 3 }]))),
+            json!([
+                { "text": "a", "highlight": false },
+                { "text": "bc", "highlight": true },
+                { "text": "d", "highlight": false },
+            ])
+        );
+        let found = rows(&json!({
+            "provider": "pick",
+            "value": "",
+            "items": [{ "label": "one", "detail": "first" }],
+        }));
+        assert_eq!(found["rows"][0]["height"], 44);
+        assert_eq!(found["rows"][0]["ariaLabel"], "one");
+    }
 
     #[test]
     fn provider_resolution() {

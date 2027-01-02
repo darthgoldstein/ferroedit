@@ -42,7 +42,7 @@ import init, { FerroeditEditor as Core, FerroeditView, languageOfMimeType, detec
   miscCommentLine, miscBlockComment, miscBracketInfo, miscSelectionRanges, miscWordDistances, miscNavigateValueSet,
   miscMarkerMove, miscUnicodeHighlights,
   middleScrollFrame,
-  unusualLineTerminatorsDecision, zoneWidgetLayout, zoneWidgetArrowCss, zoneWidgetResize,
+  unusualLineTerminatorsDecision, zoneWidgetLayout, zoneWidgetArrowCss, zoneWidgetResize, isCursorCommand,
   quickAccessProvider, quickAccessHelpPicks, quickAccessGotoParse,
   quickAccessGotoColumn, quickAccessVisibleColumn,
   quickAccessRows, quickAccessGotoOffsetLabel,
@@ -132,12 +132,6 @@ function debounceInformation(registry, min, max) {
 
 // Monaco command ids for the keys that move the cursor.
 // Cursor commands, by Monaco command id. Each `cursorXxx` also has a `cursorXxxSelect` form.
-const CURSOR_COMMANDS = new Set([
-  'cursorLeft', 'cursorRight', 'cursorUp', 'cursorDown', 'cursorHome', 'cursorLineStart', 'cursorEnd',
-  'cursorLineEnd', 'cursorTop', 'cursorBottom', 'editor.action.selectAll', 'cancelSelection',
-  'removeSecondaryCursors', 'editor.action.insertCursorAbove', 'editor.action.insertCursorBelow',
-]);
-
 // Monaco's options that the core applies by the same names.
 const CORE_OPTIONS = [
   'autoIndent', 'autoClosingBrackets', 'autoClosingComments', 'autoClosingQuotes', 'autoClosingDelete',
@@ -3366,6 +3360,15 @@ export class StandaloneEditor {
         this.#inlineTriggerAutomatic();
         return result;
       }
+      case 'tab':
+      case 'outdent':
+        this.#keyAct(handlerId);
+        return undefined;
+      case 'lineBreakInsert':
+        if (!this.#options.readOnly) {
+          this.#run(() => this.#core.lineBreakInsert(), source);
+        }
+        return undefined;
       case 'deleteRight': {
         const result = this.#run(() => this.#core.deleteRight(), 'deleteRight');
         this.#inlineTriggerAutomatic();
@@ -3394,7 +3397,7 @@ export class StandaloneEditor {
         return this.#compositionType(text, replacePrevCharCnt, replaceNextCharCnt, positionDelta, source);
       }
       default:
-        if (CURSOR_COMMANDS.has(handlerId)) {
+        if (isCursorCommand(handlerId)) {
           const select = !!payload?.select;
           return this.#move(handlerId, select, source);
         }
@@ -19083,10 +19086,16 @@ export class StandaloneEditor {
 
   #move(id, select, source) {
     if (!this.#model) return undefined;
+    this.#syncPageSize();
     this.#act(source, CursorChangeReason.Explicit, () => this.#core.runCursorCommand(id, select));
     this.#renderSelections();
     if (id !== 'editor.action.selectAll') this.#revealCursors(source);
     return true;
+  }
+
+  /** Page moves go by the lines that fit the editor. */
+  #syncPageSize() {
+    this.#core.setLayout(this.getLayoutInfo().height, this.#lineHeight());
   }
 
   #insideEditor(x, y) {

@@ -176,6 +176,25 @@ fn typing(plans: Vec<CommandPlan>, push_before: bool) -> TypeOperation {
     }
 }
 
+/// `EnterOperation.lineBreakInsert`: an Enter that leaves each cursor
+/// before the break.
+pub(crate) fn line_break_insert(
+    doc: &mut Doc,
+    cfg: &CursorConfig,
+    selections: &[Selection],
+) -> Result<Vec<Option<CommandPlan>>, String> {
+    selections
+        .iter()
+        .map(|s| {
+            let plan = auto_indent::enter_plan(doc, cfg, s.range())?;
+            Ok(Some(CommandPlan {
+                after: After::InsertedStart,
+                ..CommandPlan::replace(plan.edit)
+            }))
+        })
+        .collect()
+}
+
 /// `EnterOperation.getEdits`.
 fn enter(
     doc: &mut Doc,

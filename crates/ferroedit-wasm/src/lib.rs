@@ -945,6 +945,30 @@ fn is_nullish(v: &JsValue) -> bool {
     v.is_undefined() || v.is_null()
 }
 
+/// A `...Select` command id is the move with `select`.
+fn select_form(id: &str, select: bool) -> (&str, bool) {
+    match id.strip_suffix("Select") {
+        Some(base) => (base, true),
+        None => (id, select),
+    }
+}
+
+/// Whether `editor.trigger` runs an id as a cursor command.
+#[wasm_bindgen(js_name = isCursorCommand)]
+pub fn is_cursor_command(id: &str) -> bool {
+    let (id, _) = select_form(id, false);
+    parse_command(id).is_ok()
+        || matches!(
+            id,
+            "cursorColumnSelectLeft"
+                | "cursorColumnSelectRight"
+                | "cursorColumnSelectUp"
+                | "cursorColumnSelectDown"
+                | "cursorColumnSelectPageUp"
+                | "cursorColumnSelectPageDown"
+        )
+}
+
 /// Maps a Monaco command id (as passed to `editor.trigger`) to a cursor command.
 fn parse_command(id: &str) -> Result<Command, JsValue> {
     Ok(match id {
@@ -1833,6 +1857,7 @@ impl FerroeditEditor {
     /// `editor.action.insertCursorBelow`. `select` selects the `...Select` form of a move.
     #[wasm_bindgen(js_name = runCursorCommand)]
     pub fn run_cursor_command(&mut self, id: &str, select: bool) -> Result<(), JsValue> {
+        let (id, select) = select_form(id, select);
         match id {
             "tab" => self.ed().tab().map(|_| ()).map_err(edit_error),
             "cursorColumnSelectLeft" => {
@@ -1873,6 +1898,11 @@ impl FerroeditEditor {
                 Ok(())
             }
         }
+    }
+
+    #[wasm_bindgen(js_name = lineBreakInsert)]
+    pub fn line_break_insert(&mut self) -> Result<(), JsValue> {
+        self.ed().line_break_insert().map(|_| ()).map_err(edit_error)
     }
 
     /// Runs one of Monaco's editor actions by its id, and returns the content changes, or `undefined` for an id that is

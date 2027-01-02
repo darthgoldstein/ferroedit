@@ -1016,6 +1016,14 @@ impl Editor {
         self.execute_between_undo_stops(plans)
     }
 
+    /// Monaco's `lineBreakInsert` command.
+    pub fn line_break_insert(&mut self) -> Result<Vec<ContentChange>, EditError> {
+        self.ensure_writable()?;
+        let plans = self.with_doc(crate::typing::line_break_insert)?;
+        self.model.push_stack_element();
+        self.execute_commands(plans, true)
+    }
+
     /// Monaco's Outdent command (`CoreEditingCommands.Outdent`), with the same undo stops as `tab`.
     pub fn outdent(&mut self) -> Result<Vec<ContentChange>, EditError> {
         self.ensure_writable()?;
